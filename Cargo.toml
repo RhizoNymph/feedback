@@ -9,7 +9,7 @@ bytemuck = { version = "1.25.2", features = ["derive"] }
 cpal = "0.18"
 flume = "0.12.0"
 gpui-kit = { version = "0.8.1", features = ["tree-sitter-c"] }
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 pollster = "1.0.1"
 realfft = "3"
 serde = { version = "1.0.229", features = ["derive"] }

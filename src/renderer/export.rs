@@ -1,0 +1,399 @@
+//! Offline, deterministic export. Runs on the render thread with its own set of node textures,
+//! so the live graph is untouched. Time advances exactly `1/fps` per frame from zero, feedback
+//! history starts empty, and audio bands are re-analysed from the file at each frame's
+//! timestamp, so the same project always exports the same frames.
+
+use std::io::{Read as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::{Context as _, Result, anyhow, bail};
+
+use super::*;
+use crate::audio::{self, Analyzer, Band, FileAudio};
+
+pub enum Command {
+    Export(ExportJob),
+    /// Write the live frame of a node at full project resolution as PNG.
+    Still { node: NodeId, path: PathBuf },
+}
+
+pub struct ExportJob {
+    /// The graph and control values to render (controls are held at these values).
+    pub scene: Scene,
+    pub node: NodeId,
+    pub resolution: [u32; 2],
+    pub fps: u32,
+    pub frames: u32,
+    /// Drives `iAudio` and the audio band controls, analysed per frame.
+    pub audio: Option<FileAudio>,
+    /// Audio band controls: (uniform name, band, output min, output max).
+    pub bands: Vec<(String, Band, f32, f32)>,
+    pub output: ExportOutput,
+    pub cancel: Arc<AtomicBool>,
+}
+
+pub enum ExportOutput {
+    Video { path: PathBuf, ffmpeg: PathBuf, mux_audio: bool },
+    PngSequence { dir: PathBuf },
+}
+
+pub enum ExportEvent {
+    Progress { frame: u32, total: u32 },
+    /// Finished (Ok: what was written) or failed/cancelled.
+    Done(Result<String, String>),
+}
+
+impl Renderer {
+    pub(super) fn handle(&mut self, command: Command, events: &flume::Sender<ExportEvent>) {
+        let result = match command {
+            Command::Export(job) => self.export(job, events),
+            Command::Still { node, path } => self.still(node, &path),
+        };
+        let _ = events.send(ExportEvent::Done(result.map_err(|e| format!("{e:#}"))));
+    }
+
+    fn still(&mut self, id: NodeId, path: &Path) -> Result<String> {
+        let node = self.nodes.get(&id).ok_or_else(|| anyhow!("node has not rendered yet"))?;
+        let size = node.size;
+        let mut target = None;
+        let target = ensure_target(&self.device, entry(&mut target), size);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, &node.textures[node.current], target);
+        let bgra = self.finish_readback(encoder, target);
+        write_png(path, size, bgra)?;
+        Ok(format!("saved {}", path.display()))
+    }
+
+    fn export(&mut self, job: ExportJob, events: &flume::Sender<ExportEvent>) -> Result<String> {
+        let res = job.resolution;
+        let fps = job.fps as f32;
+        let mut scene = job.scene;
+        scene.resolution = res;
+        scene.paused = false;
+
+        // A private node set: fresh textures (zeroed, so feedback starts empty), fresh compile.
+        let mut nodes = HashMap::new();
+        for (id, _, result) in self.sync_nodes_in(&mut nodes, &scene) {
+            if id == job.node {
+                result.map_err(|e| anyhow!("the exported node doesn't compile:\n{e}"))?;
+            }
+        }
+
+        let mut sink = Sink::open(&job.output, res, job.fps, job.audio.as_ref(), job.frames)?;
+        let mut target = None;
+        let target = ensure_target(&self.device, entry(&mut target), res);
+        let mut analyzer = Analyzer::new();
+        let mut levels = vec![0.0f32; job.bands.len()];
+        if job.audio.is_none() {
+            // Without a file the controls keep their current values; `iAudio` stays as it
+            // was live (a mic snapshot) or silent.
+            self.write_audio(scene.audio.as_deref().unwrap_or(&audio::silent_texture(AUDIO_TEXTURE_WIDTH as usize)));
+        }
+
+        for frame in 0..job.frames {
+            if job.cancel.load(Ordering::Relaxed) {
+                sink.abort();
+                bail!("export cancelled");
+            }
+            let time = frame as f32 / fps;
+            if let Some(file) = &job.audio {
+                analyzer.analyze(&file.window_at(time), file.rate as f32, fps);
+                for ((name, band, min, max), level) in job.bands.iter().zip(&mut levels) {
+                    let target = (analyzer.band_level(band) * band.gain).clamp(0.0, 1.0);
+                    audio::follow(level, target, band, fps);
+                    scene.param_values.insert(name.clone(), [min + (max - min) * *level, 0.0]);
+                }
+                self.write_audio(&analyzer.texture_bytes(AUDIO_TEXTURE_WIDTH as usize));
+            }
+
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            self.encode_nodes(&mut nodes, &scene, time, 1.0 / fps, fps, &mut encoder);
+            let node = nodes.get(&job.node).ok_or_else(|| anyhow!("exported node is gone"))?;
+            blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, &node.textures[node.current], target);
+            let bgra = self.finish_readback(encoder, target);
+            if let Err(e) = sink.write(frame, bgra) {
+                sink.abort();
+                return Err(e);
+            }
+            let _ = events.send(ExportEvent::Progress { frame: frame + 1, total: job.frames });
+        }
+        sink.finish()
+    }
+
+    /// Submits `encoder`, waits for `target`'s readback and returns its BGRA bytes.
+    fn finish_readback(&self, encoder: wgpu::CommandEncoder, target: &Target) -> Vec<u8> {
+        self.queue.submit([encoder.finish()]);
+        target.buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        read_bytes(target)
+    }
+}
+
+/// An `Entry` into a one-slot map, so `ensure_target` can be reused for one-off targets.
+fn entry(slot: &mut Option<HashMap<(), Target>>) -> std::collections::hash_map::Entry<'_, (), Target> {
+    slot.get_or_insert_with(HashMap::new).entry(())
+}
+
+fn write_png(path: &Path, [w, h]: [u32; 2], mut bgra: Vec<u8>) -> Result<()> {
+    for px in bgra.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    image::save_buffer(path, &bgra, w, h, image::ExtendedColorType::Rgba8)
+        .with_context(|| format!("writing {}", path.display()))
+}
+
+enum Sink {
+    Png { dir: PathBuf, size: [u32; 2], frames: u32 },
+    Ffmpeg { child: Child, stdin: Option<ChildStdin>, path: PathBuf, encoder: &'static str },
+}
+
+impl Sink {
+    fn open(
+        output: &ExportOutput,
+        size: [u32; 2],
+        fps: u32,
+        audio: Option<&FileAudio>,
+        frames: u32,
+    ) -> Result<Self> {
+        match output {
+            ExportOutput::PngSequence { dir } => {
+                std::fs::create_dir_all(dir)?;
+                Ok(Sink::Png { dir: dir.clone(), size, frames: 0 })
+            }
+            ExportOutput::Video { path, ffmpeg, mux_audio } => {
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                let encoder = video_encoder(ffmpeg);
+                let mut cmd = std::process::Command::new(ffmpeg);
+                cmd.args(["-y", "-hide_banner", "-loglevel", "error"])
+                    .args(["-f", "rawvideo", "-pix_fmt", "bgra"])
+                    .args(["-s", &format!("{}x{}", size[0], size[1])])
+                    .args(["-framerate", &fps.to_string(), "-i", "-"]);
+                let audio = audio.filter(|_| *mux_audio);
+                if let Some(file) = audio {
+                    // Trim the audio to the video's length rather than padding the video.
+                    let seconds = frames as f32 / fps as f32;
+                    cmd.args(["-t", &format!("{seconds:.3}"), "-i"]).arg(&file.path);
+                    cmd.args(["-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "192k"]);
+                }
+                cmd.args(["-c:v", encoder]);
+                match encoder {
+                    "h264_nvenc" => cmd.args(["-preset", "p5", "-rc", "vbr", "-cq", "19", "-b:v", "0"]),
+                    _ => cmd.args(["-preset", "medium", "-crf", "18"]),
+                };
+                cmd.args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"]).arg(path);
+                cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+                }
+                let mut child = cmd.spawn().context("starting ffmpeg")?;
+                let stdin = child.stdin.take();
+                Ok(Sink::Ffmpeg { child, stdin, path: path.clone(), encoder })
+            }
+        }
+    }
+
+    fn write(&mut self, frame: u32, bgra: Vec<u8>) -> Result<()> {
+        match self {
+            Sink::Png { dir, size, frames } => {
+                *frames += 1;
+                write_png(&dir.join(format!("frame_{frame:05}.png")), *size, bgra)
+            }
+            Sink::Ffmpeg { stdin, .. } => {
+                let stdin = stdin.as_mut().ok_or_else(|| anyhow!("ffmpeg input closed"))?;
+                if stdin.write_all(&bgra).is_err() {
+                    // ffmpeg died; its stderr says why.
+                    let err = self.finish().err().map(|e| format!("{e:#}")).unwrap_or_default();
+                    bail!("ffmpeg stopped accepting frames. {err}");
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn finish(&mut self) -> Result<String> {
+        match self {
+            Sink::Png { dir, frames, .. } => Ok(format!("wrote {frames} frames to {}", dir.display())),
+            Sink::Ffmpeg { child, stdin, path, encoder } => {
+                drop(stdin.take());
+                let mut log = String::new();
+                if let Some(mut err) = child.stderr.take() {
+                    let _ = err.read_to_string(&mut log);
+                }
+                let status = child.wait()?;
+                if !status.success() {
+                    bail!("ffmpeg failed ({status}): {}", log.trim());
+                }
+                Ok(format!("saved {} ({encoder})", path.display()))
+            }
+        }
+    }
+
+    fn abort(&mut self) {
+        if let Sink::Ffmpeg { child, stdin, path, .. } = self {
+            drop(stdin.take());
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// NVENC when this machine can actually use it (the RTX 3050 Ti can), libx264 otherwise.
+fn video_encoder(ffmpeg: &Path) -> &'static str {
+    let mut cmd = std::process::Command::new(ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=256x256"])
+        .args(["-frames:v", "1", "-c:v", "h264_nvenc", "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    match cmd.status() {
+        Ok(s) if s.success() => "h264_nvenc",
+        _ => "libx264",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::Graph;
+
+    fn starter_scene(graph: &Graph) -> Scene {
+        Scene {
+            nodes: graph
+                .nodes
+                .iter()
+                .map(|n| NodeDesc {
+                    id: n.id,
+                    source: n.source.clone(),
+                    rev: 1,
+                    inputs: n.inputs,
+                    params: graph
+                        .params_for(n.id)
+                        .map(|p| ParamDecl { name: p.name.clone(), ty: p.kind.glsl_type() })
+                        .collect::<Vec<_>>()
+                        .into(),
+                })
+                .collect(),
+            order: graph.render_order(),
+            resolution: graph.resolution,
+            preview_width: 64,
+            views: HashMap::new(),
+            paused: false,
+            param_values: graph.params.iter().map(|p| (p.name.clone(), p.value)).collect(),
+            audio: None,
+        }
+    }
+
+    fn tone() -> FileAudio {
+        let rate = 48_000;
+        let samples: Vec<f32> = (0..rate)
+            .map(|i| {
+                let t = i as f32 / rate as f32;
+                // A 60 Hz tone pulsing twice a second.
+                (std::f32::consts::TAU * 60.0 * t).sin() * (0.5 + 0.5 * (std::f32::consts::TAU * 2.0 * t).sin())
+            })
+            .collect();
+        FileAudio { path: "tone.wav".into(), name: "tone".into(), samples: samples.into(), channels: 1, rate }
+    }
+
+    fn export(handle: &RendererHandle, scene: Scene, node: NodeId, dir: &Path) -> String {
+        handle
+            .commands
+            .send(Command::Export(ExportJob {
+                scene,
+                node,
+                resolution: [96, 54],
+                fps: 30,
+                frames: 6,
+                audio: Some(tone()),
+                bands: vec![("speed".into(), audio::BAND_PRESETS[0].1, 0.0, 3.0)],
+                output: ExportOutput::PngSequence { dir: dir.to_path_buf() },
+                cancel: Arc::new(AtomicBool::new(false)),
+            }))
+            .unwrap();
+        let mut progress = 0;
+        loop {
+            match handle.events.recv_timeout(std::time::Duration::from_secs(120)).expect("export timed out") {
+                ExportEvent::Progress { frame, total } => {
+                    assert_eq!(total, 6);
+                    assert_eq!(frame, progress + 1);
+                    progress = frame;
+                }
+                ExportEvent::Done(result) => return result.expect("export failed"),
+            }
+        }
+    }
+
+    /// Renders on the real GPU: the starter graph (with a self-feedback node and an audio
+    /// band driving `speed`) exported twice must produce identical, non-black frames.
+    #[test]
+    fn png_export_is_deterministic() {
+        let graph = Graph::starter();
+        let scene = starter_scene(&graph);
+        let handle = spawn(scene.clone());
+        // Keep the live loop moving; it blocks until its frames are taken.
+        let frames = handle.frames.clone();
+        std::thread::spawn(move || while frames.recv().is_ok() {});
+
+        let root = std::env::temp_dir().join(format!("feedback-export-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let node = *graph.render_order().last().unwrap();
+        let msg = export(&handle, scene.clone(), node, &root.join("a"));
+        assert!(msg.contains("6 frames"), "{msg}");
+        export(&handle, scene, node, &root.join("b"));
+
+        for i in 0..6 {
+            let name = format!("frame_{i:05}.png");
+            let a = std::fs::read(root.join("a").join(&name)).unwrap();
+            let b = std::fs::read(root.join("b").join(&name)).unwrap();
+            assert_eq!(a, b, "{name} differs between runs");
+        }
+        let last = image::open(root.join("a").join("frame_00005.png")).unwrap().to_rgba8();
+        assert_eq!(last.dimensions(), (96, 54));
+        assert!(last.pixels().any(|p| p.0[0] > 10 || p.0[1] > 10 || p.0[2] > 10), "frame is black");
+
+        // A still is the live frame at full project resolution.
+        let still = root.join("still.png");
+        handle.commands.send(Command::Still { node, path: still.clone() }).unwrap();
+        loop {
+            if let ExportEvent::Done(r) = handle.events.recv_timeout(std::time::Duration::from_secs(60)).unwrap() {
+                r.expect("still failed");
+                break;
+            }
+        }
+        let size = image::image_dimensions(&still).unwrap();
+        assert_eq!([size.0, size.1], graph.resolution);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// `FFMPEG` if set, else `ffmpeg` on `PATH`, else winget's shim folder (which a terminal
+/// opened before installing won't have on its `PATH` yet).
+pub fn find_ffmpeg() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("FFMPEG").map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(p);
+    }
+    let exe = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    let on_path = std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+        .map(|dir| dir.join(exe));
+    let winget = std::env::var_os("LOCALAPPDATA")
+        .map(|d| PathBuf::from(d).join("Microsoft").join("WinGet").join("Links").join(exe));
+    on_path.chain(winget).find(|p| p.is_file())
+}

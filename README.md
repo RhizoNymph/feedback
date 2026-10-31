@@ -62,6 +62,24 @@ output with play/pause, loop and seek.
   (`y = 0.25`) is the spectrum, linear from 0 to about 12 kHz, and row 1 (`y = 0.75`) is the
   waveform. See the Audio presets.
 
+## Export
+
+**Export…** in the toolbar renders one node offline into `<project>/exports/`.
+
+- **Deterministic:** time steps exactly 1/fps per frame from zero, and feedback starts empty,
+  so the same project always exports the same frames.
+- **Controls and audio:** controls hold their current values. If an audio file is loaded,
+  audio bands and `iAudio` are re-analysed from the file at every frame, and the audio is
+  muxed into the MP4.
+- **Settings:** resolution (separate from the preview), 24/30/60 fps, and duration (defaults
+  to the audio file's length).
+- **MP4** needs ffmpeg (`winget install Gyan.FFmpeg`, or point `FFMPEG` at `ffmpeg.exe`). It
+  uses NVENC when the GPU supports it, libx264 otherwise. Without ffmpeg you get a PNG
+  sequence.
+- **Save still** writes a node's current live frame at full project resolution.
+
+See [ROADMAP.md](ROADMAP.md) for what's planned next.
+
 ## Shader format
 
 Shaders are Shadertoy-style. These are predeclared for you:

@@ -1,0 +1,261 @@
+# Roadmap
+
+## Where this is going
+
+One instrument for sound and image: TouchDesigner and Ableton in one app, built around a
+live-performance workflow. Anything that moves the sound can move the picture, and the reverse.
+An LFO on a synth's filter can also drive any shader control, and one control can steer both at
+once. Hardware (Push 2 first, then the Arturia MiniLab 3 and KeyLab Essential 49 mk3) is a
+two-way surface: it sends control changes in and gets lights, values and eventually node
+previews back.
+
+Three principles follow from that:
+
+1. **One clock.** The app is the master clock. One transport (tempo, bar and beat position,
+   playing or stopped) drives audio, shaders and modulators alike. Other gear follows it.
+2. **Modulation is a function of time, not a message.** An LFO's value is computed from transport
+   position. The audio thread samples it per block and the render thread per frame, so they stay
+   in sync without talking to each other. Offline export stays deterministic for the same reason.
+3. **Everything targets parameters.** Controls, MIDI mappings, modulators, plugin parameters and
+   automation all go through one parameter layer. Nothing reaches into a shader or synth
+   directly.
+
+## Done
+
+- **Node graph:** live previews, wiring, panning, multi-select, and feedback loops (any cycle
+  reads the previous frame).
+- **GLSL editor:** live compile with errors on your own line numbers, save to `.glsl`, and a
+  resizable panel.
+- **Views:** background and pane views for any node.
+- **Controls bar:** slider, knob, toggle, button and XY pad uniforms, shared with all nodes or a
+  chosen set.
+- **Node library:** 38 built-in presets plus a per-project `library/` folder ("→ Library").
+- **Audio:** mic or file input, audio band controls, and an `iAudio` spectrum/waveform texture.
+- **Export v1:** an offline, deterministic render of one node to MP4 (via ffmpeg) or a PNG
+  sequence, plus stills. See [Export v1 decisions](#export-v1-decisions) below.
+  - **Loose ends:** the MP4/ffmpeg path, NVENC detection, audio muxing and the export dialog in the
+    running app are untested. ffmpeg isn't installed on the dev machine yet. PNG export,
+    determinism and stills pass a GPU test.
+
+## Phase 1: Transport and modulation
+
+The base everything else builds on. MIDI mappings, plugin automation and recording all target
+what this phase creates, so it comes first.
+
+**Transport**
+- Tempo (BPM), time signature, play/stop/restart, and tap tempo.
+- Transport bar in the toolbar: BPM field, beat/bar counter, play state.
+- New shader uniforms: `iBPM`, `iBeat` (beats since start, fractional) and `iBar`.
+  `iTime` keeps running in seconds as it does now.
+- Saved in the project.
+
+**Parameters with modulation**
+- Every control becomes a *parameter*: a base value plus the sum of its modulation
+  contributions (each source × depth), clamped to the control's range.
+- The UI shows both: the base value you set, and the live modulated value (a ring on a knob, a
+  ghost bar on a slider).
+- Hardware and the mouse move the **base**. Modulators add on top of it.
+
+**Modulators** are nodes in the graph, in the shared *control* domain (see
+[The graph](#the-graph-unified-with-split-views)), each with its own controls:
+- **LFO:** sine, triangle, saw, square and smooth-random shapes. Rate synced to beats (1/16 to
+  16 bars) or free in Hz, with phase offset and bipolar/unipolar output.
+- **Envelope:** ADSR, triggered by a button, a note, or every N beats.
+- **Step sequencer:** N steps per bar, with values drawn per step.
+- **Random / sample-and-hold:** a new value every N beats, optionally smoothed.
+- **Audio band:** today's audio band controls become a modulator source, so a band can push any
+  parameter instead of being a separate control.
+- **Routing:** wire a modulator node to a parameter, or drag it onto a control card as a
+  shortcut, then set depth. One source can feed many targets, and one target can take many
+  sources.
+- **Later:** modulators modulating modulators (an LFO's rate driven by another LFO).
+
+**Determinism**
+- Beat-synced modulators are pure functions of transport position, so export reproduces them
+  exactly.
+- Envelopes and anything triggered by an event depend on *when* the event happened. In export
+  they behave like today's controls (held at current state) until Phase 5 records events.
+
+**Ableton Link**
+- Tempo and phase sync with Live, Resolume and others over the local network.
+- **In v1.** Live will run alongside this app while the DAW side matures, so Link is how the two
+  share a tempo and bar position. Either app can lead tempo changes.
+- **Licensing:** Link is GPL-licensed, which works because the app will be released as free
+  open-source software (see [Licensing](#licensing)).
+
+## Phase 2: MIDI
+
+Agreed decisions:
+
+| Question | Decision |
+| --- | --- |
+| Direction | Both. Input for control, output for LED feedback and clock. |
+| Where mappings live | Per project, keyed by device + channel + CC/note. A device-name fallback ("any device") can be switched off per mapping. |
+| How mappings are made | MIDI learn: click a parameter's learn button, move the hardware control. |
+| Hardware vs software disagree | Hardware wins, but only once it's moved again. Until then the software value stands. Applies to absolute faders and knobs. Endless encoders send relative steps, so they never disagree. |
+| Resolution | 7-bit (128 steps) by default. 14-bit CC pairs supported where the device sends them. |
+| Fineness | Per mapping, with presets: coarse (64 steps across the range), normal (128), fine (512), ultra (2048). For absolute faders this narrows the range instead, since a fader only has 128 positions. Shift (or a mapped button) for temporary fine adjustment. |
+| What can be mapped | Any parameter (CC → slider/knob, note → button/toggle, velocity → value, two CCs → XY), modulator settings, node view choice (BG/pane), audio transport, and snapshots. |
+| Audio transport mappings | Swap audio files, switch between file and mic, play/pause. Seeking to cue points waits for Phase 5. |
+| Clock | The app is the clock master and sends MIDI clock and start/stop to external gear. |
+| Ports | Windows MIDI ports are exclusive, and Live will run alongside for a while. Each controller belongs to one app at a time: to give Push 2 to this app, set Live's control surface for it to None and turn off its ports in Live's MIDI preferences. The Arturias can stay with whichever app you're working in. |
+
+Work items:
+- **Device layer:** `midir`. Input on a dedicated thread, timestamped, feeding the parameter
+  layer. Device rescan and hot-plug (reconnect a mapping when its device returns).
+- **Feedback out:** LED and ring values sent on change only, rate-limited to about 30 Hz per
+  control, so moving a parameter (or a modulator moving it) shows on the hardware.
+- **Encoder formats:** relative encoders come in several encodings (two's complement, binary
+  offset, sign-magnitude). Pick one per mapping, with auto-detect during learn.
+- **Mapping editor:** a list of all mappings with device, message, target, range, fineness and
+  takeover, plus a way to delete or relearn.
+- **Snapshots:** save and recall all parameter base values, mappable to pads.
+- **Working next to Live:** virtual MIDI ports so Live's clips can send notes and CCs into this
+  app (Windows MIDI Services can create them; loopMIDI as a fallback). See also loopback audio
+  capture in Phase 4.
+- **Generic MIDI first:** covers the MiniLab 3 and KeyLab Essential mk3 (whether their encoders
+  are relative needs checking on the actual devices).
+- **Push 2 layer** on top of the generic one: pads, encoders, buttons and the touch strip in
+  User mode, with its LED colour palette, so the pad grid and encoders follow the app (for example,
+  encoders bound to the selected node's parameters, pads to snapshots or nodes).
+
+## Phase 3: Push 2 display
+
+- The display is 960×160 and is driven over raw USB bulk transfers, not MIDI. Ableton publishes
+  the protocol (`Ableton/push-interface` on GitHub).
+- First: parameter names and values for the encoders, and the transport.
+- Then: a live preview of the node whose control is being adjusted. Node frames are already read
+  back from the GPU as BGRA images, so this is a resize, a pixel-format conversion and a USB
+  transfer.
+- **Needs checking:** the Windows USB driver situation. Live talks to the display through its own
+  driver path, and a Rust app needs WinUSB/libusb access to the same interface.
+
+## Phase 4: Real-time audio engine and instruments
+
+The current audio code is a playback setup, and its audio callback takes a lock. Synths and
+plugins need a proper engine.
+
+- **Engine:** an audio graph processed in fixed blocks on a real-time thread, with no locks or
+  allocation in the callback. Graph changes are prepared on another thread and swapped in.
+- **Shared modulation:** the Phase 1 modulators are evaluated per audio block from the same
+  transport, so the LFO on a filter and the LFO on a shader are the same LFO.
+- **Plugin hosting:** CLAP first (designed for host-side modulation, MIT-licensed), then VST3.
+  Plugin parameters become ordinary parameters, so modulators, MIDI mappings and recording all
+  work on them.
+- **What can't be done:** a plugin's *internal* LFO can't be read from outside. The way around it
+  is to modulate from the host side, which needs no native synths.
+- **Native synths and effects:** for deeper integration where it pays off, such as per-voice
+  modulation or exposing internal state (envelope levels, oscillator phase) to visuals.
+- **Plugin crashes:** a crashing plugin takes down the whole process. The first version runs
+  plugins in-process. Running them out-of-process (as Bitwig does) is designed for, but comes
+  later.
+- **Latency compensation:** visuals are evaluated at the moment the audio is actually *heard*
+  (output latency included). Otherwise the picture leads the sound by 10 to 30 ms.
+- **MIDI into instruments:** notes from the KeyLab/MiniLab/Push pads play synths, and the same
+  notes can trigger envelopes for visuals.
+- **Device selection** for audio input and output.
+- **Loopback capture:** use the system output (WASAPI loopback) as an audio source, so visuals
+  can follow whatever Live is playing without routing cables. Worth pulling forward if it's
+  wanted before the engine work; it fits the current audio card as a third source next to Mic
+  and File.
+
+### The graph: unified, with split views
+
+Max for Live–style: one project graph that holds everything, viewable as a whole or split.
+
+- **Domains:** every node is *visual* (shaders), *audio* (synths, plugins, effects, audio files)
+  or *control* (modulators, transport, MIDI inputs, audio analysis, controls).
+- **Views:** **All** shows the whole graph. **Visual** and **Audio** each show their own domain
+  plus every control node that touches it. A control node shared by both sides appears in
+  both views, and it's the same node: edit it in one view and the other changes too.
+- **Wires that leave the view** (for example, an LFO in the Visual view that also drives a synth
+  filter) show as a stub on the port with a label naming the hidden target. Clicking it jumps to
+  the other view.
+- **Wire types are visually distinct:** video (textures), audio (signal) and control (values),
+  as Max does with signal and message cables. Only matching ports connect, with explicit
+  converter nodes where crossing makes sense (audio → band level, audio → `iAudio` texture).
+- **Layout:** each view keeps its own node positions, so the visual view isn't cluttered by the
+  audio side's layout. The All view has its own layout too.
+- **Phase 1 groundwork:** modulator nodes introduce the control domain and the view filter, even
+  before audio nodes exist. Today's control bar stays as the performance surface on top.
+
+## Phase 5: Clips, arrangement and recording
+
+- **Recording performances:** parameter moves, MIDI and trigger events, and mic audio, all on the
+  transport timeline. This replaces the "recorded performance" item that was planned for
+  Export v2.
+- **Offline re-render:** a recorded performance exports at full quality, with event-triggered
+  modulators reproduced exactly.
+- **Audio clips and cue points:** jump to points in a file (the seeking deferred from Phase 2).
+- **Clip launching and arrangement:** scenes of audio, parameter states and node setups.
+- **Audio and video together:** export renders the synths and plugins offline alongside the
+  video, so the soundtrack is the same performance rather than a separate file.
+
+## Output and export (parallel track)
+
+These don't depend on the phases above and can slot in whenever they're needed.
+
+- **Live output:** Spout (Windows) and/or NDI for Resolume, OBS and similar, and a borderless
+  fullscreen output window for projectors.
+- **Shader export:** a single node as a standalone Shadertoy shader (controls baked in as
+  `const`s) or as ISF, with controls mapped to ISF inputs (float, bool, point2D, event).
+- **Project export:** zip the project folder, including shaders, library and audio reference.
+- **Formats:** 16-bit PNG and EXR, real alpha (ProRes 4444, PNG), HAP and ProRes for VJ software,
+  and seamless-loop exports (duration snapped to a loop period, or to bars once there's a
+  transport).
+- **Still at any resolution:** needs a re-render, which conflicts with feedback history. It could
+  warm up for N frames first.
+
+## Later
+
+- Keyframes and a timeline editor (may fold into Phase 5).
+- `iMouse` from the background or pane view.
+- Graph zoom, renaming nodes, undo for graph edits.
+- Control bar layout once there are many controls (wrapping, groups, or a dock). This becomes
+  more pressing once modulators exist.
+- Microphone sample formats beyond f32/i16.
+- Multiple simultaneous outputs, for example separate layers for compositing.
+
+## Licensing
+
+The app will be distributed free. Including Link means it must be released under the GPL with
+its source available. Free of charge alone isn't enough.
+
+- **Plan:** license the project as GPL-3.0-or-later before the first release, and before Link is
+  merged.
+- **Compatibility:** the current dependencies (gpui, wgpu, naga, symphonia, cpal and others) are
+  MIT/Apache-2.0, which GPL-3.0 can include. Apache-2.0 is not compatible with GPL-2.0-only, so
+  GPL-3 is the right choice.
+- **Plugin SDKs:** CLAP is MIT. The VST3 SDK moved to MIT with 3.8. Check the exact terms of
+  both, and Link's, when each goes in.
+- **Push 2:** Ableton's published display protocol is documentation, not a library, so it adds
+  no license obligations.
+
+---
+
+## Export v1 decisions
+
+Recorded from the export design discussion, for reference.
+
+| Question | v1 decision |
+| --- | --- |
+| What is exported? | A video or image sequence of one node's output, plus stills. |
+| Real-time capture or offline render? | **Offline and deterministic.** Time steps exactly `1/fps` per frame, independent of how long a frame takes. |
+| Which node? | Chosen in the export dialog; defaults to the background node, then the selected node. |
+| What drives the controls? | Their current values, held fixed. Audio band controls are recomputed per frame from the audio file at that frame's timestamp. |
+| Audio | A loaded file is analysed offline per frame and muxed into the video. The microphone can't be rendered offline, so mic-driven bands stay frozen at their current value. |
+| Starting state | Clean slate: `iTime` and `iFrame` start at 0 and feedback history is empty. Exports are reproducible. |
+| Duration | Defaults to the audio file's length, otherwise 10 s. Editable. |
+| Resolution / fps | Independent of the preview resolution. Presets range from 720p to 4K, at 24, 30 or 60 fps. |
+| Format | MP4 via ffmpeg (h264_nvenc when available, otherwise libx264) when ffmpeg is on `PATH` or `FFMPEG` points at it. A PNG sequence otherwise, or on request. |
+| Bit depth / alpha | 8-bit, opaque. |
+| While exporting | A modal with progress and cancel. Live preview pauses, since the render thread is busy with the export. |
+| Stills | "Save still" writes the live frame of a node at full project resolution as PNG. |
+
+Implementation notes:
+
+- The render thread gets a command channel. An export builds its own set of node textures, so
+  the live state is untouched and resumes afterwards.
+- Audio analysis is split out of the live engine so it can run on any window of samples. Band
+  smoothing is scaled by fps so a 30 fps export moves like the 60 fps preview.
+- Frames are read back as BGRA and piped to ffmpeg's stdin, or encoded to PNG.

@@ -1,7 +1,7 @@
 //! Audio source card in the control bar, and per-frame audio analysis feeding the
 //! "Audio band" controls and the `iAudio` texture.
 
-use crate::audio::{AudioEngine, Source};
+use crate::audio::{self, AudioEngine, Source};
 use crate::renderer::AUDIO_TEXTURE_WIDTH;
 
 use super::*;
@@ -26,9 +26,7 @@ impl FeedbackApp {
         if !self.audio.active() {
             if self.audio_texture.is_some() || self.audio_levels.values().any(|l| *l > 0.0) {
                 // Silence: zero spectrum, flat waveform, controls back to their minimum.
-                let mut bytes = vec![0u8; AUDIO_TEXTURE_WIDTH as usize];
-                bytes.resize(2 * AUDIO_TEXTURE_WIDTH as usize, 128);
-                self.audio_texture = Some(bytes.into());
+                self.audio_texture = Some(audio::silent_texture(AUDIO_TEXTURE_WIDTH as usize).into());
                 self.audio_levels.clear();
                 for p in self.graph.params.iter_mut().filter(|p| p.band.is_some()) {
                     p.value = [p.min, 0.0];
@@ -36,20 +34,18 @@ impl FeedbackApp {
             }
             return;
         }
-        self.audio.analyze();
+        // The live loop runs at roughly 60 fps; use the measured rate so smoothing stays right.
+        let fps = self.fps.clamp(1.0, 240.0);
+        self.audio.analyze(fps);
         for p in &mut self.graph.params {
             let Some(band) = p.band else { continue };
-            let target = (self.audio.band_level(&band) * band.gain).clamp(0.0, 1.0);
+            let target = (self.audio.analyzer.band_level(&band) * band.gain).clamp(0.0, 1.0);
             let level = self.audio_levels.entry(p.id).or_insert(0.0);
-            // Fast attack, configurable release, so hits are punchy but don't flicker.
-            *level = if target > *level {
-                *level + (target - *level) * 0.6
-            } else {
-                *level * band.smoothing + target * (1.0 - band.smoothing)
-            };
+            audio::follow(level, target, &band, fps);
             p.value = [p.min + (p.max - p.min) * *level, 0.0];
         }
-        self.audio_texture = Some(self.audio.texture_bytes(AUDIO_TEXTURE_WIDTH as usize).into());
+        self.audio_texture =
+            Some(self.audio.analyzer.texture_bytes(AUDIO_TEXTURE_WIDTH as usize).into());
     }
 
     fn use_mic(&mut self, cx: &mut Context<Self>) {
@@ -96,7 +92,7 @@ impl FeedbackApp {
             .map(|i| {
                 let lo = x_to_hz(i as f32 / SPECTRUM_COLUMNS as f32);
                 let hi = x_to_hz((i + 1) as f32 / SPECTRUM_COLUMNS as f32);
-                self.audio.spectrum_at(lo).max(self.audio.spectrum_at(hi))
+                self.audio.analyzer.spectrum_at(lo).max(self.audio.analyzer.spectrum_at(hi))
             })
             .collect();
         let editing_band = self

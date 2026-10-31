@@ -2,6 +2,7 @@
 
 mod audio_ui;
 mod controls;
+mod export_ui;
 mod library_ui;
 
 use std::cell::{Cell, RefCell};
@@ -23,6 +24,7 @@ use crate::library::{self, Preset};
 use crate::renderer::{self, NodeDesc, RendererHandle, Scene, ViewRequest, ViewSlot};
 use crate::shaders::{self, ParamDecl};
 use controls::{ControlDrag, ParamEdit};
+use export_ui::{ExportDialog, ExportProgress};
 
 gpui_kit::actions!(feedback, [Save, TogglePause, AddNode, DeleteNode, CloseEditor]);
 
@@ -112,6 +114,10 @@ pub struct FeedbackApp {
 
     library: Vec<Preset>,
     show_library: bool,
+
+    export_dialog: Option<ExportDialog>,
+    /// Set while the render thread is busy exporting.
+    export_progress: Option<ExportProgress>,
 
     editor: Entity<EditorState>,
     focus: FocusHandle,
@@ -207,6 +213,8 @@ impl FeedbackApp {
             band_fields_stale: false,
             library,
             show_library: true,
+            export_dialog: None,
+            export_progress: None,
             editor,
             focus,
             graph_bounds: Rc::default(),
@@ -225,6 +233,7 @@ impl FeedbackApp {
             app.select(Some(id), window, cx);
         }
         app.push_scene();
+        app.listen_for_export_events(cx);
         app
     }
 
@@ -536,6 +545,12 @@ impl FeedbackApp {
                     .small()
                     .label("Save  Ctrl+S")
                     .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx))),
+            )
+            .child(
+                Button::new("export-open")
+                    .small()
+                    .label("Export…")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_export(window, cx))),
             )
             .child(
                 Button::new("pause")
@@ -985,6 +1000,7 @@ impl Render for FeedbackApp {
             .on_action(cx.listener(Self::toggle_pause))
             .on_action(cx.listener(Self::close_editor))
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .bg(rgb(colors::BG))
@@ -1001,6 +1017,7 @@ impl Render for FeedbackApp {
                     .children(self.pane.map(|id| self.render_pane(id, cx)))
                     .children(self.selected.map(|id| self.render_editor(id, cx))),
             )
+            .children(self.render_export_overlay(cx))
     }
 }
 

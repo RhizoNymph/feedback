@@ -15,6 +15,9 @@ use crate::graph::{MAX_INPUTS, NodeId};
 use crate::graph::ParamType;
 use crate::shaders::{self, Globals, ParamDecl};
 
+mod export;
+pub use export::{Command, ExportEvent, ExportJob, ExportOutput, find_ffmpeg};
+
 const NODE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// gpui's `RenderImage` is BGRA, so read back in that order and skip any swizzle.
 const VIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
@@ -77,6 +80,8 @@ pub struct Frame {
 pub struct RendererHandle {
     pub scene: Arc<Mutex<Scene>>,
     pub frames: flume::Receiver<Frame>,
+    pub commands: flume::Sender<Command>,
+    pub events: flume::Receiver<ExportEvent>,
 }
 
 pub fn spawn(scene: Scene) -> RendererHandle {
@@ -84,15 +89,17 @@ pub fn spawn(scene: Scene) -> RendererHandle {
     // Capacity 1: the render thread blocks until the UI has taken the previous frame,
     // so the GPU never races ahead of what can be displayed.
     let (tx, rx) = flume::bounded(1);
+    let (commands, command_rx) = flume::unbounded();
+    let (event_tx, events) = flume::unbounded();
     let shared = scene.clone();
     std::thread::Builder::new()
         .name("render".into())
         .spawn(move || match Renderer::new() {
-            Ok(mut r) => r.run(shared, tx),
+            Ok(mut r) => r.run(shared, tx, command_rx, event_tx),
             Err(e) => eprintln!("renderer failed to start: {e:#}"),
         })
         .expect("spawn render thread");
-    RendererHandle { scene, frames: rx }
+    RendererHandle { scene, frames: rx, commands, events }
 }
 
 struct NodeGpu {
@@ -303,7 +310,13 @@ impl Renderer {
         })
     }
 
-    fn run(&mut self, shared: Arc<Mutex<Scene>>, tx: flume::Sender<Frame>) {
+    fn run(
+        &mut self,
+        shared: Arc<Mutex<Scene>>,
+        tx: flume::Sender<Frame>,
+        commands: flume::Receiver<Command>,
+        events: flume::Sender<ExportEvent>,
+    ) {
         let frame_budget = Duration::from_secs_f64(1.0 / TARGET_FPS);
         let mut last = Instant::now();
         let mut fps = TARGET_FPS as f32;
@@ -311,6 +324,11 @@ impl Renderer {
         let mut time = 0.0f64;
 
         loop {
+            // Exports and stills run to completion here; live rendering pauses meanwhile.
+            while let Ok(command) = commands.try_recv() {
+                self.handle(command, &events);
+                last = Instant::now();
+            }
             let frame_start = Instant::now();
             let scene = shared.lock().unwrap().clone();
             let dt = (frame_start - last).as_secs_f64();
@@ -336,16 +354,29 @@ impl Renderer {
     /// Create/resize per-node resources and recompile shaders whose source changed.
     fn sync_nodes(&mut self, scene: &Scene) -> Vec<(NodeId, u64, Result<(), String>)> {
         let live: HashSet<NodeId> = scene.nodes.iter().map(|n| n.id).collect();
-        self.nodes.retain(|id, _| live.contains(id));
         self.previews.retain(|id, _| live.contains(id));
+        let mut nodes = std::mem::take(&mut self.nodes);
+        let compiled = self.sync_nodes_in(&mut nodes, scene);
+        self.nodes = nodes;
+        compiled
+    }
+
+    /// `sync_nodes` over any node set (the live one, or an export's private one).
+    fn sync_nodes_in(
+        &self,
+        nodes: &mut HashMap<NodeId, NodeGpu>,
+        scene: &Scene,
+    ) -> Vec<(NodeId, u64, Result<(), String>)> {
+        let live: HashSet<NodeId> = scene.nodes.iter().map(|n| n.id).collect();
+        nodes.retain(|id, _| live.contains(id));
 
         let mut compiled = Vec::new();
         for desc in &scene.nodes {
-            match self.nodes.get(&desc.id).map(|n| n.size) {
+            match nodes.get(&desc.id).map(|n| n.size) {
                 Some(size) if size == scene.resolution => {}
                 Some(_) => {
                     let textures = [0, 1].map(|_| self.node_texture(scene.resolution));
-                    let node = self.nodes.get_mut(&desc.id).unwrap();
+                    let node = nodes.get_mut(&desc.id).unwrap();
                     node.textures = textures;
                     node.size = scene.resolution;
                     node.current = 0;
@@ -363,18 +394,18 @@ impl Renderer {
                         param_buffer: self.uniform_buffer("params", 16),
                         frame: 0,
                     };
-                    self.nodes.insert(desc.id, node);
+                    nodes.insert(desc.id, node);
                 }
             }
 
-            if self.nodes[&desc.id].rev != desc.rev {
+            if nodes[&desc.id].rev != desc.rev {
                 // A failed compile keeps the last working pipeline (and its param layout).
                 let result = self.build_pipeline(&desc.source, &desc.params);
                 let (offsets, size) = shaders::param_layout(&desc.params);
                 let buffer = result
                     .is_ok()
                     .then(|| self.uniform_buffer("params", size));
-                let node = self.nodes.get_mut(&desc.id).unwrap();
+                let node = nodes.get_mut(&desc.id).unwrap();
                 node.rev = desc.rev;
                 compiled.push((
                     desc.id,
@@ -463,19 +494,27 @@ impl Renderer {
         compiled: Vec<(NodeId, u64, Result<(), String>)>,
     ) -> Frame {
         let res = scene.resolution;
-        if let Some(audio) = scene.audio.as_deref().filter(|a| a.len() == 2 * AUDIO_TEXTURE_WIDTH as usize) {
-            self.queue.write_texture(
-                self.audio.as_image_copy(),
-                audio,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(AUDIO_TEXTURE_WIDTH),
-                    rows_per_image: None,
-                },
-                wgpu::Extent3d { width: AUDIO_TEXTURE_WIDTH, height: 2, depth_or_array_layers: 1 },
-            );
+        if let Some(audio) = scene.audio.as_deref() {
+            self.write_audio(audio);
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut nodes = std::mem::take(&mut self.nodes);
+        let rendered = self.encode_nodes(&mut nodes, scene, time, dt, fps, &mut encoder);
+        self.nodes = nodes;
+        self.render_views(scene, res, rendered, encoder, compiled, fps)
+    }
+
+    /// Encodes one pass per node, in `scene.order`, into `encoder`. Returns the nodes drawn.
+    fn encode_nodes(
+        &self,
+        nodes: &mut HashMap<NodeId, NodeGpu>,
+        scene: &Scene,
+        time: f32,
+        dt: f32,
+        fps: f32,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> HashSet<NodeId> {
+        let res = scene.resolution;
         let descs: HashMap<NodeId, &NodeDesc> = scene.nodes.iter().map(|n| (n.id, n)).collect();
 
         // 1. Node passes. An input that has already rendered this frame is read fresh;
@@ -483,7 +522,7 @@ impl Renderer {
         let mut rendered: HashSet<NodeId> = HashSet::new();
         for id in scene.order.iter().filter(|id| descs.contains_key(id)) {
             let desc = descs[id];
-            let Some(node) = self.nodes.get(id) else { continue };
+            let Some(node) = nodes.get(id) else { continue };
             let Some(pipeline) = &node.pipeline else { continue };
 
             let globals = Globals {
@@ -518,7 +557,7 @@ impl Renderer {
                 .iter()
                 .map(|input| {
                     input
-                        .and_then(|src| self.nodes.get(&src))
+                        .and_then(|src| nodes.get(&src))
                         .filter(|n| n.pipeline.is_some())
                         .map_or(&self.black, |n| &n.textures[n.current])
                 })
@@ -572,13 +611,42 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
             }
 
-            let node = self.nodes.get_mut(id).unwrap();
+            let node = nodes.get_mut(id).unwrap();
             node.current = write_index;
             if !scene.paused {
                 node.frame += 1;
             }
             rendered.insert(*id);
         }
+        rendered
+    }
+
+    fn write_audio(&self, bytes: &[u8]) {
+        if bytes.len() != 2 * AUDIO_TEXTURE_WIDTH as usize {
+            return;
+        }
+        self.queue.write_texture(
+            self.audio.as_image_copy(),
+            bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(AUDIO_TEXTURE_WIDTH),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d { width: AUDIO_TEXTURE_WIDTH, height: 2, depth_or_array_layers: 1 },
+        );
+    }
+
+    /// Downsamples the drawn nodes into preview and view targets and reads them back.
+    fn render_views(
+        &mut self,
+        scene: &Scene,
+        res: [u32; 2],
+        rendered: HashSet<NodeId>,
+        mut encoder: wgpu::CommandEncoder,
+        compiled: Vec<(NodeId, u64, Result<(), String>)>,
+        fps: f32,
+    ) -> Frame {
 
         // 2. Downsample into display targets and queue readback.
         let preview_size = fit(res, [scene.preview_width, scene.preview_width], false);
@@ -733,6 +801,13 @@ fn blit(
 
 fn read_target(target: &Target) -> Arc<RenderImage> {
     let [w, h] = target.size;
+    let buffer = image::RgbaImage::from_raw(w, h, read_bytes(target)).expect("buffer size matches");
+    Arc::new(RenderImage::new(smallvec![image::Frame::new(buffer)]))
+}
+
+/// Tightly packed BGRA rows of a mapped target, top row first; unmaps it.
+fn read_bytes(target: &Target) -> Vec<u8> {
+    let [w, h] = target.size;
     let row = (w * 4) as usize;
     let mut pixels = Vec::with_capacity(row * h as usize);
     {
@@ -743,8 +818,7 @@ fn read_target(target: &Target) -> Arc<RenderImage> {
         }
     }
     target.buffer.unmap();
-    let buffer = image::RgbaImage::from_raw(w, h, pixels).expect("buffer size matches");
-    Arc::new(RenderImage::new(smallvec![image::Frame::new(buffer)]))
+    pixels
 }
 
 /// One oversized triangle covering the viewport; `uv` has (0,0) at the top-left.
