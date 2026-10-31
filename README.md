@@ -1,0 +1,87 @@
+# feedback
+
+A TouchDesigner-style node graph for GLSL, built on gpui (via `gpui-kit`) and wgpu.
+Every node shows a live preview of its output.
+
+```
+cargo run --release -- [project-dir]   # defaults to the current directory
+```
+
+## Using it
+
+- **Select a node** to open its GLSL in the side editor. Edits compile live; if a
+  compile fails, the error shows under the editor and the last working version keeps running.
+- **Ctrl+S** saves `project.json` and the shader files (`shaders/<name>.glsl`).
+- **BG / PANE** on a node header show that node full-size behind the graph or in its own pane.
+- **Wiring:** drag from an orange output to a green input. Grab a connected input to move or
+  remove its wire. Wiring a node into itself (or any cycle) reads the previous frame, so that
+  is how you build feedback loops.
+- **Resizing:** drag the left edge of the editor or the pane.
+- **Ctrl+N** adds a node fed by the selected one, **Ctrl+P** pauses time, **Ctrl+Delete**
+  deletes the selected node, and **Esc** closes the editor. Click the resolution button in the
+  toolbar to cycle through resolutions.
+
+## Controls (shared uniforms)
+
+The bar under the toolbar holds the project's controls. Each one is a uniform that every node
+in its scope can read by name, e.g. `uniform float speed` or `uniform vec2 drift`.
+
+- **Kinds:**
+  - **Slider** and **Knob** (`float`): drag a knob vertically. Double-click either to reset it.
+  - **Toggle** (`float`): 0 or 1.
+  - **Button** (`float`): 1 only while held.
+  - **XY pad** (`vec2`).
+- **Scope:** a new control is shared with all nodes. If you ctrl-click several nodes first, it
+  is shared with just those. The purple chip on the card shows the scope. Click it to switch
+  between "all" and the current selection. Hovering a card outlines the nodes it reaches. In the
+  editor, the `uniforms:` row lets you add or remove the open node from each control's scope.
+- **Editing:** ✎ edits the name and the min/max range. Renaming (on Enter) also rewrites the
+  name in every shader that uses the control.
+- **Saving:** controls are saved in `project.json`.
+
+## Library
+
+**Library** in the toolbar toggles the preset panel. Click a preset to add it to the graph.
+The new node is fed by the selected node, and feedback presets (marked ↻) are wired into
+themselves. Most presets keep their tweakables as `const`s at the top of the shader.
+
+**→ Library** in the editor saves the current node to `<project>/library/<name>.glsl`, and it
+then shows up under *Project*. Two special comments are recognised: the first `//` line becomes
+the description, and `// @self N` wires a new node's output into its own `iChannelN`.
+
+## Audio
+
+The audio card at the start of the control bar takes input from **Mic** (the default input
+device) or **File…** (wav, mp3, flac, ogg, aac/m4a and more). A file plays through the default
+output with play/pause, loop and seek.
+
+- **Audio band** controls follow the level of a frequency range. New ones cycle through bass,
+  lowmid, mid, high and air. ✎ edits the band, gain, smoothing and output min/max. While a
+  band is open for editing, you can also drag across the spectrum to set its range.
+- **`iAudio`** is a texture available to every shader, laid out Shadertoy-style: row 0
+  (`y = 0.25`) is the spectrum, linear from 0 to about 12 kHz, and row 1 (`y = 0.75`) is the
+  waveform. See the Audio presets.
+
+## Shader format
+
+Shaders are Shadertoy-style. These are predeclared for you:
+
+```glsl
+void mainImage(out vec4 fragColor, in vec2 fragCoord);   // you write this
+uniform vec3 iResolution; uniform float iTime, iTimeDelta, iFrameRate; uniform int iFrame;
+uniform vec4 iMouse;                                      // reserved, currently zero
+sampler2D iChannel0..iChannel3;                           // the node's inputs
+sampler2D iAudio;                                         // spectrum (y=0.25) + waveform (y=0.75)
+// plus one uniform per control in scope for this node
+```
+
+## How it renders
+
+- A dedicated render thread owns the wgpu device. It asks for the high-performance adapter,
+  and the exe exports `NvOptimusEnablement` so Optimus laptops use the dGPU.
+- Each node renders at project resolution into a ping-pong pair of RGBA16F textures. Float
+  textures keep feedback loops from banding.
+- Previews and the BG/PANE views are downsampled on the GPU into small BGRA8 targets, read
+  back, and handed to gpui as images. Readback is never larger than the view's on-screen size
+  or the project resolution. On an RTX 3050 Ti the default scene runs at a steady 60 fps.
+- GLSL is compiled with naga's GLSL frontend, so errors are reported per line.

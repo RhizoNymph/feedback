@@ -1,0 +1,125 @@
+//! The node library panel on the left of the graph.
+
+use super::*;
+
+const LIBRARY_W: f32 = 230.0;
+
+impl FeedbackApp {
+    /// Adds a node from a preset in the middle of the view, fed by the selected node and
+    /// wired into itself if the preset asks for feedback.
+    fn add_preset(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(preset) = self.library.get(index).cloned() else { return };
+        let bounds = self.graph_bounds.get();
+        let pos = [
+            f32::from(bounds.size.width) / 2.0 - f32::from(self.pan.x) - NODE_W / 2.0,
+            f32::from(bounds.size.height) / 2.0 - f32::from(self.pan.y) - 80.0,
+        ];
+        let id = self.graph.add_node(&preset.node_name(), pos, &preset.source);
+        if let (Some(from), true) = (self.selected, preset.uses_input0()) {
+            self.graph.connect(from, id, 0);
+        }
+        if let Some(port) = preset.self_input() {
+            self.graph.connect(id, id, port);
+        }
+        self.selection = BTreeSet::from([id]);
+        self.select(Some(id), window, cx);
+        self.push_scene();
+        cx.notify();
+    }
+
+    pub(super) fn save_to_library(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        let Some(node) = self.graph.node(id) else { return };
+        self.status = Some(match library::save(&self.project_dir, &node.name, &node.source) {
+            Ok(path) => {
+                self.library = library::load(&self.project_dir);
+                format!("saved to {}", path.display()).into()
+            }
+            Err(e) => format!("could not save to library: {e:#}").into(),
+        });
+        cx.notify();
+    }
+
+    pub(super) fn render_library(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut categories: Vec<&str> = Vec::new();
+        for p in &self.library {
+            if !categories.contains(&p.category.as_str()) {
+                categories.push(&p.category);
+            }
+        }
+
+        div()
+            .id("library")
+            .w(px(LIBRARY_W))
+            .flex_shrink_0()
+            .h_full()
+            .overflow_y_scroll()
+            .bg(rgb(colors::PANEL))
+            .border_r_1()
+            .border_color(rgb(colors::BORDER))
+            .pb_4()
+            .child(
+                div()
+                    .px_3()
+                    .pt_2()
+                    .pb_1()
+                    .text_xs()
+                    .text_color(rgb(colors::MUTED))
+                    .child("Click to add. The selected node feeds iChannel0."),
+            )
+            .children(categories.into_iter().map(|category| {
+                div()
+                    .child(
+                        div()
+                            .px_3()
+                            .pt_3()
+                            .pb_1()
+                            .text_xs()
+                            .text_color(rgb(colors::ACCENT))
+                            .child(category.to_uppercase()),
+                    )
+                    .children(
+                        self.library
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, p)| p.category == category)
+                            .map(|(i, p)| {
+                                let feedback = p.self_input().is_some();
+                                div()
+                                    .id(("preset", i))
+                                    .mx_1()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(colors::NODE)))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_sm()
+                                            .text_color(rgb(colors::TEXT))
+                                            .child(p.name.clone())
+                                            .when(feedback, |d| {
+                                                d.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(rgb(colors::PORT_OUT))
+                                                        .child("↻"),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(colors::MUTED))
+                                            .child(p.description.clone()),
+                                    )
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.add_preset(i, window, cx)
+                                    }))
+                            }),
+                    )
+            }))
+    }
+}

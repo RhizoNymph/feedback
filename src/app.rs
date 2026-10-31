@@ -1,0 +1,1034 @@
+//! The main window: node graph, live previews, background/pane viewers and the GLSL editor.
+
+mod audio_ui;
+mod controls;
+mod library_ui;
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use gpui_kit::component::Sizable;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::audio::AudioEngine;
+use crate::graph::{ControlKind, Graph, NodeId, ParamId, Scope};
+use crate::library::{self, Preset};
+use crate::renderer::{self, NodeDesc, RendererHandle, Scene, ViewRequest, ViewSlot};
+use crate::shaders::{self, ParamDecl};
+use controls::{ControlDrag, ParamEdit};
+
+gpui_kit::actions!(feedback, [Save, TogglePause, AddNode, DeleteNode, CloseEditor]);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-s", Save, None),
+        KeyBinding::new("ctrl-n", AddNode, None),
+        KeyBinding::new("ctrl-p", TogglePause, None),
+        KeyBinding::new("ctrl-delete", DeleteNode, None),
+        KeyBinding::new("escape", CloseEditor, None),
+    ]);
+}
+
+const NODE_W: f32 = 208.0;
+const HEADER_H: f32 = 26.0;
+const PORT: f32 = 12.0;
+const EDITOR_W: f32 = 520.0;
+const PANE_W: f32 = 480.0;
+const MIN_PANEL_W: f32 = 260.0;
+/// Space the graph keeps when panels are dragged wide.
+const MIN_GRAPH_W: f32 = 240.0;
+const RESOLUTIONS: [[u32; 2]; 4] = [[640, 360], [1280, 720], [1920, 1080], [1024, 1024]];
+
+mod colors {
+    pub const BG: u32 = 0x16171b;
+    pub const PANEL: u32 = 0x1f2127;
+    pub const BORDER: u32 = 0x33363f;
+    pub const NODE: u32 = 0x2a2d35;
+    pub const TEXT: u32 = 0xd8dae0;
+    pub const MUTED: u32 = 0x8a8f9c;
+    pub const ACCENT: u32 = 0x4fa3ff;
+    pub const ERROR: u32 = 0xff5c5c;
+    pub const WIRE: u32 = 0x9aa3b5;
+    pub const PORT_IN: u32 = 0x5ccf8a;
+    pub const PORT_OUT: u32 = 0xf0b44c;
+    /// Nodes in scope of the hovered control.
+    pub const SCOPE: u32 = 0xc77dff;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Panel {
+    Pane,
+    Editor,
+}
+
+enum Drag {
+    Pan { last: Point<Pixels> },
+    Node { id: NodeId, grab: Point<Pixels> },
+    Wire { from: NodeId, mouse: Point<Pixels> },
+    Resize { panel: Panel, start_x: Pixels, start_w: f32 },
+    Control { param: ParamId, mode: ControlDrag },
+}
+
+pub struct FeedbackApp {
+    graph: Graph,
+    project_dir: PathBuf,
+    renderer: RendererHandle,
+
+    previews: HashMap<NodeId, Arc<RenderImage>>,
+    views: HashMap<ViewSlot, Arc<RenderImage>>,
+    errors: HashMap<NodeId, String>,
+    fps: f32,
+    gpu_name: Arc<str>,
+    status: Option<SharedString>,
+    paused: bool,
+
+    /// The node open in the editor.
+    selected: Option<NodeId>,
+    /// Highlighted nodes (ctrl-click adds); new control scopes are taken from here.
+    selection: BTreeSet<NodeId>,
+    background: Option<NodeId>,
+    pane: Option<NodeId>,
+    pan: Point<Pixels>,
+    drag: Option<Drag>,
+    editor_width: f32,
+    pane_width: f32,
+
+    hover_param: Option<ParamId>,
+    param_edit: Option<ParamEdit>,
+
+    audio: AudioEngine,
+    /// Smoothed 0..1 level per audio-band control.
+    audio_levels: HashMap<ParamId, f32>,
+    audio_texture: Option<Arc<[u8]>>,
+    audio_loading: bool,
+    band_fields_stale: bool,
+
+    library: Vec<Preset>,
+    show_library: bool,
+
+    editor: Entity<EditorState>,
+    focus: FocusHandle,
+
+    // Layout feedback captured during paint: readback target sizes and control hit areas.
+    graph_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pane_bounds: Rc<Cell<Bounds<Pixels>>>,
+    control_bounds: Rc<RefCell<HashMap<ParamId, Bounds<Pixels>>>>,
+    spectrum_bounds: Rc<Cell<Bounds<Pixels>>>,
+    seek_bounds: Rc<Cell<Bounds<Pixels>>>,
+    window_width: Rc<Cell<f32>>,
+    scale: Rc<Cell<f32>>,
+}
+
+impl FeedbackApp {
+    pub fn new(project_dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (graph, status) = match Graph::load(&project_dir) {
+            Ok(g) => (g, None),
+            Err(e) if project_dir.join(crate::graph::PROJECT_FILE).exists() => {
+                (Graph::starter(), Some(format!("could not load project: {e:#}").into()))
+            }
+            Err(_) => (Graph::starter(), None),
+        };
+
+        let renderer = renderer::spawn(Scene {
+            nodes: Vec::new(),
+            order: Vec::new(),
+            resolution: graph.resolution,
+            preview_width: NODE_W as u32,
+            views: HashMap::new(),
+            paused: false,
+            param_values: HashMap::new(),
+            audio: None,
+        });
+
+        let frames = renderer.frames.clone();
+        cx.spawn(async move |this, cx| {
+            while let Ok(frame) = frames.recv_async().await {
+                if this.update(cx, |this, cx| this.apply_frame(frame, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("c")
+                .line_number(true)
+                .soft_wrap(false)
+        });
+        cx.subscribe(&editor, |this: &mut Self, editor, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = editor.read(cx).value().to_string();
+                if let Some(node) = this.selected.and_then(|id| this.graph.node_mut(id)) {
+                    node.set_source(text);
+                    this.push_scene();
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+
+        let library = library::load(&project_dir);
+        let mut app = Self {
+            graph,
+            project_dir,
+            renderer,
+            previews: HashMap::new(),
+            views: HashMap::new(),
+            errors: HashMap::new(),
+            fps: 0.0,
+            gpu_name: "starting GPU…".into(),
+            status,
+            paused: false,
+            selected: None,
+            selection: BTreeSet::new(),
+            background: None,
+            pane: None,
+            pan: point(px(0.), px(0.)),
+            drag: None,
+            editor_width: EDITOR_W,
+            pane_width: PANE_W,
+            hover_param: None,
+            param_edit: None,
+            audio: AudioEngine::new(),
+            audio_levels: HashMap::new(),
+            audio_texture: None,
+            audio_loading: false,
+            band_fields_stale: false,
+            library,
+            show_library: true,
+            editor,
+            focus,
+            graph_bounds: Rc::default(),
+            pane_bounds: Rc::default(),
+            control_bounds: Rc::default(),
+            spectrum_bounds: Rc::default(),
+            seek_bounds: Rc::default(),
+            window_width: Rc::new(Cell::new(1600.0)),
+            scale: Rc::new(Cell::new(1.0)),
+        };
+        // Start with the last node of the chain filling the background.
+        app.background = app.graph.render_order().last().copied();
+        let first = app.graph.nodes.first().map(|n| n.id);
+        if let Some(id) = first {
+            app.selection.insert(id);
+            app.select(Some(id), window, cx);
+        }
+        app.push_scene();
+        app
+    }
+
+    fn apply_frame(&mut self, frame: renderer::Frame, cx: &mut Context<Self>) {
+        for (id, rev, result) in frame.compiled {
+            // Ignore results for sources (or param sets) that have changed again since.
+            if self.graph.node(id).is_some() && self.compile_key(id).1 == rev {
+                match result {
+                    Ok(()) => self.errors.remove(&id),
+                    Err(e) => self.errors.insert(id, e),
+                };
+            }
+        }
+        // Every frame brings fresh images; release the old ones from gpui's atlas.
+        for (id, image) in frame.previews {
+            if let Some(old) = self.previews.insert(id, image) {
+                cx.drop_image(old, None);
+            }
+        }
+        let live_views: Vec<ViewSlot> = frame.views.keys().copied().collect();
+        for (slot, image) in frame.views {
+            if let Some(old) = self.views.insert(slot, image) {
+                cx.drop_image(old, None);
+            }
+        }
+        let stale: Vec<ViewSlot> =
+            self.views.keys().filter(|s| !live_views.contains(s)).copied().collect();
+        for slot in stale {
+            if let Some(old) = self.views.remove(&slot) {
+                cx.drop_image(old, None);
+            }
+        }
+        self.fps = frame.fps;
+        self.gpu_name = frame.gpu_name;
+        self.update_audio();
+        // View sizes follow the layout, so refresh them every frame.
+        self.push_scene();
+        cx.notify();
+    }
+
+    /// Publish the current graph and view requests to the render thread.
+    fn push_scene(&self) {
+        let scale = self.scale.get();
+        let device_size = |b: Bounds<Pixels>| {
+            [
+                (f32::from(b.size.width) * scale).max(1.0) as u32,
+                (f32::from(b.size.height) * scale).max(1.0) as u32,
+            ]
+        };
+        let mut views = HashMap::new();
+        if let Some(node) = self.background {
+            views.insert(
+                ViewSlot::Background,
+                ViewRequest { node, max_size: device_size(self.graph_bounds.get()), cover: true },
+            );
+        }
+        if let Some(node) = self.pane {
+            views.insert(
+                ViewSlot::Pane,
+                ViewRequest { node, max_size: device_size(self.pane_bounds.get()), cover: false },
+            );
+        }
+        let scene = Scene {
+            nodes: self
+                .graph
+                .nodes
+                .iter()
+                .map(|n| {
+                    let (params, rev) = self.compile_key(n.id);
+                    NodeDesc {
+                        id: n.id,
+                        source: n.source.clone(),
+                        rev,
+                        inputs: n.inputs,
+                        params: params.into(),
+                    }
+                })
+                .collect(),
+            order: self.graph.render_order(),
+            resolution: self.graph.resolution,
+            preview_width: (NODE_W * scale) as u32,
+            views,
+            paused: self.paused,
+            param_values: self
+                .graph
+                .params
+                .iter()
+                .map(|p| (p.name.clone(), p.value))
+                .collect(),
+            audio: self.audio_texture.clone(),
+        };
+        *self.renderer.scene.lock().unwrap() = scene;
+    }
+
+    /// The params a node's shader is compiled with, and a key that changes whenever the
+    /// node needs recompiling (source edit, or a param added/removed/renamed/rescoped).
+    fn compile_key(&self, id: NodeId) -> (Vec<ParamDecl>, u64) {
+        let decls: Vec<ParamDecl> = self
+            .graph
+            .params_for(id)
+            .map(|p| ParamDecl { name: p.name.clone(), ty: p.kind.glsl_type() })
+            .collect();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.graph.node(id).map(|n| n.rev).hash(&mut hasher);
+        decls.hash(&mut hasher);
+        (decls, hasher.finish())
+    }
+
+    fn select(&mut self, id: Option<NodeId>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected == id {
+            return;
+        }
+        self.selected = id;
+        if let Some(node) = id.and_then(|id| self.graph.node(id)) {
+            let source = node.source.to_string();
+            self.editor.update(cx, |e, cx| e.set_value(source, window, cx));
+        }
+        cx.notify();
+    }
+
+    fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
+        self.status = Some(match self.graph.save(&self.project_dir) {
+            Ok(()) => format!("saved to {}", self.project_dir.display()).into(),
+            Err(e) => format!("save failed: {e:#}").into(),
+        });
+        cx.notify();
+    }
+
+    fn add_node(&mut self, _: &AddNode, window: &mut Window, cx: &mut Context<Self>) {
+        let bounds = self.graph_bounds.get();
+        let center = point(
+            f32::from(bounds.size.width) / 2.0 - f32::from(self.pan.x) - NODE_W / 2.0,
+            f32::from(bounds.size.height) / 2.0 - f32::from(self.pan.y) - 80.0,
+        );
+        let id = self.graph.add_node("glsl", [center.x, center.y], shaders::NEW_NODE);
+        // Feed it from whatever is selected, the usual next step in a chain.
+        if let Some(from) = self.selected {
+            self.graph.connect(from, id, 0);
+        }
+        self.selection = BTreeSet::from([id]);
+        self.select(Some(id), window, cx);
+        self.push_scene();
+    }
+
+    fn delete_node(&mut self, _: &DeleteNode, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else { return };
+        self.graph.remove_node(id);
+        self.selection.remove(&id);
+        for slot in [&mut self.background, &mut self.pane] {
+            if *slot == Some(id) {
+                *slot = None;
+            }
+        }
+        self.errors.remove(&id);
+        if let Some(img) = self.previews.remove(&id) {
+            cx.drop_image(img, Some(window));
+        }
+        self.selected = None;
+        self.push_scene();
+        cx.notify();
+    }
+
+    fn toggle_pause(&mut self, _: &TogglePause, _: &mut Window, cx: &mut Context<Self>) {
+        self.paused = !self.paused;
+        self.push_scene();
+        cx.notify();
+    }
+
+    fn close_editor(&mut self, _: &CloseEditor, window: &mut Window, cx: &mut Context<Self>) {
+        self.selection.clear();
+        self.select(None, window, cx);
+    }
+
+    fn cycle_resolution(&mut self, cx: &mut Context<Self>) {
+        let i = RESOLUTIONS.iter().position(|r| *r == self.graph.resolution);
+        self.graph.resolution = RESOLUTIONS[i.map_or(0, |i| (i + 1) % RESOLUTIONS.len())];
+        self.push_scene();
+        cx.notify();
+    }
+
+    fn preview_height(&self) -> f32 {
+        let [w, h] = self.graph.resolution;
+        NODE_W * h as f32 / w as f32
+    }
+
+    /// Port centre in graph-local coordinates.
+    fn port_pos(&self, id: NodeId, port: Option<usize>) -> Option<Point<Pixels>> {
+        let node = self.graph.node(id)?;
+        let ph = self.preview_height();
+        let (x, y) = match port {
+            None => (NODE_W, HEADER_H + ph / 2.0),
+            Some(i) => (0.0, HEADER_H + ph * (i + 1) as f32 / (node.port_count() + 1) as f32),
+        };
+        Some(point(px(node.pos[0] + x), px(node.pos[1] + y)) + self.pan)
+    }
+
+    fn local(&self, window_pos: Point<Pixels>) -> Point<Pixels> {
+        window_pos - self.graph_bounds.get().origin
+    }
+
+    fn on_drag_move(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let local = self.local(position);
+        match &mut self.drag {
+            None => return,
+            Some(Drag::Pan { last }) => {
+                let delta = position - *last;
+                *last = position;
+                self.pan = self.pan + delta;
+            }
+            Some(Drag::Node { id, grab }) => {
+                let pos = local - *grab - self.pan;
+                let id = *id;
+                if let Some(node) = self.graph.node_mut(id) {
+                    node.pos = [f32::from(pos.x), f32::from(pos.y)];
+                }
+            }
+            Some(Drag::Wire { mouse, .. }) => *mouse = local,
+            Some(Drag::Resize { panel, start_x, start_w }) => {
+                let other = match panel {
+                    Panel::Editor => self.pane.map_or(0.0, |_| self.pane_width),
+                    Panel::Pane => self.selected.map_or(0.0, |_| self.editor_width),
+                };
+                let max = (self.window_width.get() - other - MIN_GRAPH_W).max(MIN_PANEL_W);
+                // Handles sit on the panel's left edge, so dragging left widens it.
+                let width = (*start_w + f32::from(*start_x - position.x)).clamp(MIN_PANEL_W, max);
+                match panel {
+                    Panel::Editor => self.editor_width = width,
+                    Panel::Pane => self.pane_width = width,
+                }
+            }
+            Some(Drag::Control { param, mode }) => {
+                let (param, mode) = (*param, *mode);
+                self.drag_control(param, mode, position);
+                self.push_scene();
+            }
+        }
+        cx.notify();
+    }
+
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        match self.drag.take() {
+            Some(Drag::Control { param, mode: ControlDrag::Momentary }) => {
+                if let Some(p) = self.graph.param_mut(param) {
+                    p.value = [0.0, 0.0];
+                }
+                self.push_scene();
+                cx.notify();
+            }
+            Some(_) => cx.notify(),
+            None => {}
+        }
+    }
+
+    fn resize_handle(&self, panel: Panel, cx: &mut Context<Self>) -> impl IntoElement {
+        let resizing = matches!(self.drag, Some(Drag::Resize { panel: p, .. }) if p == panel);
+        div()
+            .w(px(5.))
+            .h_full()
+            .flex_shrink_0()
+            .cursor_col_resize()
+            .bg(rgb(if resizing { colors::ACCENT } else { colors::BORDER }))
+            .hover(|s| s.bg(rgb(colors::ACCENT)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let start_w = match panel {
+                        Panel::Editor => this.editor_width,
+                        Panel::Pane => this.pane_width,
+                    };
+                    this.drag = Some(Drag::Resize { panel, start_x: ev.position.x, start_w });
+                    cx.notify();
+                }),
+            )
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let [w, h] = self.graph.resolution;
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .h(px(40.))
+            .bg(rgb(colors::PANEL))
+            .border_b_1()
+            .border_color(rgb(colors::BORDER))
+            .child(
+                Button::new("add")
+                    .small()
+                    .primary()
+                    .label("+ GLSL node")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.add_node(&AddNode, window, cx)
+                    })),
+            )
+            .child(
+                Button::new("library")
+                    .small()
+                    .when(self.show_library, |b| b.primary())
+                    .label("Library")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_library = !this.show_library;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("save")
+                    .small()
+                    .label("Save  Ctrl+S")
+                    .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx))),
+            )
+            .child(
+                Button::new("pause")
+                    .small()
+                    .label(if self.paused { "▶ Play" } else { "❚❚ Pause" })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_pause(&TogglePause, window, cx)
+                    })),
+            )
+            .child(
+                Button::new("res")
+                    .small()
+                    .ghost()
+                    .label(format!("{w}×{h}"))
+                    .on_click(cx.listener(|this, _, _, cx| this.cycle_resolution(cx))),
+            )
+            .child(div().w(px(1.)).h(px(20.)).mx_1().bg(rgb(colors::BORDER)))
+            .child(div().text_xs().text_color(rgb(colors::MUTED)).child("Add control:"))
+            .children(ControlKind::ALL.map(|kind| {
+                Button::new(SharedString::from(format!("add-{}", kind.label())))
+                    .small()
+                    .ghost()
+                    .label(kind.label())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.add_control(kind, window, cx)
+                    }))
+            }))
+            .child(div().flex_1())
+            .children(self.status.clone().map(|s| {
+                div().text_xs().text_color(rgb(colors::MUTED)).child(s)
+            }))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(colors::MUTED))
+                    .child(format!("{:.0} fps · {}", self.fps, self.gpu_name)),
+            )
+    }
+
+    fn render_node(&self, id: NodeId, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let node = self.graph.node(id).unwrap();
+        let ph = self.preview_height();
+        let selected = self.selection.contains(&id) || self.selected == Some(id);
+        let error = self.errors.contains_key(&id);
+        let in_hovered_scope = self
+            .hover_param
+            .and_then(|p| self.graph.param(p))
+            .is_some_and(|p| p.applies_to(id));
+        let border = if error {
+            colors::ERROR
+        } else if in_hovered_scope {
+            colors::SCOPE
+        } else if selected {
+            colors::ACCENT
+        } else {
+            colors::BORDER
+        };
+        let pos = point(px(node.pos[0]), px(node.pos[1])) + self.pan;
+        let ports = node.port_count();
+        let inputs = node.inputs;
+
+        let toggle = |label: &'static str, on: bool, tooltip_slot: ViewSlot| {
+            div()
+                .id(SharedString::from(format!("{label}-{id}")))
+                .px_1()
+                .rounded_sm()
+                .text_xs()
+                .cursor_pointer()
+                .text_color(rgb(if on { colors::ACCENT } else { colors::MUTED }))
+                .bg(rgb(if on { 0x22344d } else { colors::NODE }))
+                .hover(|s| s.text_color(rgb(colors::TEXT)))
+                .child(label)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let slot = match tooltip_slot {
+                            ViewSlot::Background => &mut this.background,
+                            ViewSlot::Pane => &mut this.pane,
+                        };
+                        *slot = if *slot == Some(id) { None } else { Some(id) };
+                        this.push_scene();
+                        cx.notify();
+                    }),
+                )
+        };
+
+        let preview = match self.previews.get(&id) {
+            Some(image) => img(image.clone()).w(px(NODE_W)).h(px(ph)).into_any_element(),
+            None => div().w(px(NODE_W)).h(px(ph)).bg(rgb(0x000000)).into_any_element(),
+        };
+
+        div()
+            .absolute()
+            .left(pos.x)
+            .top(pos.y)
+            .w(px(NODE_W))
+            .child(
+                div()
+                    .rounded_md()
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(rgb(border))
+                    .bg(rgb(colors::NODE))
+                    .shadow_md()
+                    .child(
+                        div()
+                            .h(px(HEADER_H))
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_sm()
+                            .text_color(rgb(colors::TEXT))
+                            .child(div().flex_1().child(format!(
+                                "{}{}",
+                                node.name,
+                                if node.dirty { " •" } else { "" }
+                            )))
+                            .child(toggle("BG", self.background == Some(id), ViewSlot::Background))
+                            .child(toggle("PANE", self.pane == Some(id), ViewSlot::Pane)),
+                    )
+                    .child(preview),
+            )
+            // Inputs on the left edge.
+            .children((0..ports).map(|i| {
+                let y = HEADER_H + ph * (i + 1) as f32 / (ports + 1) as f32 - PORT / 2.0;
+                let connected = inputs[i];
+                port_dot(colors::PORT_IN, connected.is_some())
+                    .left(px(-PORT / 2.0))
+                    .top(px(y))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            // Grabbing a connected input picks the wire back up.
+                            if let Some(from) = this.graph.disconnect(id, i) {
+                                this.drag = Some(Drag::Wire { from, mouse: this.local(ev.position) });
+                                this.push_scene();
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(Drag::Wire { from, .. }) = this.drag {
+                                this.graph.connect(from, id, i);
+                                this.drag = None;
+                                this.push_scene();
+                                cx.notify();
+                            }
+                        }),
+                    )
+            }))
+            // Output on the right edge.
+            .child(
+                port_dot(colors::PORT_OUT, true)
+                    .left(px(NODE_W - PORT / 2.0))
+                    .top(px(HEADER_H + ph / 2.0 - PORT / 2.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.drag = Some(Drag::Wire { from: id, mouse: this.local(ev.position) });
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if ev.modifiers.control || ev.modifiers.shift {
+                        // Toggle membership; don't start a drag so a stray move can't shove it.
+                        if !this.selection.remove(&id) {
+                            this.selection.insert(id);
+                            this.select(Some(id), window, cx);
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    if !this.selection.contains(&id) {
+                        this.selection = BTreeSet::from([id]);
+                    }
+                    this.select(Some(id), window, cx);
+                    cx.notify();
+                    let local = this.local(ev.position);
+                    let node_pos = this
+                        .graph
+                        .node(id)
+                        .map(|n| point(px(n.pos[0]), px(n.pos[1])) + this.pan)
+                        .unwrap_or_default();
+                    this.drag = Some(Drag::Node { id, grab: local - node_pos });
+                }),
+            )
+    }
+
+    fn render_graph(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity();
+        let graph_bounds = self.graph_bounds.clone();
+        let scale = self.scale.clone();
+
+        // Wires as (from, to) in graph-local coordinates.
+        let mut wires: Vec<(Point<Pixels>, Point<Pixels>)> = Vec::new();
+        for node in &self.graph.nodes {
+            for (i, input) in node.inputs.iter().enumerate() {
+                if let Some(from) = input {
+                    if let (Some(a), Some(b)) = (self.port_pos(*from, None), self.port_pos(node.id, Some(i))) {
+                        wires.push((a, b));
+                    }
+                }
+            }
+        }
+        let pending = match &self.drag {
+            Some(Drag::Wire { from, mouse }) => self.port_pos(*from, None).map(|a| (a, *mouse)),
+            _ => None,
+        };
+
+        let background = self.views.get(&ViewSlot::Background).cloned();
+        let node_ids: Vec<NodeId> = self.graph.nodes.iter().map(|n| n.id).collect();
+
+        div()
+            .id("graph")
+            .relative()
+            .flex_1()
+            .h_full()
+            .overflow_hidden()
+            .bg(rgb(colors::BG))
+            .children(background.map(|image| {
+                img(image)
+                    .absolute()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+            }))
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        graph_bounds.set(bounds);
+                        scale.set(window.scale_factor());
+                    },
+                    move |bounds, (), window, _| {
+                        let origin = bounds.origin;
+                        for (a, b) in wires.iter().copied().chain(pending) {
+                            paint_wire(window, origin + a, origin + b, rgb(colors::WIRE).into());
+                        }
+                        // Drags are tracked window-wide so they survive leaving the graph.
+                        let this = entity.clone();
+                        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Bubble {
+                                this.update(cx, |this, cx| this.on_drag_move(ev.position, cx));
+                            }
+                        });
+                        let this = entity.clone();
+                        window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
+                                this.update(cx, |this, cx| this.end_drag(cx));
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .children(node_ids.into_iter().map(|id| self.render_node(id, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus, cx);
+                    if !(ev.modifiers.control || ev.modifiers.shift) {
+                        this.selection.clear();
+                    }
+                    this.drag = Some(Drag::Pan { last: ev.position });
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .bottom_2()
+                    .left_3()
+                    .right_3()
+                    .text_xs()
+                    .text_color(rgb(colors::MUTED))
+                    .child("drag empty space to pan · ctrl-click to multi-select · drag ● output → ● input to wire · grab a wired input to move it · wiring a node into itself reads its last frame"),
+            )
+    }
+
+    fn render_pane(&self, id: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = self.graph.node(id).map(|n| n.name.clone()).unwrap_or_default();
+        let pane_bounds = self.pane_bounds.clone();
+        div()
+            .w(px(self.pane_width))
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .child(self.resize_handle(Panel::Pane, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .bg(rgb(0x000000))
+            .child(
+                div()
+                    .h(px(28.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .bg(rgb(colors::PANEL))
+                    .text_sm()
+                    .text_color(rgb(colors::TEXT))
+                    .child(div().flex_1().child(name))
+                    .child(
+                        Button::new("close-pane")
+                            .xsmall()
+                            .ghost()
+                            .label("×")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pane = None;
+                                this.push_scene();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .child(
+                        canvas(move |bounds, _, _| pane_bounds.set(bounds), |_, _, _, _| {})
+                            .absolute()
+                            .size_full(),
+                    )
+                    .children(self.views.get(&ViewSlot::Pane).cloned().map(|image| {
+                        img(image).absolute().size_full().object_fit(ObjectFit::Contain)
+                    })),
+            ),
+            )
+    }
+
+    fn render_editor(&self, id: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
+        let node = self.graph.node(id).unwrap();
+        let error = self.errors.get(&id).cloned();
+        div()
+            .w(px(self.editor_width))
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .child(self.resize_handle(Panel::Editor, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .bg(rgb(colors::PANEL))
+            .child(
+                div()
+                    .h(px(36.))
+                    .px_2()
+                    .gap_2()
+                    .flex()
+                    .items_center()
+                    .text_color(rgb(colors::TEXT))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_sm().child(node.name.clone()))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(colors::MUTED))
+                                    .child(node.shader.display().to_string()),
+                            ),
+                    )
+                    .child(
+                        Button::new("save-node")
+                            .small()
+                            .primary()
+                            .label(if node.dirty { "Save*" } else { "Save" })
+                            .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx))),
+                    )
+                    .child(
+                        Button::new("to-library")
+                            .small()
+                            .ghost()
+                            .label("→ Library")
+                            .on_click(cx.listener(move |this, _, _, cx| this.save_to_library(id, cx))),
+                    )
+                    .child(
+                        Button::new("delete-node")
+                            .small()
+                            .ghost()
+                            .label("Delete")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.delete_node(&DeleteNode, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("close-editor")
+                            .small()
+                            .ghost()
+                            .label("×")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_editor(&CloseEditor, window, cx)
+                            })),
+                    ),
+            )
+            .child(self.render_node_uniforms(id, cx))
+            .child(div().flex_1().min_h_0().child(Editor::new(&self.editor).h_full().bordered(false)))
+            .child(
+                div()
+                    .max_h(px(160.))
+                    .overflow_hidden()
+                    .px_3()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(rgb(colors::BORDER))
+                    .font_family("Consolas")
+                    .text_xs()
+                    .map(|d| match error {
+                        Some(e) => d.text_color(rgb(colors::ERROR)).child(e),
+                        None => d
+                            .text_color(rgb(colors::MUTED))
+                            .child("compiled ✓  — edits apply live; Ctrl+S writes the .glsl file"),
+                    }),
+            ),
+            )
+    }
+}
+
+impl Render for FeedbackApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.window_width.set(f32::from(window.viewport_size().width));
+        self.sync_band_fields(window, cx);
+        div()
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::add_node))
+            .on_action(cx.listener(Self::delete_node))
+            .on_action(cx.listener(Self::toggle_pause))
+            .on_action(cx.listener(Self::close_editor))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(colors::BG))
+            .text_color(rgb(colors::TEXT))
+            .child(self.render_toolbar(cx))
+            .child(self.render_control_bar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .when(self.show_library, |d| d.child(self.render_library(cx)))
+                    .child(self.render_graph(cx))
+                    .children(self.pane.map(|id| self.render_pane(id, cx)))
+                    .children(self.selected.map(|id| self.render_editor(id, cx))),
+            )
+    }
+}
+
+fn port_dot(color: u32, filled: bool) -> Div {
+    div()
+        .absolute()
+        .size(px(PORT))
+        .rounded_full()
+        .border_2()
+        .border_color(rgb(color))
+        .bg(if filled { rgb(color) } else { rgb(colors::NODE) })
+        .cursor_crosshair()
+}
+
+fn paint_wire(window: &mut Window, a: Point<Pixels>, b: Point<Pixels>, color: Hsla) {
+    let dx = (f32::from(b.x - a.x).abs() * 0.5).max(40.0);
+    let mut path = PathBuilder::stroke(px(2.0));
+    path.move_to(a);
+    if b.x < a.x + px(20.0) {
+        // Back-edge (feedback): loop out right, under both ends, and in from the left.
+        let below = a.y.max(b.y) + px(90.0);
+        let mid = point((a.x + b.x) / 2.0, below);
+        path.cubic_bezier_to(mid, point(a.x + px(80.0), a.y), point(a.x + px(80.0), below));
+        path.cubic_bezier_to(b, point(b.x - px(80.0), below), point(b.x - px(80.0), b.y));
+    } else {
+        path.cubic_bezier_to(b, point(a.x + px(dx), a.y), point(b.x - px(dx), b.y));
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}

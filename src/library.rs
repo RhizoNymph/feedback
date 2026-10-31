@@ -1,0 +1,641 @@
+//! Starter GLSL nodes. Built-in presets plus any `.glsl` files in the project's `library/`
+//! folder (where "Save to library" writes).
+//!
+//! Directives in a preset's leading comments:
+//! - the first `//` line is shown as the description
+//! - `// @self N` wires the new node's output back into its own `iChannelN` (feedback)
+
+use std::path::Path;
+
+pub const LIBRARY_DIR: &str = "library";
+
+#[derive(Clone)]
+pub struct Preset {
+    pub category: String,
+    pub name: String,
+    pub description: String,
+    pub source: String,
+}
+
+impl Preset {
+    /// Input port that should be wired to the node itself, from `// @self N`.
+    pub fn self_input(&self) -> Option<usize> {
+        self.source.lines().find_map(|l| {
+            l.trim().strip_prefix("// @self")?.trim().parse().ok()
+        })
+    }
+
+    pub fn uses_input0(&self) -> bool {
+        self.source.contains("iChannel0") && self.self_input() != Some(0)
+    }
+
+    /// Lowercase identifier-ish base for node names.
+    pub fn node_name(&self) -> String {
+        let s: String = self
+            .name
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        s.trim_matches('_').to_string()
+    }
+}
+
+fn description_of(source: &str) -> String {
+    source
+        .lines()
+        .next()
+        .and_then(|l| l.trim().strip_prefix("//"))
+        .map(|d| d.trim().to_string())
+        .unwrap_or_default()
+}
+
+pub fn builtin() -> Vec<Preset> {
+    BUILTIN
+        .iter()
+        .map(|(category, name, source)| Preset {
+            category: category.to_string(),
+            name: name.to_string(),
+            description: description_of(source),
+            source: source.to_string(),
+        })
+        .collect()
+}
+
+/// Built-ins followed by the project's own saved presets.
+pub fn load(project_dir: &Path) -> Vec<Preset> {
+    let mut presets = builtin();
+    let mut user: Vec<Preset> = std::fs::read_dir(project_dir.join(LIBRARY_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "glsl"))
+        .filter_map(|e| {
+            let source = std::fs::read_to_string(e.path()).ok()?;
+            Some(Preset {
+                category: "Project".into(),
+                name: e.path().file_stem()?.to_string_lossy().into_owned(),
+                description: description_of(&source),
+                source,
+            })
+        })
+        .collect();
+    user.sort_by(|a, b| a.name.cmp(&b.name));
+    presets.extend(user);
+    presets
+}
+
+pub fn save(project_dir: &Path, name: &str, source: &str) -> anyhow::Result<std::path::PathBuf> {
+    let dir = project_dir.join(LIBRARY_DIR);
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{name}.glsl"));
+    std::fs::write(&path, source)?;
+    Ok(path)
+}
+
+const BUILTIN: &[(&str, &str, &str)] = &[
+    // ---------------------------------------------------------------- Generate
+    ("Generate", "Gradient", r#"// Animated two-colour gradient. Tweak the colours and angle.
+const vec3 COLOR_A = vec3(0.05, 0.10, 0.35);
+const vec3 COLOR_B = vec3(0.95, 0.35, 0.20);
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    float a = iTime * 0.2;
+    float t = dot(uv - 0.5, vec2(cos(a), sin(a))) + 0.5;
+    fragColor = vec4(mix(COLOR_A, COLOR_B, clamp(t, 0.0, 1.0)), 1.0);
+}
+"#),
+    ("Generate", "Noise FBM", r#"// Fractal value noise, drifting. Good as a displacement or mask source.
+const float SCALE = 4.0;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+               mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 6; i++) {
+        v += a * noise(p);
+        p = p * 2.03 + vec2(1.7, 9.2);
+        a *= 0.5;
+    }
+    return v;
+}
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.y * SCALE;
+    float n = fbm(uv + vec2(iTime * 0.15, iTime * 0.05) + fbm(uv + iTime * 0.1));
+    fragColor = vec4(vec3(n), 1.0);
+}
+"#),
+    ("Generate", "Voronoi", r#"// Animated cellular (Voronoi) pattern: r = distance to edge, g = cell id.
+const float SCALE = 6.0;
+vec2 hash2(vec2 p) {
+    p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+    return fract(sin(p) * 43758.5453);
+}
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 p = fragCoord / iResolution.y * SCALE;
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    float d1 = 8.0;
+    float d2 = 8.0;
+    float id = 0.0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            vec2 g = vec2(float(x), float(y));
+            vec2 o = hash2(i + g);
+            o = 0.5 + 0.5 * sin(iTime + 6.2831 * o);
+            float d = length(g + o - f);
+            if (d < d1) { d2 = d1; d1 = d; id = hash2(i + g).x; }
+            else if (d < d2) { d2 = d; }
+        }
+    }
+    float edge = smoothstep(0.0, 0.08, d2 - d1);
+    vec3 col = (0.5 + 0.5 * cos(6.2831 * id + vec3(0.0, 2.0, 4.0))) * edge;
+    fragColor = vec4(col, 1.0);
+}
+"#),
+    ("Generate", "Grid", r#"// Scrolling checkerboard with grid lines.
+const float CELLS = 12.0;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.y * CELLS + vec2(iTime * 0.5, 0.0);
+    vec2 c = floor(uv);
+    float checker = mod(c.x + c.y, 2.0);
+    vec2 f = abs(fract(uv) - 0.5);
+    float line = smoothstep(0.47, 0.5, max(f.x, f.y));
+    fragColor = vec4(vec3(0.15 + 0.6 * checker) + line, 1.0);
+}
+"#),
+    ("Generate", "Rings", r#"// Concentric rings pulsing outward.
+const float FREQ = 30.0;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 p = (fragCoord - 0.5 * iResolution.xy) / iResolution.y;
+    float r = length(p);
+    float v = 0.5 + 0.5 * sin(r * FREQ - iTime * 4.0);
+    vec3 col = 0.5 + 0.5 * cos(r * 6.0 - iTime + vec3(0.0, 2.0, 4.0));
+    fragColor = vec4(col * smoothstep(0.3, 0.7, v), 1.0);
+}
+"#),
+    ("Generate", "Shapes", r#"// Signed-distance shapes: a rounded box morphing into a circle.
+float sdBox(vec2 p, vec2 b, float r) {
+    vec2 q = abs(p) - b + r;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 p = (fragCoord - 0.5 * iResolution.xy) / iResolution.y;
+    float a = iTime * 0.5;
+    p = mat2(cos(a), -sin(a), sin(a), cos(a)) * p;
+    float m = 0.5 + 0.5 * sin(iTime);
+    float d = sdBox(p, vec2(0.25), 0.25 * m);
+    float fill = smoothstep(0.004, 0.0, d);
+    float outline = smoothstep(0.004, 0.0, abs(d - 0.05) - 0.004);
+    fragColor = vec4(vec3(fill) + vec3(0.3, 0.6, 1.0) * outline, 1.0);
+}
+"#),
+    ("Generate", "Julia", r#"// Animated Julia set fractal.
+const int ITER = 96;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 z = 1.4 * (fragCoord - 0.5 * iResolution.xy) / iResolution.y;
+    vec2 c = 0.7885 * vec2(cos(iTime * 0.2), sin(iTime * 0.2));
+    float n = 0.0;
+    for (int i = 0; i < ITER; i++) {
+        z = vec2(z.x * z.x - z.y * z.y, 2.0 * z.x * z.y) + c;
+        if (dot(z, z) > 16.0) break;
+        n += 1.0;
+    }
+    float t = n / float(ITER);
+    vec3 col = 0.5 + 0.5 * cos(3.0 + t * 12.0 + vec3(0.0, 0.6, 1.0));
+    fragColor = vec4(col * step(t, 0.999), 1.0);
+}
+"#),
+    // ---------------------------------------------------------------- Audio
+    ("Audio", "Spectrum Bars", r#"// Frequency bars from the audio input (iAudio row 0 = spectrum).
+const float BARS = 64.0;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    float bar = floor(uv.x * BARS) / BARS;
+    // Log-ish frequency spread so the bass doesn't hog the left edge.
+    float f = texture(iAudio, vec2(pow(bar, 2.0) * 0.8 + 0.002, 0.25)).r;
+    float inBar = step(fract(uv.x * BARS), 0.85) * step(uv.y, f);
+    vec3 col = mix(vec3(0.1, 0.8, 1.0), vec3(1.0, 0.2, 0.5), uv.y);
+    fragColor = vec4(col * inBar, 1.0);
+}
+"#),
+    ("Audio", "Oscilloscope", r#"// Waveform line from the audio input (iAudio row 1 = waveform).
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    float w = texture(iAudio, vec2(uv.x, 0.75)).r;
+    float d = abs(uv.y - w);
+    float line = smoothstep(0.012, 0.0, d) + 0.3 * smoothstep(0.06, 0.0, d);
+    fragColor = vec4(vec3(0.3, 1.0, 0.6) * line, 1.0);
+}
+"#),
+    ("Audio", "Bass Blob", r#"// A blob whose size follows the low end of the spectrum.
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 p = (fragCoord - 0.5 * iResolution.xy) / iResolution.y;
+    float bass = 0.0;
+    for (int i = 0; i < 8; i++) {
+        bass += texture(iAudio, vec2((float(i) + 0.5) / 512.0, 0.25)).r;
+    }
+    bass /= 8.0;
+    float a = atan(p.y, p.x);
+    float r = 0.12 + 0.25 * bass + 0.03 * sin(a * 6.0 + iTime * 3.0) * bass;
+    float d = length(p) - r;
+    vec3 col = mix(vec3(1.0, 0.3, 0.2), vec3(1.0, 0.9, 0.3), bass);
+    fragColor = vec4(col * smoothstep(0.01, 0.0, d) + col * 0.02 / max(d, 0.01), 1.0);
+}
+"#),
+    // ---------------------------------------------------------------- Color
+    ("Color", "HSV Adjust", r#"// Shift hue, scale saturation and brightness of iChannel0.
+const float HUE_SHIFT = 0.1;   // turns per second
+const float SATURATION = 1.2;
+const float BRIGHTNESS = 1.0;
+vec3 rgb2hsv(vec3 c) {
+    vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+    vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+    vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+    float d = q.x - min(q.w, q.y);
+    return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + 1e-10)), d / (q.x + 1e-10), q.x);
+}
+vec3 hsv2rgb(vec3 c) {
+    vec3 p = abs(fract(c.xxx + vec3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
+    return c.z * mix(vec3(1.0), clamp(p - 1.0, 0.0, 1.0), c.y);
+}
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec3 hsv = rgb2hsv(texture(iChannel0, fragCoord / iResolution.xy).rgb);
+    hsv.x = fract(hsv.x + iTime * HUE_SHIFT);
+    hsv.y = clamp(hsv.y * SATURATION, 0.0, 1.0);
+    hsv.z *= BRIGHTNESS;
+    fragColor = vec4(hsv2rgb(hsv), 1.0);
+}
+"#),
+    ("Color", "Levels", r#"// Black/white point, gamma and contrast for iChannel0.
+const float BLACK = 0.05;
+const float WHITE = 0.95;
+const float GAMMA = 1.0;
+const float CONTRAST = 1.2;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec3 c = texture(iChannel0, fragCoord / iResolution.xy).rgb;
+    c = clamp((c - BLACK) / (WHITE - BLACK), 0.0, 1.0);
+    c = pow(c, vec3(1.0 / GAMMA));
+    c = (c - 0.5) * CONTRAST + 0.5;
+    fragColor = vec4(c, 1.0);
+}
+"#),
+    ("Color", "Invert", r#"// Inverts iChannel0.
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec3 c = texture(iChannel0, fragCoord / iResolution.xy).rgb;
+    fragColor = vec4(1.0 - c, 1.0);
+}
+"#),
+    ("Color", "Posterize", r#"// Quantises iChannel0 to a few levels per channel.
+const float LEVELS = 5.0;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec3 c = texture(iChannel0, fragCoord / iResolution.xy).rgb;
+    fragColor = vec4(floor(c * LEVELS + 0.5) / LEVELS, 1.0);
+}
+"#),
+    ("Color", "Gradient Map", r#"// Maps iChannel0's brightness through a cosine palette.
+const vec3 A = vec3(0.5, 0.5, 0.5);
+const vec3 B = vec3(0.5, 0.5, 0.5);
+const vec3 C = vec3(1.0, 1.0, 1.0);
+const vec3 D = vec3(0.0, 0.33, 0.67);
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec3 c = texture(iChannel0, fragCoord / iResolution.xy).rgb;
+    float l = dot(c, vec3(0.299, 0.587, 0.114));
+    fragColor = vec4(A + B * cos(6.2831 * (C * l + D)), 1.0);
+}
+"#),
+    ("Color", "Threshold", r#"// Hard black/white threshold on iChannel0's brightness.
+const float LEVEL = 0.5;
+const float SOFTNESS = 0.02;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec3 c = texture(iChannel0, fragCoord / iResolution.xy).rgb;
+    float l = dot(c, vec3(0.299, 0.587, 0.114));
+    fragColor = vec4(vec3(smoothstep(LEVEL - SOFTNESS, LEVEL + SOFTNESS, l)), 1.0);
+}
+"#),
+    // ---------------------------------------------------------------- Transform
+    ("Transform", "Transform", r#"// Offset, zoom and rotate iChannel0 around the centre.
+const vec2 OFFSET = vec2(0.0, 0.0);
+const float ZOOM = 1.0;
+const float ROTATE = 0.0;    // radians
+const float SPIN = 0.2;      // radians per second
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    float aspect = iResolution.x / iResolution.y;
+    vec2 p = fragCoord / iResolution.xy - 0.5;
+    p.x *= aspect;
+    float a = ROTATE + iTime * SPIN;
+    p = mat2(cos(a), -sin(a), sin(a), cos(a)) * p / ZOOM - OFFSET;
+    p.x /= aspect;
+    fragColor = vec4(texture(iChannel0, p + 0.5).rgb, 1.0);
+}
+"#),
+    ("Transform", "Kaleidoscope", r#"// Folds iChannel0 into a rotating kaleidoscope.
+const float SEGMENTS = 8.0;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 p = (fragCoord - 0.5 * iResolution.xy) / iResolution.y;
+    float r = length(p);
+    float a = atan(p.y, p.x) + iTime * 0.1;
+    float seg = 6.2831 / SEGMENTS;
+    a = mod(a, seg);
+    a = abs(a - seg * 0.5);
+    vec2 q = r * vec2(cos(a), sin(a));
+    q.x *= iResolution.y / iResolution.x;
+    fragColor = vec4(texture(iChannel0, q + 0.5).rgb, 1.0);
+}
+"#),
+    ("Transform", "Mirror", r#"// Mirrors iChannel0 left-to-right (and optionally top-to-bottom).
+const bool MIRROR_Y = false;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    uv.x = 0.5 - abs(uv.x - 0.5);
+    if (MIRROR_Y) { uv.y = 0.5 - abs(uv.y - 0.5); }
+    fragColor = vec4(texture(iChannel0, uv).rgb, 1.0);
+}
+"#),
+    ("Transform", "Pixelate", r#"// Chunky pixels from iChannel0.
+const float PIXELS = 80.0;   // across the width
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 cells = vec2(PIXELS, PIXELS * iResolution.y / iResolution.x);
+    vec2 uv = (floor(fragCoord / iResolution.xy * cells) + 0.5) / cells;
+    fragColor = vec4(texture(iChannel0, uv).rgb, 1.0);
+}
+"#),
+    ("Transform", "Wave Distort", r#"// Sine-wave ripples through iChannel0.
+const float AMOUNT = 0.02;
+const float FREQ = 12.0;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    uv += AMOUNT * vec2(sin(uv.y * FREQ + iTime * 2.0), cos(uv.x * FREQ + iTime * 1.7));
+    fragColor = vec4(texture(iChannel0, uv).rgb, 1.0);
+}
+"#),
+    ("Transform", "Polar", r#"// Wraps iChannel0 around the centre (rectangular to polar).
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 p = (fragCoord - 0.5 * iResolution.xy) / iResolution.y;
+    float a = atan(p.y, p.x) / 6.2831 + 0.5;
+    float r = length(p) * 2.0;
+    fragColor = vec4(texture(iChannel0, vec2(a, fract(r - iTime * 0.1))).rgb, 1.0);
+}
+"#),
+    ("Transform", "Displace", r#"// Pushes iChannel0 around using iChannel1's red/green as a vector field.
+const float AMOUNT = 0.05;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec2 d = texture(iChannel1, uv).rg - 0.5;
+    fragColor = vec4(texture(iChannel0, uv + d * AMOUNT).rgb, 1.0);
+}
+"#),
+    // ---------------------------------------------------------------- Filter
+    ("Filter", "Blur", r#"// Gaussian-ish blur of iChannel0. RADIUS is in pixels.
+const float RADIUS = 6.0;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 px = RADIUS / 3.0 / iResolution.xy;
+    vec3 sum = vec3(0.0);
+    float wsum = 0.0;
+    for (int y = -3; y <= 3; y++) {
+        for (int x = -3; x <= 3; x++) {
+            vec2 o = vec2(float(x), float(y));
+            float w = exp(-dot(o, o) / 4.5);
+            sum += texture(iChannel0, (fragCoord / iResolution.xy) + o * px).rgb * w;
+            wsum += w;
+        }
+    }
+    fragColor = vec4(sum / wsum, 1.0);
+}
+"#),
+    ("Filter", "Edge Detect", r#"// Sobel edges of iChannel0.
+const float STRENGTH = 2.0;
+float luma(vec2 uv) { return dot(texture(iChannel0, uv).rgb, vec3(0.299, 0.587, 0.114)); }
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec2 e = 1.0 / iResolution.xy;
+    float tl = luma(uv + e * vec2(-1.0, 1.0));
+    float t  = luma(uv + e * vec2(0.0, 1.0));
+    float tr = luma(uv + e * vec2(1.0, 1.0));
+    float l  = luma(uv + e * vec2(-1.0, 0.0));
+    float r  = luma(uv + e * vec2(1.0, 0.0));
+    float bl = luma(uv + e * vec2(-1.0, -1.0));
+    float b  = luma(uv + e * vec2(0.0, -1.0));
+    float br = luma(uv + e * vec2(1.0, -1.0));
+    float gx = -tl - 2.0 * l - bl + tr + 2.0 * r + br;
+    float gy = -tl - 2.0 * t - tr + bl + 2.0 * b + br;
+    fragColor = vec4(vec3(length(vec2(gx, gy)) * STRENGTH), 1.0);
+}
+"#),
+    ("Filter", "Sharpen", r#"// Unsharp mask on iChannel0.
+const float AMOUNT = 1.0;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec2 e = 1.0 / iResolution.xy;
+    vec3 c = texture(iChannel0, uv).rgb;
+    vec3 n = texture(iChannel0, uv + vec2(e.x, 0.0)).rgb + texture(iChannel0, uv - vec2(e.x, 0.0)).rgb
+           + texture(iChannel0, uv + vec2(0.0, e.y)).rgb + texture(iChannel0, uv - vec2(0.0, e.y)).rgb;
+    fragColor = vec4(c + (c - n * 0.25) * AMOUNT, 1.0);
+}
+"#),
+    ("Filter", "Glow", r#"// Adds a soft bloom around the bright parts of iChannel0.
+const float THRESHOLD = 0.6;
+const float INTENSITY = 1.0;
+const float RADIUS = 12.0;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec3 base = texture(iChannel0, uv).rgb;
+    vec3 glow = vec3(0.0);
+    float wsum = 0.0;
+    for (int i = 0; i < 24; i++) {
+        float a = float(i) * 2.39996;
+        float r = sqrt(float(i) / 24.0) * RADIUS;
+        vec2 o = vec2(cos(a), sin(a)) * r / iResolution.xy;
+        vec3 s = texture(iChannel0, uv + o).rgb;
+        glow += max(s - THRESHOLD, 0.0);
+        wsum += 1.0;
+    }
+    fragColor = vec4(base + glow / wsum * INTENSITY * 4.0, 1.0);
+}
+"#),
+    ("Filter", "Chromatic Aberration", r#"// Splits iChannel0's RGB channels outward from the centre.
+const float AMOUNT = 0.01;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec2 d = (uv - 0.5) * AMOUNT;
+    fragColor = vec4(texture(iChannel0, uv + d).r,
+                     texture(iChannel0, uv).g,
+                     texture(iChannel0, uv - d).b, 1.0);
+}
+"#),
+    ("Filter", "CRT", r#"// Scanlines, grain and vignette over iChannel0.
+const float SCANLINES = 0.25;
+const float GRAIN = 0.08;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec3 c = texture(iChannel0, uv).rgb;
+    c *= 1.0 - SCANLINES * (0.5 + 0.5 * sin(fragCoord.y * 3.1416));
+    c += (hash(fragCoord + fract(iTime) * 100.0) - 0.5) * GRAIN;
+    c *= smoothstep(0.85, 0.3, length(uv - 0.5));
+    fragColor = vec4(c, 1.0);
+}
+"#),
+    // ---------------------------------------------------------------- Composite
+    ("Composite", "Mix", r#"// Crossfades iChannel0 -> iChannel1.
+const float MIX = 0.5;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    fragColor = vec4(mix(texture(iChannel0, uv).rgb, texture(iChannel1, uv).rgb, MIX), 1.0);
+}
+"#),
+    ("Composite", "Blend Modes", r#"// Blends iChannel1 over iChannel0. MODE: 0 add, 1 multiply, 2 screen, 3 difference, 4 overlay.
+const int MODE = 2;
+const float OPACITY = 1.0;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec3 a = texture(iChannel0, uv).rgb;
+    vec3 b = texture(iChannel1, uv).rgb;
+    vec3 r = a + b;
+    if (MODE == 1) { r = a * b; }
+    else if (MODE == 2) { r = 1.0 - (1.0 - a) * (1.0 - b); }
+    else if (MODE == 3) { r = abs(a - b); }
+    else if (MODE == 4) { r = mix(2.0 * a * b, 1.0 - 2.0 * (1.0 - a) * (1.0 - b), step(0.5, a)); }
+    fragColor = vec4(mix(a, r, OPACITY), 1.0);
+}
+"#),
+    ("Composite", "Mask", r#"// Shows iChannel0 where iChannel2 is bright and iChannel1 where it is dark.
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    float m = dot(texture(iChannel2, uv).rgb, vec3(0.299, 0.587, 0.114));
+    fragColor = vec4(mix(texture(iChannel1, uv).rgb, texture(iChannel0, uv).rgb, m), 1.0);
+}
+"#),
+    ("Composite", "Luma Key", r#"// Keys out the dark parts of iChannel0, revealing iChannel1 behind.
+const float LOW = 0.1;
+const float HIGH = 0.3;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec3 fg = texture(iChannel0, uv).rgb;
+    float k = smoothstep(LOW, HIGH, dot(fg, vec3(0.299, 0.587, 0.114)));
+    fragColor = vec4(mix(texture(iChannel1, uv).rgb, fg, k), 1.0);
+}
+"#),
+    // ---------------------------------------------------------------- Feedback
+    ("Feedback", "Trails", r#"// Motion trails: iChannel0 is the source, iChannel1 its own previous frame.
+// @self 1
+const float DECAY = 0.94;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec3 src = texture(iChannel0, uv).rgb;
+    vec3 prev = texture(iChannel1, uv).rgb * DECAY;
+    fragColor = vec4(max(src, prev), 1.0);
+}
+"#),
+    ("Feedback", "Zoom Tunnel", r#"// Previous frame zoomed and rotated each frame, with iChannel0 layered on top.
+// @self 1
+const float ZOOM = 0.98;
+const float TWIST = 0.01;
+const float DECAY = 0.97;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec2 c = uv - 0.5;
+    c = mat2(cos(TWIST), -sin(TWIST), sin(TWIST), cos(TWIST)) * c * ZOOM;
+    vec3 prev = texture(iChannel1, c + 0.5).rgb * DECAY;
+    vec3 src = texture(iChannel0, uv).rgb;
+    float k = smoothstep(0.4, 0.6, dot(src, vec3(0.333)));
+    fragColor = vec4(mix(prev, src, k), 1.0);
+}
+"#),
+    ("Feedback", "Smear", r#"// Smears the previous frame along iChannel0's brightness gradient.
+// @self 1
+const float AMOUNT = 2.0;
+const float DECAY = 0.985;
+float luma(vec2 uv) { return dot(texture(iChannel0, uv).rgb, vec3(0.333)); }
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec2 e = 2.0 / iResolution.xy;
+    vec2 g = vec2(luma(uv + vec2(e.x, 0.0)) - luma(uv - vec2(e.x, 0.0)),
+                  luma(uv + vec2(0.0, e.y)) - luma(uv - vec2(0.0, e.y)));
+    vec3 prev = texture(iChannel1, uv - g * e * AMOUNT * 20.0).rgb * DECAY;
+    vec3 src = texture(iChannel0, uv).rgb;
+    fragColor = vec4(mix(prev, src, 0.04), 1.0);
+}
+"#),
+    ("Feedback", "Reaction Diffusion", r#"// Gray-Scott reaction-diffusion running on its own previous frame. Colourise with Gradient Map.
+// @self 0
+const float FEED = 0.037;
+const float KILL = 0.06;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec2 e = 1.0 / iResolution.xy;
+    vec2 s = texture(iChannel0, uv).rg;
+    if (iFrame < 2) {
+        vec2 p = (fragCoord - 0.5 * iResolution.xy) / iResolution.y;
+        fragColor = vec4(1.0, step(length(p), 0.05), 0.0, 1.0);
+        return;
+    }
+    vec2 lap = texture(iChannel0, uv + vec2(e.x, 0.0)).rg * 0.2
+             + texture(iChannel0, uv - vec2(e.x, 0.0)).rg * 0.2
+             + texture(iChannel0, uv + vec2(0.0, e.y)).rg * 0.2
+             + texture(iChannel0, uv - vec2(0.0, e.y)).rg * 0.2
+             + texture(iChannel0, uv + e).rg * 0.05
+             + texture(iChannel0, uv - e).rg * 0.05
+             + texture(iChannel0, uv + vec2(e.x, -e.y)).rg * 0.05
+             + texture(iChannel0, uv + vec2(-e.x, e.y)).rg * 0.05
+             - s;
+    float abb = s.x * s.y * s.y;
+    float a = s.x + (1.0 * lap.x - abb + FEED * (1.0 - s.x));
+    float b = s.y + (0.5 * lap.y + abb - (KILL + FEED) * s.y);
+    fragColor = vec4(clamp(a, 0.0, 1.0), clamp(b, 0.0, 1.0), 0.0, 1.0);
+}
+"#),
+    ("Feedback", "Game of Life", r#"// Conway's Game of Life on its own previous frame; iChannel1 (if wired) seeds live cells.
+// @self 0
+float cell(vec2 fragCoord, vec2 o) {
+    return step(0.5, texture(iChannel0, (fragCoord + o) / iResolution.xy).r);
+}
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    if (iFrame < 2) {
+        fragColor = vec4(vec3(step(0.7, hash(fragCoord))), 1.0);
+        return;
+    }
+    float n = 0.0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            if (x != 0 || y != 0) { n += cell(fragCoord, vec2(float(x), float(y))); }
+        }
+    }
+    float alive = cell(fragCoord, vec2(0.0));
+    float next = (alive > 0.5) ? step(1.5, n) * step(n, 3.5) : step(2.5, n) * step(n, 3.5);
+    float seed = step(0.8, dot(texture(iChannel1, fragCoord / iResolution.xy).rgb, vec3(0.333)));
+    fragColor = vec4(vec3(max(next, seed)), 1.0);
+}
+"#),
+];
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_builtin_compiles() {
+        for preset in super::builtin() {
+            if let Err(e) = crate::shaders::compile(&preset.source, &[]) {
+                panic!("{} failed:\n{e}", preset.name);
+            }
+        }
+    }
+
+    #[test]
+    fn directives() {
+        let presets = super::builtin();
+        let trails = presets.iter().find(|p| p.name == "Trails").unwrap();
+        assert_eq!(trails.self_input(), Some(1));
+        assert!(trails.uses_input0());
+        assert_eq!(trails.node_name(), "trails");
+        let rd = presets.iter().find(|p| p.name == "Reaction Diffusion").unwrap();
+        assert_eq!(rd.self_input(), Some(0));
+        assert!(!rd.uses_input0());
+    }
+}

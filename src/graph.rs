@@ -1,0 +1,428 @@
+//! The node graph model: nodes, their GLSL source and the wires between them.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result};
+use serde::{Deserialize, Serialize};
+
+pub type NodeId = u64;
+
+/// Shadertoy-style `iChannel0..3`.
+pub const MAX_INPUTS: usize = 4;
+
+pub const PROJECT_FILE: &str = "project.json";
+pub const SHADER_DIR: &str = "shaders";
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Node {
+    pub id: NodeId,
+    pub name: String,
+    pub pos: [f32; 2],
+    pub inputs: [Option<NodeId>; MAX_INPUTS],
+    /// Shader file relative to the project directory.
+    pub shader: PathBuf,
+    #[serde(skip)]
+    pub source: Arc<String>,
+    /// Bumped on every edit so the renderer knows to recompile.
+    #[serde(skip)]
+    pub rev: u64,
+    /// Unsaved edits since the shader file was last written.
+    #[serde(skip)]
+    pub dirty: bool,
+}
+
+impl Node {
+    /// Number of input ports to show: the highest `iChannelN` the shader mentions, at least one.
+    pub fn port_count(&self) -> usize {
+        let used = (0..MAX_INPUTS)
+            .rev()
+            .find(|i| self.source.contains(&format!("iChannel{i}")))
+            .map_or(0, |i| i + 1);
+        // Keep ports that are already wired visible even if the source stops using them.
+        let wired = self.inputs.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
+        used.max(wired).max(1)
+    }
+
+    pub fn set_source(&mut self, source: String) {
+        if *self.source != source {
+            self.source = Arc::new(source);
+            self.rev += 1;
+            self.dirty = true;
+        }
+    }
+}
+
+pub type ParamId = u64;
+
+/// How a uniform is driven from the control bar.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum ControlKind {
+    Slider,
+    Knob,
+    /// Latching on/off, 0.0 or 1.0.
+    Toggle,
+    /// Momentary: 1.0 while held.
+    Button,
+    /// Two axes, exposed as a `vec2`.
+    XyPad,
+    /// Follows the level of a frequency band of the audio input.
+    Audio,
+}
+
+impl ControlKind {
+    pub const ALL: [ControlKind; 6] = [
+        ControlKind::Slider,
+        ControlKind::Knob,
+        ControlKind::Toggle,
+        ControlKind::Button,
+        ControlKind::XyPad,
+        ControlKind::Audio,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ControlKind::Slider => "Slider",
+            ControlKind::Knob => "Knob",
+            ControlKind::Toggle => "Toggle",
+            ControlKind::Button => "Button",
+            ControlKind::XyPad => "XY pad",
+            ControlKind::Audio => "Audio band",
+        }
+    }
+
+    pub fn glsl_type(self) -> ParamType {
+        match self {
+            ControlKind::XyPad => ParamType::Vec2,
+            _ => ParamType::Float,
+        }
+    }
+
+    /// Whether the value range is user-editable (switches are always 0/1).
+    pub fn has_range(self) -> bool {
+        matches!(
+            self,
+            ControlKind::Slider | ControlKind::Knob | ControlKind::XyPad | ControlKind::Audio
+        )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ParamType {
+    Float,
+    Vec2,
+}
+
+impl ParamType {
+    pub fn glsl(self) -> &'static str {
+        match self {
+            ParamType::Float => "float",
+            ParamType::Vec2 => "vec2",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub enum Scope {
+    All,
+    Nodes(Vec<NodeId>),
+}
+
+/// A user uniform, shared by every node in its scope.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Param {
+    pub id: ParamId,
+    pub name: String,
+    pub kind: ControlKind,
+    /// `[x, y]`; float controls use `x` only. In real units, i.e. within `min..=max`.
+    pub value: [f32; 2],
+    pub default: [f32; 2],
+    pub min: f32,
+    pub max: f32,
+    pub scope: Scope,
+    /// Set for `ControlKind::Audio`: the band whose level drives the value.
+    #[serde(default)]
+    pub band: Option<crate::audio::Band>,
+}
+
+impl Param {
+    pub fn applies_to(&self, node: NodeId) -> bool {
+        match &self.scope {
+            Scope::All => true,
+            Scope::Nodes(ids) => ids.contains(&node),
+        }
+    }
+
+    /// Value mapped to 0..=1 for drawing.
+    pub fn normalized(&self, axis: usize) -> f32 {
+        if self.max == self.min {
+            0.0
+        } else {
+            ((self.value[axis] - self.min) / (self.max - self.min)).clamp(0.0, 1.0)
+        }
+    }
+
+    pub fn set_normalized(&mut self, axis: usize, t: f32) {
+        self.value[axis] = self.min + (self.max - self.min) * t.clamp(0.0, 1.0);
+    }
+}
+
+/// A usable GLSL identifier that can't collide with built-ins or our own prelude names.
+pub fn valid_param_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    first_ok
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !name.starts_with("gl_")
+        && !name.starts_with("feedback_")
+        && !name.starts_with("iChannel")
+        && !RESERVED.contains(&name)
+}
+
+const RESERVED: &[&str] = &[
+    "iResolution", "iTime", "iMouse", "iTimeDelta", "iFrame", "iFrameRate", "mainImage", "main",
+    "float", "int", "bool", "vec2", "vec3", "vec4", "mat2", "mat3", "mat4", "uniform", "in", "out",
+    "inout", "if", "else", "for", "while", "return", "const", "void", "true", "false", "texture",
+];
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Graph {
+    pub nodes: Vec<Node>,
+    pub next_id: NodeId,
+    /// Resolution every node renders at.
+    pub resolution: [u32; 2],
+    #[serde(default)]
+    pub params: Vec<Param>,
+    #[serde(default)]
+    pub next_param_id: ParamId,
+}
+
+impl Graph {
+    pub fn node(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+
+    pub fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        self.nodes.iter_mut().find(|n| n.id == id)
+    }
+
+    pub fn add_node(&mut self, base_name: &str, pos: [f32; 2], source: &str) -> NodeId {
+        let id = self.next_id;
+        self.next_id += 1;
+        let name = self.unique_name(base_name);
+        self.nodes.push(Node {
+            id,
+            shader: PathBuf::from(SHADER_DIR).join(format!("{name}.glsl")),
+            name,
+            pos,
+            inputs: [None; MAX_INPUTS],
+            source: Arc::new(source.to_string()),
+            rev: 1,
+            dirty: true,
+        });
+        id
+    }
+
+    pub fn param(&self, id: ParamId) -> Option<&Param> {
+        self.params.iter().find(|p| p.id == id)
+    }
+
+    pub fn param_mut(&mut self, id: ParamId) -> Option<&mut Param> {
+        self.params.iter_mut().find(|p| p.id == id)
+    }
+
+    pub fn add_param(&mut self, kind: ControlKind, scope: Scope) -> ParamId {
+        let id = self.next_param_id;
+        self.next_param_id += 1;
+        // Audio bands are handed out bass, lowmid, mid, high, air, then around again.
+        let band = (kind == ControlKind::Audio).then(|| {
+            let n = self.params.iter().filter(|p| p.kind == ControlKind::Audio).count();
+            crate::audio::BAND_PRESETS[n % crate::audio::BAND_PRESETS.len()]
+        });
+        let base = match kind {
+            ControlKind::Slider => "slider",
+            ControlKind::Knob => "knob",
+            ControlKind::Toggle => "toggle",
+            ControlKind::Button => "button",
+            ControlKind::XyPad => "xy",
+            ControlKind::Audio => band.unwrap().0,
+        };
+        // Band names read best bare ("bass"); generic controls are numbered from the start.
+        let bare = band.is_some().then(|| base.to_string());
+        let name = bare
+            .into_iter()
+            .chain((if band.is_some() { 2 } else { 1 }..).map(|i| format!("{base}{i}")))
+            .find(|n| self.params.iter().all(|p| &p.name != n))
+            .unwrap();
+        let value = match kind {
+            ControlKind::Slider | ControlKind::Knob | ControlKind::XyPad => [0.5, 0.5],
+            ControlKind::Toggle | ControlKind::Button | ControlKind::Audio => [0.0, 0.0],
+        };
+        self.params.push(Param {
+            id,
+            name,
+            kind,
+            value,
+            default: value,
+            min: 0.0,
+            max: 1.0,
+            scope,
+            band: band.map(|(_, b)| b),
+        });
+        id
+    }
+
+    pub fn remove_param(&mut self, id: ParamId) {
+        self.params.retain(|p| p.id != id);
+    }
+
+    /// Include or exclude one node from a param's scope.
+    pub fn set_param_scope_member(&mut self, param: ParamId, node: NodeId, member: bool) {
+        let all: Vec<NodeId> = self.nodes.iter().map(|n| n.id).collect();
+        let Some(p) = self.param_mut(param) else { return };
+        let mut ids = match &p.scope {
+            Scope::All => all.clone(),
+            Scope::Nodes(ids) => ids.clone(),
+        };
+        ids.retain(|id| *id != node);
+        if member {
+            ids.push(node);
+        }
+        // Collapse back to "all" when it covers every node, so new nodes pick it up too.
+        p.scope = if all.iter().all(|id| ids.contains(id)) {
+            Scope::All
+        } else {
+            Scope::Nodes(ids)
+        };
+    }
+
+    /// Params visible to a node, in declaration order.
+    pub fn params_for(&self, node: NodeId) -> impl Iterator<Item = &Param> {
+        self.params.iter().filter(move |p| p.applies_to(node))
+    }
+
+    pub fn remove_node(&mut self, id: NodeId) {
+        for p in &mut self.params {
+            if let Scope::Nodes(ids) = &mut p.scope {
+                ids.retain(|n| *n != id);
+            }
+        }
+        self.nodes.retain(|n| n.id != id);
+        for node in &mut self.nodes {
+            for input in &mut node.inputs {
+                if *input == Some(id) {
+                    *input = None;
+                }
+            }
+        }
+    }
+
+    /// Wiring a cycle is allowed: the renderer resolves back-edges to the previous frame,
+    /// which is how feedback loops are built.
+    pub fn connect(&mut self, from: NodeId, to: NodeId, port: usize) {
+        if port < MAX_INPUTS && self.node(from).is_some() {
+            if let Some(node) = self.node_mut(to) {
+                node.inputs[port] = Some(from);
+            }
+        }
+    }
+
+    pub fn disconnect(&mut self, to: NodeId, port: usize) -> Option<NodeId> {
+        self.node_mut(to).and_then(|n| n.inputs.get_mut(port)?.take())
+    }
+
+    fn unique_name(&self, base: &str) -> String {
+        (1..)
+            .map(|i| format!("{base}{i}"))
+            .find(|name| self.nodes.iter().all(|n| &n.name != name))
+            .unwrap()
+    }
+
+    pub fn load(dir: &Path) -> Result<Self> {
+        let json = std::fs::read_to_string(dir.join(PROJECT_FILE))?;
+        let mut graph: Graph = serde_json::from_str(&json).context("parsing project.json")?;
+        for node in &mut graph.nodes {
+            let path = dir.join(&node.shader);
+            node.source = Arc::new(
+                std::fs::read_to_string(&path)
+                    .with_context(|| format!("reading {}", path.display()))?,
+            );
+            node.rev = 1;
+        }
+        Ok(graph)
+    }
+
+    /// Writes the graph and every dirty shader file.
+    pub fn save(&mut self, dir: &Path) -> Result<()> {
+        std::fs::create_dir_all(dir.join(SHADER_DIR))?;
+        for node in &mut self.nodes {
+            if node.dirty || !dir.join(&node.shader).exists() {
+                std::fs::write(dir.join(&node.shader), node.source.as_bytes())?;
+                node.dirty = false;
+            }
+        }
+        std::fs::write(dir.join(PROJECT_FILE), serde_json::to_string_pretty(self)?)?;
+        Ok(())
+    }
+
+    /// A small starter network: generator -> effect, plus a self-feedback node.
+    pub fn starter() -> Self {
+        let mut g = Graph {
+            resolution: [1280, 720],
+            ..Default::default()
+        };
+        let gen_id = g.add_node("plasma", [40.0, 60.0], crate::shaders::PLASMA);
+        let fx = g.add_node("chroma", [320.0, 60.0], crate::shaders::CHROMA);
+        let fb = g.add_node("feedback", [600.0, 60.0], crate::shaders::FEEDBACK);
+        g.connect(gen_id, fx, 0);
+        g.connect(fx, fb, 0);
+        g.connect(fb, fb, 1);
+
+        let mut param = |kind, name: &str, value: [f32; 2], range: [f32; 2], scope: Scope| {
+            let id = g.add_param(kind, scope);
+            let p = g.param_mut(id).unwrap();
+            p.name = name.into();
+            p.value = value;
+            p.default = value;
+            [p.min, p.max] = range;
+        };
+        param(ControlKind::Knob, "speed", [1.0, 0.0], [0.0, 3.0], Scope::All);
+        param(ControlKind::Slider, "aberration", [0.012, 0.0], [0.0, 0.06], Scope::Nodes(vec![fx]));
+        param(ControlKind::Button, "flash", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![fx]));
+        param(ControlKind::Slider, "decay", [0.975, 0.0], [0.9, 1.0], Scope::Nodes(vec![fb]));
+        param(ControlKind::XyPad, "drift", [0.0, 0.0], [-1.0, 1.0], Scope::Nodes(vec![fb]));
+        param(ControlKind::Toggle, "freeze", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![fb]));
+        g
+    }
+
+    /// Ids in render order. Inputs come first where possible; edges that close a cycle are
+    /// left pointing "backwards" and read the previous frame.
+    pub fn render_order(&self) -> Vec<NodeId> {
+        let index: HashMap<NodeId, &Node> = self.nodes.iter().map(|n| (n.id, n)).collect();
+        let mut order = Vec::with_capacity(self.nodes.len());
+        let mut state: HashMap<NodeId, bool> = HashMap::new(); // false = visiting, true = done
+        fn visit(
+            id: NodeId,
+            index: &HashMap<NodeId, &Node>,
+            state: &mut HashMap<NodeId, bool>,
+            order: &mut Vec<NodeId>,
+        ) {
+            if state.contains_key(&id) {
+                return;
+            }
+            state.insert(id, false);
+            for input in index[&id].inputs.iter().flatten() {
+                if index.contains_key(input) {
+                    visit(*input, index, state, order);
+                }
+            }
+            state.insert(id, true);
+            order.push(id);
+        }
+        for node in &self.nodes {
+            visit(node.id, &index, &mut state, &mut order);
+        }
+        order
+    }
+}
