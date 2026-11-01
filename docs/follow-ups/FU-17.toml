@@ -1,0 +1,7 @@
+id = 17
+title = "Control groups / dock and an overflowing toolbar"
+phase = "later"
+priority = "low"
+why = """The rows toggle helps, but large sets of controls want named groups. The top toolbar also clips the status and fps text on narrow windows."""
+details = """Add an optional group name to Param with collapsible group headers in the bar. Let the toolbar wrap or move less-used buttons (Add control kinds) into a menu. Save the strip/rows choice in project.json."""
+status = "open"

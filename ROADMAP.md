@@ -334,13 +334,20 @@ These don't depend on the phases above and can slot in whenever they're needed.
 
 ## Later
 
-- Keyframes and a timeline editor (may fold into Phase 5).
-- `iMouse` from the background or pane view.
-- Graph zoom, renaming nodes, undo for graph edits.
-- Control bar layout once there are many controls (wrapping, groups, or a dock). This becomes
-  more pressing once modulators exist.
-- Microphone sample formats beyond f32/i16.
-- Multiple simultaneous outputs, for example separate layers for compositing.
+Status (2026-10-31): **cleared** (branch `phase-7-later`). Decisions: ADR-45 to ADR-48.
+Deferred: FU-16 (graph zoom), FU-17 (control groups / toolbar overflow).
+
+- ~~Keyframes and a timeline editor~~: done in Phase 5 (timeline drawer, keyframe lanes).
+- ~~`iMouse` from the background or pane view~~: done. Drag in the pane, or Alt-drag on the
+  background (ADR-47).
+- ~~Renaming nodes~~ (double-click the name, ADR-45) and ~~undo for graph edits~~ (Ctrl+Z,
+  ADR-46): done. **Graph zoom** is moved to FU-16.
+- ~~Control bar layout~~: a strip/rows toggle wraps the bar onto up to three rows (ADR-48).
+  Groups and a dock are moved to FU-17.
+- ~~Microphone sample formats beyond f32/i16~~: done. Every cpal sample format is converted to
+  f32 on capture.
+- ~~Multiple simultaneous outputs~~: done in the Output track (several OUT windows, plus NDI
+  per node).
 
 ## Licensing
 

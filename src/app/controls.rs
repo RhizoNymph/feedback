@@ -38,6 +38,7 @@ pub(super) struct ParamEdit {
 
 impl FeedbackApp {
     pub(super) fn add_control(&mut self, kind: ControlKind, _: &mut Window, cx: &mut Context<Self>) {
+        self.checkpoint();
         // Several nodes highlighted means "share between these"; otherwise share with all.
         let nodes = self.selected_shader_nodes();
         let scope = if nodes.len() > 1 {
@@ -174,6 +175,7 @@ impl FeedbackApp {
     }
 
     fn delete_param(&mut self, param: ParamId, cx: &mut Context<Self>) {
+        self.checkpoint();
         self.graph.remove_param(param);
         if self.param_edit.as_ref().is_some_and(|e| e.id == param) {
             self.param_edit = None;
@@ -268,15 +270,24 @@ impl FeedbackApp {
     }
 
     pub(super) fn render_control_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // Expanded: cards wrap onto up to three rows (scrolling vertically past that).
+        let rows = if self.bar_expanded {
+            let cards = self.graph.params.len() + 1;
+            let per_row = (f32::from(self.graph_bounds.get().size.width) / 180.0).max(1.0) as usize;
+            cards.div_ceil(per_row.max(1)).clamp(1, 3)
+        } else {
+            1
+        };
         div()
             .id("controls")
-            .h(px(BAR_H))
+            .h(px(BAR_H * rows as f32 + 8.0 * (rows - 1) as f32))
             .flex_shrink_0()
             .flex()
             .gap_2()
             .px_2()
             .py_2()
-            .overflow_x_scroll()
+            .when(self.bar_expanded, |d| d.flex_wrap().overflow_y_scroll())
+            .when(!self.bar_expanded, |d| d.overflow_x_scroll())
             .bg(rgb(colors::PANEL))
             .border_b_1()
             .border_color(rgb(colors::BORDER))

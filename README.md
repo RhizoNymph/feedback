@@ -20,9 +20,17 @@ cargo run --release -- [project-dir]   # defaults to the current directory
 - **Ctrl+N** adds a node fed by the selected one, **Ctrl+P** plays/stops the transport,
   **Ctrl+Shift+P** restarts it, **Ctrl+Delete** deletes the selected node (or selected
   modulators), and **Esc** closes the editor.
+- **Undo / redo:** **Ctrl+Z** undoes graph edits (adding, deleting, wiring, moving, routing,
+  renaming). **Ctrl+Shift+Z** or **Ctrl+Y** redoes. Control values and editor text aren't part
+  of this history; the editor has its own undo.
+- **Rename:** double-click a node's name. A shader node's file follows the new name when you
+  save.
+- **iMouse:** press and drag in the pane to drive `iMouse` for the shaders, or Alt-drag on the
+  graph background to drive it over the background view. As in Shadertoy, xy is the current
+  position, zw is the click position, and zw goes negative on release.
 - **ALL / VISUAL / AUDIO** (top-left of the graph) filter the view. Modulators show in every
-  view; audio nodes will arrive with the audio engine. Click the resolution button in the
-  toolbar to cycle through resolutions.
+  view. Click the resolution button in the toolbar to cycle through resolutions.
+- **controls: strip / rows** in the toolbar wraps the control bar onto up to three rows.
 
 ## Controls (shared uniforms)
 
@@ -249,7 +257,7 @@ Shaders are Shadertoy-style. These are predeclared for you:
 void mainImage(out vec4 fragColor, in vec2 fragCoord);   // you write this
 uniform vec3 iResolution; uniform float iTime, iTimeDelta, iFrameRate; uniform int iFrame;
 uniform float iBPM, iBeat, iBar;                          // transport: tempo, beats, bars
-uniform vec4 iMouse;                                      // reserved, currently zero
+uniform vec4 iMouse;                                      // pane drag / Alt-drag on background
 sampler2D iChannel0..iChannel3;                           // the node's inputs
 sampler2D iAudio;                                         // spectrum (y=0.25) + waveform (y=0.75)
 // plus one uniform per control in scope for this node (after modulation)

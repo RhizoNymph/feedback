@@ -1,0 +1,14 @@
+id = 45
+title = "Renaming a node renames its shader file"
+status = "accepted"
+date = "2026-10-31"
+phase = "later"
+context = """Node names are shown everywhere and shader files are named after them; a rename that left the file name behind would confuse anyone browsing the project folder."""
+decision = """Double-click a node name to rename it. Names are sanitised to [A-Za-z0-9_-] and must be unique across shader, modulator and audio nodes. For shader nodes, the shader path becomes shaders/<name>.glsl, the old file is deleted straight away and the node is marked dirty, so the next save writes the new file."""
+alternatives = [
+  "Keep the original file name and only change the display name.",
+  "Rename the file on disk immediately instead of on save.",
+]
+consequences = """Until you save, the shader exists only in memory (the old file is gone). An undo restores the old name and path but not the deleted file; saving afterwards rewrites it."""
+overruled = false
+overrule_notes = ""

@@ -1,0 +1,14 @@
+id = 46
+title = "Undo/redo stores whole-graph snapshots"
+status = "accepted"
+date = "2026-10-31"
+phase = "later"
+context = """Graph edits come from many places (add, delete, wire, move, route, expose, rename, modulator wiring). Writing an inverse command for each one would be a lot of code to keep in sync."""
+decision = """Before each structural edit, the app clones the whole Graph onto an undo stack (limit 100). Shader sources are Arc-shared, so a clone is cheap. Ctrl+Z undoes; Ctrl+Shift+Z or Ctrl+Y redoes. Control value changes, transport changes and editor text are NOT in this history (the code editor has its own undo)."""
+alternatives = [
+  "A command pattern with explicit inverses.",
+  "Also include control value changes in the history.",
+]
+consequences = """Snapshots cost memory proportional to graph size times 100, which is small (no textures or audio buffers). Moving a node is one undo step per drag."""
+overruled = false
+overrule_notes = ""

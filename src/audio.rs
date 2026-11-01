@@ -343,23 +343,36 @@ impl AudioEngine {
         let config = if loopback { device.default_output_config()? } else { device.default_input_config()? };
         let channels = config.channels() as usize;
         let rate = config.sample_rate();
-        let (mut tx, rx) = rtrb::RingBuffer::new(1 << 15);
-        let err = |e| eprintln!("audio input error: {e}");
+        let (tx, rx) = rtrb::RingBuffer::new(1 << 15);
+        // Every integer and float format cpal delivers, converted to f32.
+        fn build<T: cpal::SizedSample + cpal::Sample>(
+            device: &cpal::Device,
+            config: &cpal::StreamConfig,
+            mut tx: rtrb::Producer<f32>,
+            channels: usize,
+        ) -> Result<cpal::Stream>
+        where
+            f32: cpal::FromSample<T>,
+        {
+            Ok(device.build_input_stream(
+                config.clone(),
+                move |data: &[T], _: &_| push_mono(&mut tx, data.iter().map(|s| s.to_sample::<f32>()), channels),
+                |e| eprintln!("audio input error: {e}"),
+                None,
+            )?)
+        }
+        let c = config.config();
         let stream = match config.sample_format() {
-            cpal::SampleFormat::F32 => device.build_input_stream(
-                config.config(),
-                move |data: &[f32], _: &_| push_mono(&mut tx, data.iter().copied(), channels),
-                err,
-                None,
-            )?,
-            cpal::SampleFormat::I16 => device.build_input_stream(
-                config.config(),
-                move |data: &[i16], _: &_| {
-                    push_mono(&mut tx, data.iter().map(|s| *s as f32 / 32768.0), channels)
-                },
-                err,
-                None,
-            )?,
+            cpal::SampleFormat::F32 => build::<f32>(&device, &c, tx, channels)?,
+            cpal::SampleFormat::F64 => build::<f64>(&device, &c, tx, channels)?,
+            cpal::SampleFormat::I8 => build::<i8>(&device, &c, tx, channels)?,
+            cpal::SampleFormat::I16 => build::<i16>(&device, &c, tx, channels)?,
+            cpal::SampleFormat::I32 => build::<i32>(&device, &c, tx, channels)?,
+            cpal::SampleFormat::I64 => build::<i64>(&device, &c, tx, channels)?,
+            cpal::SampleFormat::U8 => build::<u8>(&device, &c, tx, channels)?,
+            cpal::SampleFormat::U16 => build::<u16>(&device, &c, tx, channels)?,
+            cpal::SampleFormat::U32 => build::<u32>(&device, &c, tx, channels)?,
+            cpal::SampleFormat::U64 => build::<u64>(&device, &c, tx, channels)?,
             format => return Err(anyhow!("unsupported microphone sample format {format}")),
         };
         stream.play()?;

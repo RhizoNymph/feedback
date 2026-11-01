@@ -1,0 +1,14 @@
+id = 47
+title = "iMouse comes from dragging in the pane, or Alt-dragging on the background"
+status = "accepted"
+date = "2026-10-31"
+phase = "later"
+context = """Shadertoy shaders often use iMouse, but a plain drag on the graph background already pans the graph."""
+decision = """Pressing and dragging in the pane view drives iMouse in node pixels (origin bottom left, accounting for contain fit). Alt-drag on the graph background does the same for the background view (cover fit). Following Shadertoy, xy is the current position, zw is the click position, and zw is negated on release. All nodes share one iMouse."""
+alternatives = [
+  "A per-node iMouse.",
+  "A dedicated mouse mode toggle instead of Alt.",
+]
+consequences = """iMouse isn't recorded in takes and is frozen in export. Output windows don't drive it."""
+overruled = false
+overrule_notes = ""

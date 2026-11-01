@@ -189,6 +189,7 @@ impl FeedbackApp {
     }
 
     pub(super) fn add_modulator(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.checkpoint();
         let bounds = self.graph_bounds.get();
         let pos = [
             f32::from(bounds.size.width) / 2.0 - f32::from(self.pan.x) - NODE_W / 2.0,
@@ -203,6 +204,7 @@ impl FeedbackApp {
     }
 
     pub(super) fn delete_modulator(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        self.checkpoint();
         self.graph.remove_modulator(id);
         self.selection.remove(&id);
         self.mod_band_levels.remove(&id);
@@ -251,6 +253,7 @@ impl FeedbackApp {
 
     /// Finishes a modulation wire dropped on another modulator: it drives that one's amount.
     pub(super) fn drop_mod_wire_on_mod(&mut self, target: NodeId, cx: &mut Context<Self>) {
+        self.checkpoint();
         let Some(Drag::ModWire { from, .. }) = self.drag else { return };
         self.drag = None;
         if from == target {
@@ -269,6 +272,7 @@ impl FeedbackApp {
 
     /// Makes an audio-band modulator follow one audio node (or the audio card's source).
     pub(super) fn set_band_source(&mut self, id: NodeId, source: Option<NodeId>, cx: &mut Context<Self>) {
+        self.checkpoint();
         let name = source.and_then(|s| self.graph.audio_node(s)).map(|n| n.name.clone());
         if let Some(m) = self.graph.modulator_mut(id) {
             if !matches!(m.kind, ModKind::AudioBand(_)) {
@@ -286,6 +290,7 @@ impl FeedbackApp {
 
     /// Finishes a modulation wire dropped on a control card.
     pub(super) fn drop_mod_wire(&mut self, param: ParamId, cx: &mut Context<Self>) {
+        self.checkpoint();
         let Some(Drag::ModWire { from, .. }) = self.drag else { return };
         self.drag = None;
         let source = self.graph.modulator(from).map(|m| m.name.clone()).unwrap_or_default();
@@ -348,7 +353,21 @@ impl FeedbackApp {
             .gap_1()
             .text_sm()
             .child(div().size(px(8.)).rounded_full().bg(rgb(MOD_COLOR)))
-            .child(div().child(m.name.clone()))
+            .child(
+                div()
+                    .id(SharedString::from(format!("mname-{id}")))
+                    .child(m.name.clone())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            if ev.click_count >= 2 {
+                                cx.stop_propagation();
+                                this.drag = None;
+                                this.begin_rename(id, window, cx);
+                            }
+                        }),
+                    ),
+            )
             .child(div().flex_1().text_xs().text_color(rgb(colors::MUTED)).child(m.kind.label()))
             .children(source.map(|(_, name)| {
                 // Follows one audio node: in the VISUAL view that node is hidden, so this chip
@@ -516,6 +535,7 @@ impl FeedbackApp {
                             point(px(p[0]), px(p[1])) + this.pan
                         })
                         .unwrap_or_default();
+                    this.checkpoint();
                     this.drag = Some(Drag::ModNode { id, grab: local - node_pos });
                     cx.notify();
                 }),

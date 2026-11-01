@@ -9,7 +9,9 @@ mod midi_ui;
 mod modulators_ui;
 mod output_ui;
 mod perform_ui;
+mod rename_ui;
 mod settings_ui;
+mod undo;
 mod timeline_ui;
 mod transport_ui;
 
@@ -37,13 +39,16 @@ use controls::{ControlDrag, ParamEdit};
 use export_ui::{ExportDialog, ExportProgress};
 use modulators_ui::{MOD_COLOR, ModField, RouteOwner};
 
-gpui_kit::actions!(feedback, [Save, TogglePause, Restart, AddNode, DeleteNode, CloseEditor]);
+gpui_kit::actions!(feedback, [Save, TogglePause, Restart, AddNode, DeleteNode, CloseEditor, Undo, Redo]);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-s", Save, None),
         KeyBinding::new("ctrl-n", AddNode, None),
         KeyBinding::new("ctrl-p", TogglePause, None),
+        KeyBinding::new("ctrl-z", Undo, None),
+        KeyBinding::new("ctrl-shift-z", Redo, None),
+        KeyBinding::new("ctrl-y", Redo, None),
         KeyBinding::new("ctrl-shift-p", Restart, None),
         KeyBinding::new("ctrl-delete", DeleteNode, None),
         KeyBinding::new("escape", CloseEditor, None),
@@ -105,6 +110,8 @@ enum Drag {
     /// An audio wire from `from`'s output; `mouse` is graph-local.
     AudioWire { from: NodeId, mouse: Point<Pixels> },
     AudioParam { id: NodeId, index: u32, start_x: Pixels, start: f32 },
+    /// Driving `iMouse` from the pane (or the background, with Alt).
+    Mouse { view: ViewSlot },
     /// A keyframe in the timeline drawer (`index` into the take's events).
     Keyframe { take: usize, param: ParamId, index: usize },
 }
@@ -168,6 +175,13 @@ pub struct FeedbackApp {
     show_midi: bool,
     show_perform: bool,
     perform: perform_ui::PerformState,
+    /// Control bar wraps onto extra rows instead of scrolling sideways.
+    bar_expanded: bool,
+    /// Shadertoy iMouse, sent with the scene.
+    mouse: [f32; 4],
+    /// Graph snapshots for undo/redo.
+    history: undo::History,
+    rename: Option<rename_ui::Rename>,
     /// Output windows (projectors, second screens).
     outputs: Vec<output_ui::Output>,
     /// NDI sources: node and its sender.
@@ -310,6 +324,10 @@ impl FeedbackApp {
             perform: Default::default(),
             timeline: None,
             outputs: Vec::new(),
+            history: Default::default(),
+            mouse: [0.0; 4],
+            bar_expanded: false,
+            rename: None,
             ndi: Vec::new(),
             timeline_bounds: Rc::default(),
             midi,
@@ -514,6 +532,7 @@ impl FeedbackApp {
                 restart: self.restart,
             },
             engine_clock: self.audio.engine.as_ref().map(|e| e.clock.clone()),
+            mouse: self.mouse,
             params: self.graph.params.clone().into(),
             modulators: self.graph.modulators.clone().into(),
             band_levels: self.mod_band_levels.clone(),
@@ -559,6 +578,7 @@ impl FeedbackApp {
     }
 
     fn add_node(&mut self, _: &AddNode, window: &mut Window, cx: &mut Context<Self>) {
+        self.checkpoint();
         let bounds = self.graph_bounds.get();
         let center = point(
             f32::from(bounds.size.width) / 2.0 - f32::from(self.pan.x) - NODE_W / 2.0,
@@ -575,6 +595,7 @@ impl FeedbackApp {
     }
 
     fn delete_node(&mut self, _: &DeleteNode, window: &mut Window, cx: &mut Context<Self>) {
+        self.checkpoint();
         let mods: Vec<NodeId> =
             self.selection.iter().copied().filter(|id| self.graph.modulator(*id).is_some()).collect();
         let audio: Vec<NodeId> =
@@ -652,6 +673,27 @@ impl FeedbackApp {
         }
         self.push_scene();
         cx.notify();
+    }
+
+    /// Maps a window position over the pane (contain-fit) or background (cover-fit) to node
+    /// pixels (origin bottom left) and updates iMouse; `click` also sets the click position.
+    fn set_mouse(&mut self, view: ViewSlot, pos: Point<Pixels>, click: bool) {
+        let (bounds, cover) = match view {
+            ViewSlot::Pane => (self.pane_bounds.get(), false),
+            _ => (self.graph_bounds.get(), true),
+        };
+        let [w, h] = self.graph.resolution.map(|v| v as f32);
+        let (bw, bh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let scale = if cover { (bw / w).max(bh / h) } else { (bw / w).min(bh / h) }.max(1e-6);
+        let (ox, oy) = ((bw - w * scale) / 2.0, (bh - h * scale) / 2.0);
+        let x = ((f32::from(pos.x - bounds.origin.x) - ox) / scale).clamp(0.0, w);
+        let y = (h - (f32::from(pos.y - bounds.origin.y) - oy) / scale).clamp(0.0, h);
+        self.mouse[0] = x;
+        self.mouse[1] = y;
+        if click {
+            self.mouse[2] = x;
+            self.mouse[3] = y;
+        }
     }
 
     /// Shader nodes in the multi-selection (which can also hold modulators).
@@ -766,6 +808,11 @@ impl FeedbackApp {
                 let (id, index, dx, start) = (*id, *index, f32::from(position.x - *start_x), *start);
                 self.drag_audio_param(id, index, start, dx);
             }
+            Some(Drag::Mouse { view }) => {
+                let view = *view;
+                self.set_mouse(view, position, false);
+                self.push_scene();
+            }
             Some(Drag::Keyframe { take, param, index }) => {
                 let (take, param, index) = (*take, *param, *index);
                 let index = self.drag_keyframe(take, param, index, position);
@@ -786,6 +833,13 @@ impl FeedbackApp {
                 if let Some(p) = self.graph.param_mut(param) {
                     p.value = [0.0, 0.0];
                 }
+                self.push_scene();
+                cx.notify();
+            }
+            Some(Drag::Mouse { .. }) => {
+                // Released: Shadertoy keeps the click position, negated.
+                self.mouse[2] = -self.mouse[2].abs();
+                self.mouse[3] = -self.mouse[3].abs();
                 self.push_scene();
                 cx.notify();
             }
@@ -917,6 +971,17 @@ impl FeedbackApp {
                         this.add_control(kind, window, cx)
                     }))
             }))
+            .child(
+                Button::new("bar-rows")
+                    .small()
+                    .ghost()
+                    .label(if self.bar_expanded { "controls: rows" } else { "controls: strip" })
+                    .tooltip("Wrap the control bar onto several rows, or keep one scrolling strip")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.bar_expanded = !this.bar_expanded;
+                        cx.notify();
+                    })),
+            )
             .child(div().flex_1())
             .children(self.status.clone().map(|s| {
                 div().text_xs().text_color(rgb(colors::MUTED)).child(s)
@@ -1013,11 +1078,25 @@ impl FeedbackApp {
                             .gap_1()
                             .text_sm()
                             .text_color(rgb(colors::TEXT))
-                            .child(div().flex_1().child(format!(
-                                "{}{}",
-                                node.name,
-                                if node.dirty { " •" } else { "" }
-                            )))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("name-{id}")))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(format!("{}{}", node.name, if node.dirty { " •" } else { "" }))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                            if ev.click_count >= 2 {
+                                                cx.stop_propagation();
+                                                this.drag = None;
+                                                this.begin_rename(id, window, cx);
+                                            }
+                                        }),
+                                    ),
+                            )
                             .child(toggle("BG", self.background == Some(id), ViewSlot::Background))
                             .child(toggle("PANE", self.pane == Some(id), ViewSlot::Pane))
                             .child(toggle("OUT", self.outputs.iter().any(|o| o.node == id), ViewSlot::Output(0)))
@@ -1037,6 +1116,7 @@ impl FeedbackApp {
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             // Grabbing a connected input picks the wire back up.
+                            this.checkpoint();
                             if let Some(from) = this.graph.disconnect(id, i) {
                                 this.drag = Some(Drag::Wire { from, mouse: this.local(ev.position) });
                                 this.push_scene();
@@ -1048,6 +1128,7 @@ impl FeedbackApp {
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
                             if let Some(Drag::Wire { from, .. }) = this.drag {
+                                this.checkpoint();
                                 this.graph.connect(from, id, i);
                                 this.drag = None;
                                 this.push_scene();
@@ -1097,6 +1178,7 @@ impl FeedbackApp {
                             point(px(p[0]), px(p[1])) + this.pan
                         })
                         .unwrap_or_default();
+                    this.checkpoint();
                     this.drag = Some(Drag::Node { id, grab: local - node_pos });
                 }),
             )
@@ -1205,6 +1287,14 @@ impl FeedbackApp {
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus, cx);
+                    if ev.modifiers.alt && this.background.is_some() {
+                        // Alt-drag on the background drives its node's iMouse.
+                        this.drag = Some(Drag::Mouse { view: ViewSlot::Background });
+                        this.set_mouse(ViewSlot::Background, ev.position, true);
+                        this.push_scene();
+                        cx.notify();
+                        return;
+                    }
                     if !(ev.modifiers.control || ev.modifiers.shift) {
                         this.selection.clear();
                     }
@@ -1221,9 +1311,9 @@ impl FeedbackApp {
                     .text_xs()
                     .text_color(rgb(colors::MUTED))
                     .child(if self.graph_view == GraphView::Audio {
-                        "Audio nodes arrive with the audio engine. Modulators are shared by every view."
+                        "AUDIO view: instruments and effects (add them from the library); modulators show in every view"
                     } else {
-                        "drag empty space to pan · ctrl-click to multi-select · drag ● output → ● input to wire · grab a wired input to move it · wiring a node into itself reads its last frame · drag a modulator's output onto a control"
+                        "drag empty space to pan · alt-drag: iMouse on the background · ctrl-click to multi-select · drag ● output → ● input to wire · wiring a node into itself reads its last frame · drag a modulator's output onto a control · ctrl+Z undo"
                     }),
             )
     }
@@ -1278,7 +1368,17 @@ impl FeedbackApp {
                     )
                     .children(self.views.get(&ViewSlot::Pane).cloned().map(|image| {
                         img(image).absolute().size_full().object_fit(ObjectFit::Contain)
-                    })),
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            // Dragging in the pane drives the node's iMouse.
+                            this.drag = Some(Drag::Mouse { view: ViewSlot::Pane });
+                            this.set_mouse(ViewSlot::Pane, ev.position, true);
+                            this.push_scene();
+                            cx.notify();
+                        }),
+                    ),
             ),
             )
     }
@@ -1402,6 +1502,8 @@ impl Render for FeedbackApp {
             .on_action(cx.listener(Self::delete_node))
             .on_action(cx.listener(Self::toggle_pause))
             .on_action(cx.listener(Self::restart))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::close_editor))
             .size_full()
             .relative()
@@ -1427,6 +1529,7 @@ impl Render for FeedbackApp {
             .children(self.render_mod_wire())
             .children(self.render_export_overlay(cx))
             .children(self.render_audio_settings(cx))
+            .children(self.render_rename(cx))
     }
 }
 

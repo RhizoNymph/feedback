@@ -84,6 +84,9 @@ pub struct Scene {
     /// The audio engine's transport clock; when present it drives time instead of the
     /// render thread's own clock.
     pub engine_clock: Option<Arc<crate::engine::SharedClock>>,
+    /// Shadertoy `iMouse`: xy = position while held, zw = click position (negative once
+    /// released), in node pixels with the origin at the bottom left.
+    pub mouse: [f32; 4],
     /// Every user param with its base value and modulation routes.
     pub params: Arc<[Param]>,
     pub modulators: Arc<[Modulator]>,
@@ -638,7 +641,7 @@ impl Renderer {
             let globals = Globals {
                 resolution: [res[0] as f32, res[1] as f32, 1.0],
                 time: time.clock.seconds as f32,
-                mouse: [0.0; 4],
+                mouse: scene.mouse,
                 time_delta: time.dt,
                 frame: node.frame,
                 frame_rate: time.fps,

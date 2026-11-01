@@ -1,0 +1,7 @@
+id = 16
+title = "Graph zoom"
+phase = "later"
+priority = "medium"
+why = """Large graphs (40+ nodes) need zooming out, not just panning."""
+details = """Node layout uses a fixed NODE_W and pixel offsets throughout app.rs, audio_nodes_ui.rs and modulators_ui.rs, and previews are read back at NODE_W. Zooming means multiplying positions and sizes by a zoom factor in render_node/render_mod_node/render_audio_node and the wire math, and dividing in local(). Scale preview readback by zoom, or keep it fixed and let img scale it."""
+status = "open"

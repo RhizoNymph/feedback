@@ -318,6 +318,7 @@ impl FeedbackApp {
     }
 
     pub(super) fn add_audio_node(&mut self, kind: NodeKind, cx: &mut Context<Self>) {
+        self.checkpoint();
         let pos = self.free_spot(self.view_center());
         let id = self.graph.add_audio_node(kind, pos);
         self.place_audio_node(id, cx);
@@ -326,6 +327,7 @@ impl FeedbackApp {
     /// Adds a VST3 plugin from the catalog. It loads on the next frame (Arturia instruments
     /// take a few seconds; the UI waits for them).
     pub(super) fn add_plugin(&mut self, entry: PluginEntry, cx: &mut Context<Self>) {
+        self.checkpoint();
         let pos = self.free_spot(self.view_center());
         let kind = match entry.clap_id {
             Some(id) => AudioKind::Clap { path: entry.path, id, name: entry.name.clone(), instrument: entry.instrument },
@@ -389,6 +391,7 @@ impl FeedbackApp {
     }
 
     pub(super) fn delete_audio_node(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        self.checkpoint();
         self.graph.remove_audio_node(id);
         self.selection.remove(&id);
         cx.notify();
@@ -409,6 +412,7 @@ impl FeedbackApp {
     /// Makes a control for a node parameter, so MIDI, modulators and snapshots can drive it
     /// (and shaders can read it too, by adding nodes to its scope).
     fn expose_param(&mut self, node: NodeId, index: u32, cx: &mut Context<Self>) {
+        self.checkpoint();
         if let Some(p) = self.binding_of(node, index) {
             self.status = Some(format!("already a control: {}", p.name).into());
             cx.notify();
@@ -632,7 +636,22 @@ impl FeedbackApp {
                             .gap_1()
                             .text_sm()
                             .child(div().size(px(8.)).rounded_full().bg(rgb(AUDIO_COLOR)))
-                            .child(div().flex_shrink_0().child(n.name.clone()))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("aname-{id}")))
+                                    .flex_shrink_0()
+                                    .child(n.name.clone())
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                            if ev.click_count >= 2 {
+                                                cx.stop_propagation();
+                                                this.drag = None;
+                                                this.begin_rename(id, window, cx);
+                                            }
+                                        }),
+                                    ),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -748,6 +767,7 @@ impl FeedbackApp {
                             cx.listener(move |this, _, _, cx| {
                                 if let Some(Drag::AudioWire { from, .. }) = this.drag {
                                     this.drag = None;
+                                    this.checkpoint();
                                     match this.graph.connect_audio(from, id) {
                                         Ok(()) => {
                                             // Wiring into an effect usually means "through it".
@@ -797,6 +817,7 @@ impl FeedbackApp {
                             point(px(p[0]), px(p[1])) + this.pan
                         })
                         .unwrap_or_default();
+                    this.checkpoint();
                     this.drag = Some(Drag::AudioNode { id, grab: local - node_pos });
                     cx.notify();
                 }),

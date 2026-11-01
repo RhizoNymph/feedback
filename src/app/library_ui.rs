@@ -19,6 +19,7 @@ impl FeedbackApp {
     /// Adds a node from a preset in the middle of the view, fed by the selected node and
     /// wired into itself if the preset asks for feedback.
     fn add_preset(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.checkpoint();
         let Some(preset) = self.library.get(index).cloned() else { return };
         let bounds = self.graph_bounds.get();
         let pos = [

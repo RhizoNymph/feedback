@@ -310,7 +310,7 @@ const RESERVED: &[&str] = &[
     "inout", "if", "else", "for", "while", "return", "const", "void", "true", "false", "texture",
 ];
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Graph {
     pub nodes: Vec<Node>,
     pub next_id: NodeId,

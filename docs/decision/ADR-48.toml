@@ -1,0 +1,14 @@
+id = 48
+title = "Control bar: one scrolling strip, or wrapping rows"
+status = "accepted"
+date = "2026-10-31"
+phase = "later"
+context = """With many controls, the single horizontal strip needs a lot of scrolling."""
+decision = """The toolbar has a 'controls: strip / rows' toggle. Rows mode wraps the cards onto up to three rows (and scrolls vertically past that), which takes graph height only when you ask for it. Groups and a dock are deferred (FU-17)."""
+alternatives = [
+  "Always wrap.",
+  "A dockable side panel for controls.",
+]
+consequences = """The setting isn't saved with the project yet."""
+overruled = false
+overrule_notes = ""
