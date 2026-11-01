@@ -24,9 +24,11 @@ unsafe extern "C" {
     fn abl_link_clock_micros(link: AblLink) -> i64;
     fn abl_link_create_session_state() -> AblSessionState;
     fn abl_link_destroy_session_state(state: AblSessionState);
+    #[cfg_attr(not(test), allow(dead_code))] // the app-thread API: used to simulate peers in tests
     fn abl_link_capture_app_session_state(link: AblLink, state: AblSessionState);
     fn abl_link_capture_audio_session_state(link: AblLink, state: AblSessionState);
     fn abl_link_commit_audio_session_state(link: AblLink, state: AblSessionState);
+    #[cfg_attr(not(test), allow(dead_code))] // the app-thread API: used to simulate peers in tests
     fn abl_link_commit_app_session_state(link: AblLink, state: AblSessionState);
     fn abl_link_tempo(state: AblSessionState) -> f64;
     fn abl_link_set_tempo(state: AblSessionState, bpm: f64, at_time: i64);
@@ -72,6 +74,7 @@ impl Link {
     }
 
     /// The session at `at` (Link micros); `quantum` is beats per bar.
+    #[cfg_attr(not(test), allow(dead_code))] // the app-thread API: used to simulate peers in tests
     pub fn snapshot(&mut self, at: i64, quantum: f64) -> Snapshot {
         unsafe {
             abl_link_capture_app_session_state(self.link, self.state);
@@ -84,6 +87,7 @@ impl Link {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))] // the app-thread API: used to simulate peers in tests
     pub fn set_tempo(&mut self, bpm: f64) {
         unsafe {
             abl_link_capture_app_session_state(self.link, self.state);
@@ -93,6 +97,7 @@ impl Link {
     }
 
     /// Starts or stops everyone with start/stop sync on. Starting puts beat 0 at the start.
+    #[cfg_attr(not(test), allow(dead_code))] // the app-thread API: used to simulate peers in tests
     pub fn set_playing(&mut self, playing: bool, quantum: f64) {
         unsafe {
             abl_link_capture_app_session_state(self.link, self.state);
@@ -106,6 +111,7 @@ impl Link {
 
     /// Asks for beat 0 now. Alone in a session this jumps; with peers, Link keeps the shared
     /// phase and only the bar count changes.
+    #[cfg_attr(not(test), allow(dead_code))] // the app-thread API: used to simulate peers in tests
     pub fn restart(&mut self, quantum: f64) {
         unsafe {
             abl_link_capture_app_session_state(self.link, self.state);

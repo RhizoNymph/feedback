@@ -8,6 +8,74 @@ use crate::graph::{AudioBinding, AudioKind, MidiIn};
 
 use super::*;
 
+/// An installed VST3 plugin, from the startup scan.
+#[derive(Clone)]
+pub(super) struct PluginEntry {
+    pub name: String,
+    pub vendor: String,
+    pub path: String,
+    pub instrument: bool,
+}
+
+/// Lists installed VST3 plugins without loading any: walks the standard folders for
+/// `.vst3` files and bundles, reading `moduleinfo.json` where a bundle has one. For plugins
+/// without it, instrument-or-effect is guessed from the name and corrected when loaded.
+pub(super) fn scan_plugins() -> Vec<PluginEntry> {
+    let mut roots = vec![std::path::PathBuf::from(r"C:\Program Files\Common Files\VST3")];
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        roots.push(std::path::PathBuf::from(local).join("Programs").join("Common").join("VST3"));
+    }
+    let mut found = Vec::new();
+    fn walk(dir: &std::path::Path, depth: usize, found: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let path = e.path();
+            let is_vst = path.extension().is_some_and(|x| x.eq_ignore_ascii_case("vst3"));
+            if is_vst {
+                found.push(path);
+            } else if depth < 3 && path.is_dir() {
+                walk(&path, depth + 1, found);
+            }
+        }
+    }
+    for r in &roots {
+        walk(r, 0, &mut found);
+    }
+    let mut list: Vec<PluginEntry> = found
+        .into_iter()
+        .map(|path| {
+            let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let info = std::fs::read_to_string(path.join("Contents").join("Resources").join("moduleinfo.json")).ok();
+            let (instrument, vendor) = match &info {
+                Some(text) => {
+                    let vendor = text
+                        .split("\"Vendor\": \"")
+                        .nth(1)
+                        .and_then(|rest| rest.split('"').next())
+                        .unwrap_or("")
+                        .to_string();
+                    (text.contains("\"Instrument\""), vendor)
+                }
+                None => (!looks_like_effect(&name), String::new()),
+            };
+            PluginEntry { name, vendor, path: path.to_string_lossy().into_owned(), instrument }
+        })
+        .collect();
+    list.sort_by(|a, b| (!a.instrument, a.name.to_lowercase()).cmp(&(!b.instrument, b.name.to_lowercase())));
+    list.dedup_by(|a, b| a.path == b.path);
+    list
+}
+
+/// Name-based guess for plugins without metadata (Arturia ships effects named this way).
+fn looks_like_effect(name: &str) -> bool {
+    const WORDS: [&str; 22] = [
+        "comp", "delay", "dist", "eq", "filter", "chorus", "flanger", "phaser", "reverb", "rev ",
+        "bus", "efx", "pre ", "tape", "limiter", "gate", "verb", "echo", "mix", "satur", "drive", "fx",
+    ];
+    let n = name.to_lowercase();
+    WORDS.iter().any(|w| n.starts_with(w) || n.contains(&format!(" {w}")))
+}
+
 /// Audio ports, wires and highlights.
 pub(super) const AUDIO_COLOR: u32 = 0xe86fb0;
 
@@ -17,6 +85,14 @@ pub(super) struct AudioSync {
     slots: HashMap<NodeId, (usize, AudioKind)>,
     sent: HashMap<(NodeId, u32), f32>,
     program: Option<ModProgram>,
+    /// Loaded VST3 instances (shared with their engine processors).
+    pub plugins: HashMap<NodeId, crate::engine::vst::SharedPlugin>,
+    /// Open plugin editor windows.
+    pub windows: HashMap<NodeId, vst3_host::window::PluginWindow>,
+    /// The parameter last moved in each plugin's own editor: (id, name, value).
+    pub touched: HashMap<NodeId, (u32, String, f64)>,
+    /// Plugins that failed to load (not retried every frame).
+    failed: HashSet<NodeId>,
 }
 
 impl FeedbackApp {
@@ -39,7 +115,14 @@ impl FeedbackApp {
                 engine.remove(slot);
             }
             sync.sent.retain(|(n, _), _| *n != id);
+            // Close the editor before the plugin goes (on this thread, which created it).
+            sync.windows.remove(&id);
+            sync.plugins.remove(&id);
+            sync.touched.remove(&id);
         }
+        let mut messages = Vec::new();
+        // Plugins whose real instrument/effect role differs from the scan's guess.
+        let mut corrected: Vec<(NodeId, bool)> = Vec::new();
 
         // Controls bound to a parameter drive it through the modulation program instead.
         let bound: HashSet<(NodeId, u32)> =
@@ -49,8 +132,38 @@ impl FeedbackApp {
             let slot = match sync.slots.get(&node.id) {
                 Some((slot, _)) => *slot,
                 None => {
-                    let processor = match &node.kind {
+                    if sync.failed.contains(&node.id) {
+                        continue;
+                    }
+                    let processor: Box<dyn crate::engine::Processor> = match &node.kind {
                         AudioKind::Native(k) => k.create(sample_rate),
+                        AudioKind::Vst3 { path, name, .. } => {
+                            match crate::engine::vst::load(std::path::Path::new(path), sample_rate) {
+                                Ok(plugin) => {
+                                    let state = self.project_dir.join(crate::graph::PLUGIN_STATE_DIR).join(format!("{}.vststate", node.id));
+                                    if let Ok(bytes) = std::fs::read(&state) {
+                                        if let Err(e) = plugin.lock().unwrap().load_state(&bytes) {
+                                            messages.push(format!("{name}: couldn't restore its state ({e})"));
+                                        }
+                                    }
+                                    {
+                                        let p = plugin.lock().unwrap();
+                                        let info = p.info();
+                                        let is_instrument = info.audio_inputs == 0 || info.category.to_lowercase().contains("instrument");
+                                        if is_instrument != node.kind.instrument() {
+                                            corrected.push((node.id, is_instrument));
+                                        }
+                                    }
+                                    sync.plugins.insert(node.id, plugin.clone());
+                                    Box::new(crate::engine::vst::Vst3Processor::new(plugin, sample_rate))
+                                }
+                                Err(e) => {
+                                    sync.failed.insert(node.id);
+                                    messages.push(format!("{name} failed to load: {e:#}"));
+                                    continue;
+                                }
+                            }
+                        }
                     };
                     let Some(slot) = engine.add(processor) else { continue };
                     sync.slots.insert(node.id, (slot, node.kind.clone()));
@@ -65,6 +178,20 @@ impl FeedbackApp {
                 }
             }
         }
+
+        if let Some(m) = messages.pop() {
+            self.status = Some(m.into());
+        }
+        for (id, is_instrument) in corrected {
+            if let Some(AudioKind::Vst3 { instrument, .. }) = self.graph.audio_node_mut(id).map(|n| &mut n.kind) {
+                *instrument = is_instrument;
+            }
+            let kind = self.graph.audio_node(id).map(|n| n.kind.clone());
+            if let (Some(kind), Some(entry)) = (kind, self.audio_sync.slots.get_mut(&id)) {
+                entry.1 = kind;
+            }
+        }
+        let sync = &mut self.audio_sync;
 
         // Routing: every node after its inputs; outputs to the master; instrument MIDI.
         let mut routing = Routing::default();
@@ -102,14 +229,35 @@ impl FeedbackApp {
     }
 
     pub(super) fn add_audio_node(&mut self, kind: NodeKind, cx: &mut Context<Self>) {
+        let pos = self.free_spot(self.view_center());
+        let id = self.graph.add_audio_node(kind, pos);
+        self.place_audio_node(id, cx);
+    }
+
+    /// Adds a VST3 plugin from the catalog. It loads on the next frame (Arturia instruments
+    /// take a few seconds; the UI waits for them).
+    pub(super) fn add_plugin(&mut self, entry: PluginEntry, cx: &mut Context<Self>) {
+        let pos = self.free_spot(self.view_center());
+        let kind = AudioKind::Vst3 { path: entry.path, name: entry.name.clone(), instrument: entry.instrument };
+        let id = self.graph.add_audio_node_of(kind, pos);
+        self.place_audio_node(id, cx);
+        self.status = Some(format!("loading {}…", entry.name).into());
+    }
+
+    fn view_center(&self) -> [f32; 2] {
         let b = self.graph_bounds.get();
-        let pos = [
+        [
             f32::from(b.size.width) / 2.0 - f32::from(self.pan.x) - NODE_W / 2.0,
             f32::from(b.size.height) / 2.0 - f32::from(self.pan.y) - 60.0,
-        ];
-        let id = self.graph.add_audio_node(kind, self.free_spot(pos));
+        ]
+    }
+
+    /// Wiring defaults for a new audio node: effects go after the selected audio node;
+    /// instruments listen to a keyboard-like MIDI input.
+    fn place_audio_node(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        let instrument = self.graph.audio_node(id).is_some_and(|n| n.kind.instrument());
         // An effect goes after the selected audio node, taking over its output.
-        if !kind.instrument() {
+        if !instrument {
             let from = self.selection.iter().copied().find(|s| self.graph.audio_node(*s).is_some());
             if let Some(from) = from {
                 if self.graph.connect_audio(from, id).is_ok() {
@@ -120,7 +268,7 @@ impl FeedbackApp {
             }
         }
         // Instruments default to the keyboard-like inputs rather than every port.
-        if kind.instrument() {
+        if instrument {
             let keyboard = self.midi.hub.input_status.iter().map(|(n, _)| n.clone()).find(|n| {
                 let n = n.to_lowercase();
                 (n.contains("keylab") || n.contains("kl essential") || n.contains("minilab")) && !n.starts_with("midiin")
@@ -137,7 +285,7 @@ impl FeedbackApp {
         self.status = Some(
             if self.audio.engine.is_none() {
                 format!("added {name}, but the audio engine isn't running")
-            } else if kind.instrument() {
+            } else if instrument {
                 format!("added {name}; play it from MIDI (its MIDI chip picks the input)")
             } else {
                 format!("added {name}; wire an audio output into it")
@@ -175,10 +323,21 @@ impl FeedbackApp {
             return;
         }
         let Some(n) = self.graph.audio_node(node) else { return };
-        let AudioKind::Native(kind) = n.kind.clone();
-        let Some(desc) = kind.params().get(index as usize) else { return };
-        let value = n.params.get(index as usize).copied().unwrap_or(desc.default);
-        let base: String = format!("{}_{}", n.name, desc.name)
+        // (parameter name, current value, default), all normalised.
+        let (pname, value, default) = match &n.kind {
+            AudioKind::Native(kind) => {
+                let Some(desc) = kind.params().get(index as usize) else { return };
+                (desc.name.to_string(), n.params.get(index as usize).copied().unwrap_or(desc.default), desc.default)
+            }
+            AudioKind::Vst3 { .. } => {
+                let Some(plugin) = self.audio_sync.plugins.get(&node) else { return };
+                let Some(p) = plugin.lock().unwrap().get_parameters().ok().and_then(|ps| ps.into_iter().find(|p| p.id == index)) else {
+                    return;
+                };
+                (p.name, p.value as f32, p.default as f32)
+            }
+        };
+        let base: String = format!("{}_{}", n.name, pname)
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
             .collect();
@@ -190,12 +349,71 @@ impl FeedbackApp {
         if let Some(p) = self.graph.param_mut(id) {
             p.name = name.clone();
             p.value = [value, 0.0];
-            p.default = [desc.default, 0.0];
+            p.default = [default, 0.0];
             p.audio.push(AudioBinding { node, index });
         }
         self.status = Some(format!("{name} is now a control: map it, modulate it, or add shader nodes to its scope").into());
         self.push_scene();
         cx.notify();
+    }
+
+    /// Opens (or closes) a plugin's own editor window.
+    fn toggle_plugin_editor(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        if self.audio_sync.windows.remove(&id).is_some() {
+            cx.notify();
+            return;
+        }
+        let Some(plugin) = self.audio_sync.plugins.get(&id).cloned() else {
+            self.status = Some("the plugin isn't loaded".into());
+            cx.notify();
+            return;
+        };
+        let mut window = vst3_host::window::PluginWindow::new(plugin);
+        match window.open() {
+            Ok(()) => {
+                self.audio_sync.windows.insert(id, window);
+            }
+            Err(e) => self.status = Some(format!("couldn't open the editor: {e}").into()),
+        }
+        cx.notify();
+    }
+
+    /// Per-frame plugin housekeeping on the UI thread: editor windows (resize requests,
+    /// closed by the user) and parameters moved in the plugins' own editors. Never blocks on
+    /// a plugin the audio thread is using.
+    pub(super) fn service_plugins(&mut self) {
+        let sync = &mut self.audio_sync;
+        sync.windows.retain(|_, w| {
+            let _ = w.service_platform_events();
+            w.is_open() && !w.closed_by_user()
+        });
+        for (id, plugin) in &sync.plugins {
+            let Ok(mut p) = plugin.try_lock() else { continue };
+            let _ = p.service_host_requests();
+            let edits = p.take_parameter_edits();
+            if let Some(edit) = edits.iter().rev().find(|e| e.value.is_some()) {
+                let name = p
+                    .get_parameters()
+                    .ok()
+                    .and_then(|ps| ps.into_iter().find(|x| x.id == edit.id))
+                    .map_or(format!("#{}", edit.id), |x| x.name);
+                sync.touched.insert(*id, (edit.id, name, edit.value.unwrap_or(0.0)));
+            }
+        }
+    }
+
+    /// Writes every loaded plugin's state next to the project (called on save).
+    pub(super) fn save_plugin_states(&self) -> anyhow::Result<()> {
+        if self.audio_sync.plugins.is_empty() {
+            return Ok(());
+        }
+        let dir = self.project_dir.join(crate::graph::PLUGIN_STATE_DIR);
+        std::fs::create_dir_all(&dir)?;
+        for (id, plugin) in &self.audio_sync.plugins {
+            let state = plugin.lock().unwrap().save_state().map_err(|e| anyhow::anyhow!("{e}"))?;
+            std::fs::write(dir.join(format!("{id}.vststate")), state)?;
+        }
+        Ok(())
     }
 
     pub(super) fn drag_audio_param(&mut self, node: NodeId, index: u32, start: f32, dx: f32) {
@@ -209,7 +427,13 @@ impl FeedbackApp {
         let p = n.pos_in(self.graph_view);
         let pos = point(px(p[0]), px(p[1])) + self.pan;
         let selected = self.selection.contains(&id);
-        let AudioKind::Native(kind) = n.kind.clone();
+        let native: &'static [crate::engine::ParamDesc] = match &n.kind {
+            AudioKind::Native(kind) => kind.params(),
+            AudioKind::Vst3 { .. } => &[],
+        };
+        let is_plugin = matches!(n.kind, AudioKind::Vst3 { .. });
+        let loaded = self.audio_sync.plugins.contains_key(&id);
+        let touched = self.audio_sync.touched.get(&id).cloned();
         let output = n.output;
         let instrument = n.kind.instrument();
 
@@ -227,7 +451,7 @@ impl FeedbackApp {
                 .child(label)
         };
 
-        let params = kind.params().iter().enumerate().map(|(i, desc)| {
+        let params = native.iter().enumerate().map(|(i, desc)| {
             let index = i as u32;
             let (label, color) = match self.binding_of(id, index) {
                 Some(p) => {
@@ -291,8 +515,17 @@ impl FeedbackApp {
                             .gap_1()
                             .text_sm()
                             .child(div().size(px(8.)).rounded_full().bg(rgb(AUDIO_COLOR)))
-                            .child(div().child(n.name.clone()))
-                            .child(div().flex_1().text_xs().text_color(rgb(colors::MUTED)).child(n.kind.label()))
+                            .child(div().flex_shrink_0().child(n.name.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_xs()
+                                    .text_color(rgb(colors::MUTED))
+                                    .child(n.kind.label()),
+                            )
                             .child(
                                 chip(format!("aout-{id}"), "OUT".into(), if output { AUDIO_COLOR } else { colors::MUTED })
                                     .on_mouse_down(
@@ -336,6 +569,33 @@ impl FeedbackApp {
                                         cx.notify();
                                     }),
                                 ))
+                            })
+                            .when(is_plugin, |d| {
+                                d.child(
+                                    chip(format!("aedit-{id}"), if loaded { "Edit".into() } else { "loading…".into() }, colors::ACCENT)
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.toggle_plugin_editor(id, cx);
+                                            }),
+                                        ),
+                                )
+                                .children(touched.map(|(pid, name, value)| {
+                                    chip(format!("atouch-{id}"), format!("{name} {:.0}% · ctrl-click: control", value * 100.0), colors::TEXT)
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                if ev.modifiers.control {
+                                                    this.expose_param(id, pid, cx);
+                                                } else {
+                                                    this.status = Some("ctrl-click to turn this plugin parameter into a control".into());
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        )
+                                }))
                             })
                             .children(params),
                     ),
@@ -421,6 +681,21 @@ impl FeedbackApp {
 fn desc_default(node: NodeId, index: u32, app: &FeedbackApp) -> f32 {
     match app.graph.audio_node(node).map(|n| n.kind.clone()) {
         Some(AudioKind::Native(k)) => k.params().get(index as usize).map_or(0.5, |d| d.default),
-        None => 0.5,
+        _ => 0.5,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// `cargo test --release scan_installed -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn scan_installed_plugins() {
+        let t = std::time::Instant::now();
+        let list = super::scan_plugins();
+        println!("{} plugins in {:?}", list.len(), t.elapsed());
+        for p in list.iter().take(5) {
+            println!("  {} ({}) inst={} {}", p.name, p.vendor, p.instrument, p.path);
+        }
     }
 }

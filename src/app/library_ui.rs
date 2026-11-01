@@ -122,6 +122,53 @@ impl FeedbackApp {
                     .child(div().text_xs().text_color(rgb(colors::MUTED)).child(kind.description()))
                     .on_click(cx.listener(move |this, _, _, cx| this.add_audio_node(kind, cx)))
             }))
+            .child(
+                div()
+                    .id("vst3-header")
+                    .px_3()
+                    .pt_3()
+                    .pb_1()
+                    .text_xs()
+                    .cursor_pointer()
+                    .text_color(rgb(audio_nodes_ui::AUDIO_COLOR))
+                    .child(if self.plugin_catalog.is_empty() {
+                        "VST3 PLUGINS · scanning…".to_string()
+                    } else {
+                        format!("VST3 PLUGINS ({}) {}", self.plugin_catalog.len(), if self.show_plugins { "▾" } else { "▸" })
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_plugins = !this.show_plugins;
+                        cx.notify();
+                    })),
+            )
+            .when(self.show_plugins, |d| {
+                d.children(self.plugin_catalog.iter().enumerate().map(|(i, p)| {
+                    let entry = p.clone();
+                    div()
+                        .id(("plugin", i))
+                        .mx_1()
+                        .px_2()
+                        .py(px(2.))
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(colors::NODE)))
+                        .flex()
+                        .gap_1()
+                        .child(div().text_sm().text_color(rgb(colors::TEXT)).child(p.name.clone()))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(colors::MUTED))
+                                .child(match (p.instrument, p.vendor.is_empty()) {
+                                    (true, true) => "inst".to_string(),
+                                    (false, true) => "fx".to_string(),
+                                    (i, false) => format!("{} · {}", if i { "inst" } else { "fx" }, p.vendor),
+                                }),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.add_plugin(entry.clone(), cx)))
+                }))
+            })
             .children(categories.into_iter().map(|category| {
                 div()
                     .child(

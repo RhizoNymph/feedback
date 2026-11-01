@@ -1,0 +1,15 @@
+id = 7
+title = "Play an Arturia instrument through the app"
+phase = "4"
+blocking = false
+why = """Loading, sound output (offline), the editor window and state saving are tested in code; playing from the keyboard isn't."""
+steps = [
+  "Library > VST3 PLUGINS > pick an instrument; wait a few seconds for it to load.",
+  "Play the KeyLab; turn a knob in the plugin's own window (Edit), then ctrl-click the chip that appears on the node to make it a control; map it to MIDI or drop an LFO on it.",
+  "Save (Ctrl+S), restart the app, reopen the project: the plugin's sound should be restored.",
+  "Answer the plugin's own welcome/registration prompts as you like.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

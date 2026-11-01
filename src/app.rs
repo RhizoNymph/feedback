@@ -164,6 +164,9 @@ pub struct FeedbackApp {
     midi: midi_ui::MidiState,
     audio_sync: audio_nodes_ui::AudioSync,
     audio_settings: Option<settings_ui::AudioSettingsDialog>,
+    /// Installed VST3 plugins (filled in by a background scan).
+    plugin_catalog: Vec<audio_nodes_ui::PluginEntry>,
+    show_plugins: bool,
     push2: crate::push2::Push2Display,
     /// The node the Push 2 display shows: the last one a MIDI control was turned for.
     push_focus: Option<NodeId>,
@@ -292,6 +295,8 @@ impl FeedbackApp {
             midi,
             audio_sync: Default::default(),
             audio_settings: None,
+            plugin_catalog: Vec::new(),
+            show_plugins: false,
             push2: crate::push2::Push2Display::spawn(),
             push_focus: None,
             export_dialog: None,
@@ -317,6 +322,14 @@ impl FeedbackApp {
         app.push_scene();
         app.listen_for_export_events(cx);
         app.start_midi(midi_rx, cx);
+        cx.spawn(async move |this, cx| {
+            let list = cx.background_executor().spawn(async { audio_nodes_ui::scan_plugins() }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.plugin_catalog = list;
+                cx.notify();
+            });
+        })
+        .detach();
         app.sync_engine_transport();
         app
     }
@@ -380,6 +393,7 @@ impl FeedbackApp {
         }
         self.update_audio();
         self.sync_audio();
+        self.service_plugins();
         self.tick_learn(cx);
         self.midi_frame();
         self.push2_frame();
@@ -502,7 +516,8 @@ impl FeedbackApp {
     }
 
     fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
-        self.status = Some(match self.graph.save(&self.project_dir) {
+        let plugins = self.save_plugin_states();
+        self.status = Some(match plugins.and_then(|()| self.graph.save(&self.project_dir)) {
             Ok(()) => format!("saved to {}", self.project_dir.display()).into(),
             Err(e) => format!("save failed: {e:#}").into(),
         });

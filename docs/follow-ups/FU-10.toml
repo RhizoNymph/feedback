@@ -1,0 +1,7 @@
+id = 10
+title = "Load plugins without freezing the UI"
+phase = "4"
+priority = "medium"
+why = """Arturia instruments take about 4 s to instantiate on the UI thread."""
+details = """VST3 objects should be created on the UI thread; options: show a loading overlay first and load on the next frame (cosmetic), or create on a dedicated STA thread that also owns editors."""
+status = "open"

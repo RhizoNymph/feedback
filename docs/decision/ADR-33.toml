@@ -1,0 +1,14 @@
+id = 33
+title = "VST3 hosting via vst3-host, plugin shared by mutex with try_lock on the audio thread"
+status = "accepted"
+date = "2026-10-31"
+phase = "4"
+context = """Your instruments are VST3 (Arturia V Collection; no CLAP plugins are installed). vst3-host (MIT) handles the VST3 COM plumbing, parameter queues, state and editor windows; its lock-free runner moves the plugin to the audio thread, which makes the plugin's own editor impossible to open."""
+decision = """The plugin lives in an Arc<Mutex>: the UI thread uses it for the editor window, parameter names, state and per-frame housekeeping (non-blocking try_lock); the audio thread only try_locks it and outputs a silent block if the UI happens to hold it. MIDI and bound parameters are queued inside the same lock just before processing. Verified: Arturia CZ V loads (2792 parameters) and sounds; ARP 2600 V3's editor opens and renders."""
+alternatives = [
+  "vst3-host's RealtimePluginRunner (no editor while running).",
+  "Writing a VST3 host directly on the vst3 bindings (weeks of COM work).",
+]
+consequences = """Opening an editor can cause one silent block. Plugins load on the UI thread (Arturia: about 4 s freeze; FU-10)."""
+overruled = false
+overrule_notes = ""

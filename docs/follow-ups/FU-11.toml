@@ -1,0 +1,7 @@
+id = 11
+title = "Run plugins out of process"
+phase = "4/later"
+priority = "medium"
+why = """A crashing plugin takes the app down (roadmap: design for it, do later)."""
+details = """vst3-host has a process-isolation feature (plugin runs in a helper process, audio over IPC, not allocation-free). Make it a per-plugin option."""
+status = "open"

@@ -209,21 +209,27 @@ pub enum MidiIn {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub enum AudioKind {
     Native(crate::engine::NodeKind),
+    /// A VST3 plugin. Its state is saved to `plugins/<node id>.vststate`.
+    Vst3 { path: String, name: String, instrument: bool },
 }
 
 impl AudioKind {
     pub fn label(&self) -> String {
         match self {
             AudioKind::Native(k) => k.label().into(),
+            AudioKind::Vst3 { name, .. } => name.clone(),
         }
     }
 
     pub fn instrument(&self) -> bool {
         match self {
             AudioKind::Native(k) => k.instrument(),
+            AudioKind::Vst3 { instrument, .. } => *instrument,
         }
     }
 }
+
+pub const PLUGIN_STATE_DIR: &str = "plugins";
 
 /// An audio-domain node: an instrument or effect in the engine.
 #[derive(Clone, Serialize, Deserialize)]
@@ -439,11 +445,26 @@ impl Graph {
     }
 
     pub fn add_audio_node(&mut self, kind: crate::engine::NodeKind, pos: [f32; 2]) -> NodeId {
+        let id = self.add_audio_node_of(AudioKind::Native(kind), pos);
+        if let Some(n) = self.audio_node_mut(id) {
+            n.params = kind.params().iter().map(|p| p.default).collect();
+        }
+        id
+    }
+
+    pub fn add_audio_node_of(&mut self, kind: AudioKind, pos: [f32; 2]) -> NodeId {
         let id = self.next_id;
         self.next_id += 1;
-        let base = kind.label().to_lowercase();
+        let base: String = kind
+            .label()
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        // "arp2600v3" + 1 would read as "arp2600v31".
+        let sep = if base.ends_with(|c: char| c.is_ascii_digit()) { "_" } else { "" };
         let name = (1..)
-            .map(|i| format!("{base}{i}"))
+            .map(|i| format!("{base}{sep}{i}"))
             .find(|n| self.audio_nodes.iter().all(|a| &a.name != n))
             .unwrap();
         self.audio_nodes.push(AudioNode {
@@ -451,10 +472,10 @@ impl Graph {
             name,
             pos,
             view_pos: HashMap::new(),
-            kind: AudioKind::Native(kind),
+            kind,
             inputs: Vec::new(),
             output: true,
-            params: kind.params().iter().map(|p| p.default).collect(),
+            params: Vec::new(),
             midi: MidiIn::All,
         });
         id

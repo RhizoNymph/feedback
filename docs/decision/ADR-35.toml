@@ -1,0 +1,13 @@
+id = 35
+title = "Plugin list from a file scan, not by loading plugins"
+status = "accepted"
+date = "2026-10-31"
+phase = "4"
+context = """vst3-host's discovery loads each module; with ~90 Arturia plugins at ~4 s each that is minutes."""
+decision = """The library lists .vst3 files and bundles in the standard folders (3 ms for 89 here), reading moduleinfo.json when present; otherwise instrument vs effect is guessed from the name and corrected from the plugin's real bus layout when it loads."""
+alternatives = [
+  "Background full discovery with a cache file.",
+]
+consequences = """A plugin misfiled as an effect gets fixed on first load."""
+overruled = false
+overrule_notes = ""

@@ -1,0 +1,13 @@
+id = 34
+title = "VST3 before CLAP"
+status = "accepted"
+date = "2026-10-31"
+phase = "4"
+context = """The roadmap said CLAP first, but every plugin on this machine is VST3."""
+decision = """VST3 hosting came first; CLAP hosting follows (and needs a CLAP plugin to verify against, see UA-8)."""
+alternatives = [
+  "CLAP first as planned.",
+]
+consequences = """"""
+overruled = false
+overrule_notes = ""

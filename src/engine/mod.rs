@@ -11,6 +11,7 @@ mod exclusive;
 pub mod modprog;
 pub mod nodes;
 pub mod synth;
+pub mod vst;
 pub mod fx;
 
 use std::sync::Arc;
@@ -148,7 +149,6 @@ pub enum Command {
     Remove { slot: usize },
     Routing(Box<Routing>),
     Param { slot: usize, index: u32, value: f32 },
-    Midi { slot: usize, msg: [u8; 3] },
     Transport(TransportCommand),
     /// Join a Link session (the instance is created on the UI thread).
     LinkOn(Box<crate::link::Link>),
@@ -269,8 +269,6 @@ pub struct Stats {
 
 /// The UI thread's handle on the engine.
 pub struct Engine {
-    /// MIDI for instruments; device callbacks push, the audio thread pops.
-    pub midi: MidiQueue,
     commands: Producer<Command>,
     garbage: Consumer<Garbage>,
     /// Mono copy of the output, for analysis.
@@ -312,7 +310,6 @@ impl Engine {
             rt
         };
         let engine = |sample_rate, device_name, latency, output| Engine {
-            midi: midi.clone(),
             commands,
             garbage,
             tap,
@@ -506,11 +503,6 @@ impl Rt {
                 Command::Param { slot, index, value } => {
                     if let Some(p) = &mut self.slots[slot] {
                         p.set_param(index, value);
-                    }
-                }
-                Command::Midi { slot, msg } => {
-                    if let Some(p) = &mut self.slots[slot] {
-                        p.midi(msg, 0);
                     }
                 }
                 Command::Transport(t) => match t {
