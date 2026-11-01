@@ -267,6 +267,10 @@ sampler2D iAudio;                                         // spectrum (y=0.25) +
 
 - A dedicated render thread owns the wgpu device. It asks for the high-performance adapter,
   and the exe exports `NvOptimusEnablement` so Optimus laptops use the dGPU.
+- The UI (gpui, Direct3D 11) runs on the minimum-power adapter: on hybrid laptops that is the
+  iGPU, which drives the displays. This leaves the dGPU to the shaders, and the UI isn't copied
+  across PCIe every frame (ADR-50; patched in `third_party/gpui-pre-windows`).
+  `FEEDBACK_UI_GPU=high` puts the UI back on the dGPU.
 - Each node renders at project resolution into a ping-pong pair of RGBA16F textures. Float
   textures keep feedback loops from banding.
 - Previews and the BG/PANE views are downsampled on the GPU into small BGRA8 targets, read
@@ -280,5 +284,12 @@ sampler2D iAudio;                                         // spectrum (y=0.25) +
   for display, so previews are one frame behind.
 - Only nodes that something on screen depends on are rendered (visible previews, the BG/PANE
   views and their inputs). A node scrolled off screen that feeds nothing visible pauses.
-- `FEEDBACK_STATS=1` logs fps and render-thread time every two seconds.
+- Under load (render work over 80% of the frame), nodes seen only as graph previews cook on
+  alternate frames. Anything feeding BG, PANE, OUT or NDI still cooks every frame (ADR-49).
+- `FEEDBACK_STATS=1` logs fps and render-thread time every two seconds, whole-run fps and late
+  frames, and any stall over 100 ms.
+- `FEEDBACK_GPU_PROFILE=1` adds GPU time per node pass (timestamp queries) every 120 frames.
+- Measured on the RTX 3050 Ti laptop (2026-10-31): the 38-node 1080p benchmark project plus a
+  9-node audio chain, with a 2560×1440 output window open, holds 60.00 fps over 95 s with
+  3 late frames. Render work is about 4 ms per frame, with 0 audio overruns.
 - Benchmarks (ignored tests): `cargo test --release bench_ -- --ignored --nocapture`.

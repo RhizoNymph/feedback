@@ -147,7 +147,7 @@ impl Renderer {
         let mut target = None;
         let target = ensure_target(&self.device, entry(&mut target), size);
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, &node.textures[node.current], target);
+        blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, &node.textures[node.current], target, None);
         let bgra = self.finish_readback(encoder, target);
         write_png(path, size, bgra)?;
         Ok(format!("saved {}", path.display()))
@@ -273,7 +273,7 @@ impl Renderer {
             let pixels = if raw {
                 Pixels::Half(self.read_raw(encoder, &node.textures[node.current], res))
             } else {
-                blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, &node.textures[node.current], target);
+                blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, &node.textures[node.current], target, None);
                 Pixels::Bgra(self.finish_readback(encoder, target))
             };
             if frame < job.write_from {

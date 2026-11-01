@@ -1,0 +1,7 @@
+id = 18
+title = "Upstream or re-apply the gpui-pre-windows patches on upgrade"
+phase = "perf"
+priority = "medium"
+why = """third_party/gpui-pre-windows is a vendored copy of 0.3.10 with two patches (adapter preference and atlas texture reuse, ADR-50)."""
+details = """When upgrading gpui-pre, diff the new release against the vendored copy and re-apply both patches (search for 'feedback patch'). Better: propose both upstream as options (a UI GPU preference, and keeping spare atlas textures)."""
+status = "open"

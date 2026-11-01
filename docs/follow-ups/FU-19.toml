@@ -1,0 +1,7 @@
+id = 19
+title = "Direct swapchain present for outputs on displays wired to the dGPU"
+phase = "out"
+priority = "low"
+why = """On machines where the projector port is wired to the discrete GPU (many desktops and some laptops' HDMI ports), presenting from wgpu directly would skip the readback entirely."""
+details = """A prototype (native Win32 windows plus wgpu surfaces) was built and removed: on this laptop both displays hang off the iGPU, so Vulkan couldn't present and DX12 cross-adapter present was slower than readback. Revisit with a check that the output monitor is driven by the render adapter."""
+status = "open"

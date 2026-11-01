@@ -16,6 +16,7 @@ use crate::modulation::{self, Clock, Modulator, Tempo};
 use crate::shaders::{self, Globals, ParamDecl};
 
 mod export;
+mod gpu_profile;
 pub use export::{Command, ExportEvent, ExportJob, ExportOutput, ExportPerformance, ImageFormat, VideoCodec, find_ffmpeg};
 
 const NODE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -226,6 +227,7 @@ struct Renderer {
     /// Under load, nodes seen only as graph previews cook on alternate frames (ADR-49).
     throttle_previews: bool,
     frame_count: u64,
+    profiler: Option<gpu_profile::GpuProfiler>,
 }
 
 impl Renderer {
@@ -243,10 +245,14 @@ impl Renderer {
         let gpu_name: Arc<str> = format!("{} ({:?})", info.name, info.backend).into();
         eprintln!("render device: {gpu_name}");
 
+        let profile = gpu_profile::GpuProfiler::wanted()
+            && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("feedback"),
+            required_features: if profile { wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() },
             ..Default::default()
         }))?;
+        let profiler = profile.then(|| gpu_profile::GpuProfiler::new(&device, &queue));
         device.on_uncaptured_error(Arc::new(|e| eprintln!("wgpu error: {e}")));
 
         let vertex = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -314,13 +320,14 @@ impl Renderer {
             label: Some("blit"),
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(BLIT_WGSL)),
         });
+        let blit_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("blit"),
+            bind_group_layouts: &[Some(&blit_layout)],
+            immediate_size: 0,
+        });
         let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("blit"),
-            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("blit"),
-                bind_group_layouts: &[Some(&blit_layout)],
-                immediate_size: 0,
-            })),
+            layout: Some(&blit_pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &vertex,
                 entry_point: Some("vs_main"),
@@ -394,6 +401,7 @@ impl Renderer {
             work_ema: 0.0,
             throttle_previews: false,
             frame_count: 0,
+            profiler,
         })
     }
 
@@ -636,7 +644,11 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut nodes = std::mem::take(&mut self.nodes);
         let roots: Vec<NodeId> = match &scene.preview_nodes {
-            Some(ids) => ids.iter().copied().chain(scene.views.values().map(|v| v.node)).collect(),
+            Some(ids) => ids
+                .iter()
+                .copied()
+                .chain(scene.views.values().map(|v| v.node))
+                .collect(),
             None => scene.nodes.iter().map(|n| n.id).collect(),
         };
         let mut cook = upstream(scene, &roots);
@@ -765,6 +777,7 @@ impl Renderer {
                             store: wgpu::StoreOp::Store,
                         },
                     })],
+                    timestamp_writes: self.profiler.as_ref().and_then(|p| p.pass(*id)),
                     ..Default::default()
                 });
                 pass.set_pipeline(pipeline);
@@ -818,7 +831,8 @@ impl Renderer {
             let target = ensure_target(&self.device, self.previews.entry(*id), preview_size);
             target.flip();
             let source = &self.nodes[id].textures[self.nodes[id].current];
-            blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, source, target);
+            let ts = self.profiler.as_ref().and_then(|p| p.pass(gpu_profile::PREVIEW_BLITS));
+            blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, source, target, ts);
             previews.push((*id, target.readback()));
         }
         self.views.retain(|slot, _| scene.views.contains_key(slot));
@@ -833,11 +847,18 @@ impl Renderer {
             let size = if size[0] > res[0] { res } else { size };
             let target = ensure_target(&self.device, self.views.entry(*slot), size);
             target.flip();
-            blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, &node.textures[node.current], target);
+            let ts = self.profiler.as_ref().and_then(|p| p.pass(gpu_profile::VIEW_BLITS));
+            blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, &node.textures[node.current], target, ts);
             views.push((*slot, target.readback()));
         }
 
+        if let Some(p) = &self.profiler {
+            p.resolve(&mut encoder);
+        }
         let submission = self.queue.submit([encoder.finish()]);
+        if let Some(p) = &mut self.profiler {
+            p.collect(&self.device);
+        }
         for r in previews.iter().map(|(_, r)| r).chain(views.iter().map(|(_, r)| r)) {
             r.buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         }
@@ -954,6 +975,7 @@ fn blit(
     sampler: &wgpu::Sampler,
     source: &wgpu::TextureView,
     target: &Target,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) {
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("blit"),
@@ -975,6 +997,7 @@ fn blit(
                     store: wgpu::StoreOp::Store,
                 },
             })],
+            timestamp_writes,
             ..Default::default()
         });
         pass.set_pipeline(pipeline);

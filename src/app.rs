@@ -1564,6 +1564,13 @@ fn paint_wire(window: &mut Window, a: Point<Pixels>, b: Point<Pixels>, color: Hs
 
 /// Frame-rate and timing log for performance checks (`FEEDBACK_STATS=1`).
 struct Stats {
+    /// Whole-run totals (kept across the 2 s windows): start, frames, and frame intervals over
+    /// 25 ms (a visibly late frame at 60 Hz).
+    run_start: Instant,
+    run_frames: u64,
+    run_late: u64,
+    /// Windows printed so far; the run totals restart after the first two (startup compiles).
+    windows: u32,
     since: Instant,
     last: Instant,
     frames: u32,
@@ -1577,6 +1584,10 @@ struct Stats {
 impl Stats {
     fn new() -> Self {
         Self {
+            run_start: Instant::now(),
+            run_frames: 0,
+            run_late: 0,
+            windows: 0,
             since: Instant::now(),
             last: Instant::now(),
             frames: 0,
@@ -1589,21 +1600,38 @@ impl Stats {
 
     fn record(&mut self, work_ms: f32, nodes: usize) {
         let now = Instant::now();
-        self.worst_interval_ms = self.worst_interval_ms.max((now - self.last).as_secs_f32() * 1000.0);
+        let interval_ms = (now - self.last).as_secs_f32() * 1000.0;
+        self.worst_interval_ms = self.worst_interval_ms.max(interval_ms);
+        self.run_frames += 1;
+        if interval_ms > 25.0 {
+            self.run_late += 1;
+        }
+        if interval_ms > 100.0 {
+            eprintln!("stall: {interval_ms:.0} ms between frames at {:.1} s", (now - self.run_start).as_secs_f32());
+        }
         self.last = now;
         self.frames += 1;
         self.work_ms += work_ms;
         let elapsed = (now - self.since).as_secs_f32();
         if elapsed >= 2.0 {
             eprintln!(
-                "stats: {:.1} fps, render work {:.2} ms avg, worst frame interval {:.1} ms, {nodes} nodes; audio callback peak {:.1}% of deadline, {} overruns total",
+                "stats: {:.1} fps, render work {:.2} ms avg, worst frame interval {:.1} ms, {nodes} nodes; audio callback peak {:.1}% of deadline, {} overruns total; run: {:.2} fps over {:.0} s, {} late frames",
                 self.frames as f32 / elapsed,
                 self.work_ms / self.frames as f32,
                 self.worst_interval_ms,
                 self.audio_load as f32 / 10.0,
                 self.overruns,
+                self.run_frames as f64 / (now - self.run_start).as_secs_f64(),
+                (now - self.run_start).as_secs_f64(),
+                self.run_late,
             );
-            *self = Self::new();
+            let windows = self.windows + 1;
+            let (run_start, run_frames, run_late) = if windows <= 2 {
+                (now, 0, 0)
+            } else {
+                (self.run_start, self.run_frames, self.run_late)
+            };
+            *self = Self { run_start, run_frames, run_late, windows, ..Self::new() };
         }
     }
 }

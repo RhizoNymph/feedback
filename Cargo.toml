@@ -49,3 +49,8 @@ clack-extensions = { version = "0.2", features = ["clack-plugin", "params"] }
 clack-host = { version = "0.2", features = ["clack-plugin"] }
 clack-plugin = "0.2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+# Vendored with one patch: the UI renders on the minimum-power GPU (the iGPU that drives the
+# displays on hybrid laptops), leaving the discrete GPU to the node renderer. See ADR-50.
+[patch.crates-io]
+gpui-pre-windows = { path = "third_party/gpui-pre-windows" }

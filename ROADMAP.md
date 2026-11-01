@@ -5,12 +5,14 @@
 > all of it. What's left:
 > - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-11, each
 >   with a `done` field).
-> - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-17).
-> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-49, each with an
+> - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-19).
+> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-50, each with an
 >   `overruled` field).
-> - **Performance (2026-10-31):** the heavy benchmark (38 nodes, 1080p) averages 60.0 fps with
->   0 audio overruns on the RTX 3050 Ti laptop. Under load, preview-only nodes cook at half
->   rate (ADR-49).
+> - **Performance (2026-10-31):** on the RTX 3050 Ti laptop, the heavy benchmark (38 nodes at
+>   1080p plus a 9-node audio chain) holds 60.00 fps over 95 s with a 2560×1440 output window
+>   open. That run had 3 late frames, about 4 ms of render work per frame and 0 audio overruns.
+>   Without an output, it holds 60.00 fps over 87 s. The UI runs on the iGPU (ADR-50), and
+>   preview-only nodes cook at half rate under load (ADR-49).
 
 ## Where this is going
 

@@ -1,0 +1,15 @@
+id = 50
+title = "The UI renders on the iGPU; gpui-pre-windows is vendored with two small patches"
+status = "accepted"
+date = "2026-10-31"
+phase = "perf"
+context = """Profiling showed the node shaders took only about 3 ms of GPU per frame, yet the NVIDIA GPU was 95-99% busy. gpui's Direct3D 11 UI ran on the dGPU too, because the exe exports NvOptimusEnablement and gpui takes the first adapter. So the UI competed with the shaders, re-uploaded every preview and view image over PCIe, and Windows copied each UI frame to the Intel iGPU that drives both displays. The heavy project ran at about 57 fps in the editor, and at 43 fps with a 1440p output window."""
+decision = """Vendor gpui-pre-windows 0.3.10 in third_party/ (Apache-2.0) via [patch.crates-io]. Patch 1: gpui picks its adapter with EnumAdapterByGpuPreference(MINIMUM_POWER), which is the display iGPU on hybrid laptops; FEEDBACK_UI_GPU=high restores the old behaviour. Patch 2: the image atlas keeps up to 6 emptied textures for reuse instead of destroying them, because the app replaces its live images every frame (this removed 0.3-0.9 s UI stalls). The renderer stays on the dGPU. Output windows stay gpui windows showing the read-back image, which is now cheap."""
+alternatives = [
+  "Present output windows directly from wgpu swapchains (tried: Vulkan could not present to iGPU-driven displays, and DX12 cross-adapter present cost about 12 ms per frame).",
+  "Render everything on the iGPU (far too slow for the shaders).",
+  "Keep stock gpui and lower preview/view resolutions.",
+]
+consequences = """Result: render work dropped from about 10-15 ms to 3-4 ms. The heavy A/V project with a 2560x1440 output holds 60.00 fps over 95 s. The vendored crate must be updated by hand when gpui-pre is upgraded (FU-18). On a desktop with a single GPU, both preferences pick the same adapter, so nothing changes there."""
+overruled = false
+overrule_notes = ""
