@@ -1,5 +1,14 @@
 # Roadmap
 
+> **Status (2026-10-31): every phase and the Later list are cleared.** Each phase's final code
+> is on its own branch (`phase-1-transport-modulation` to `phase-7-later`), and `main` holds
+> all of it. What's left:
+> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-11, each
+>   with a `done` field).
+> - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-17).
+> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-48, each with an
+>   `overruled` field).
+
 ## Where this is going
 
 One instrument for sound and image: TouchDesigner and Ableton in one app, built around a
