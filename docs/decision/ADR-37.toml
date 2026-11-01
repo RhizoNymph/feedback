@@ -1,0 +1,14 @@
+id = 37
+title = "Audio band modulators can follow one audio node via per-node engine taps"
+status = "accepted"
+date = "2026-10-31"
+phase = "4"
+context = """The roadmap's 'converter nodes' between domains: audio into control. The audio card analyses one global source."""
+decision = """Dropping an audio node's output on an Audio band modulator makes it follow that node: the engine copies up to 8 nodes' outputs to their own lock-free taps, each analysed separately on the UI thread. Live only: exports keep such modulators at their current level until offline audio rendering exists (Phase 5)."""
+alternatives = [
+  "A separate 'analyser' node type.",
+  "Per-node iAudio textures for shaders.",
+]
+consequences = """Per-node iAudio textures are a possible extension."""
+overruled = false
+overrule_notes = ""

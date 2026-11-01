@@ -24,25 +24,69 @@ pub(super) fn x_to_hz(x: f32) -> f32 {
 impl FeedbackApp {
     /// Analyse the latest audio and drive every audio-band control. Called once per frame.
     pub(super) fn update_audio(&mut self) {
+        // The live loop runs at roughly 60 fps; use the measured rate so smoothing stays right.
+        let fps = self.fps.clamp(1.0, 240.0);
+        self.update_node_taps(fps);
         if !self.audio.active() {
             if self.audio_texture.is_some() || self.mod_band_levels.values().any(|l| *l > 0.0) {
                 // Silence: zero spectrum, flat waveform, band modulators at zero.
                 self.audio_texture = Some(audio::silent_texture(AUDIO_TEXTURE_WIDTH as usize).into());
-                self.mod_band_levels.clear();
+                let sourced: HashSet<NodeId> =
+                    self.graph.modulators.iter().filter(|m| m.source.is_some()).map(|m| m.id).collect();
+                self.mod_band_levels.retain(|id, _| sourced.contains(id));
             }
             return;
         }
-        // The live loop runs at roughly 60 fps; use the measured rate so smoothing stays right.
-        let fps = self.fps.clamp(1.0, 240.0);
         self.audio.analyze(fps);
         for m in &self.graph.modulators {
             let crate::modulation::ModKind::AudioBand(band) = m.kind else { continue };
+            if m.source.is_some() {
+                continue; // follows its own node (update_node_taps)
+            }
             let target = (self.audio.analyzer.band_level(&band) * band.gain).clamp(0.0, 1.0);
             let level = self.mod_band_levels.entry(m.id).or_insert(0.0);
             audio::follow(level, target, &band, fps);
         }
         self.audio_texture =
             Some(self.audio.analyzer.texture_bytes(AUDIO_TEXTURE_WIDTH as usize).into());
+    }
+
+    /// Analyses each audio node an audio-band modulator follows, from its own engine tap.
+    fn update_node_taps(&mut self, fps: f32) {
+        let Some(engine) = self.audio.engine.as_mut() else { return };
+        let rate = engine.sample_rate as f32;
+        let sync = &mut self.audio_sync;
+        let by_tap: HashMap<usize, NodeId> = sync.taps.iter().map(|(n, t)| (*t, *n)).collect();
+        for (i, rx) in engine.node_taps.iter_mut().enumerate() {
+            // Always drain, so an unused tap never fills up.
+            let Some(node) = by_tap.get(&i) else {
+                while rx.pop().is_ok() {}
+                continue;
+            };
+            let (window, analyzer) = sync
+                .node_analysis
+                .entry(*node)
+                .or_insert_with(|| (std::collections::VecDeque::with_capacity(audio::FFT_SIZE), audio::Analyzer::new()));
+            while let Ok(s) = rx.pop() {
+                if window.len() == audio::FFT_SIZE {
+                    window.pop_front();
+                }
+                window.push_back(s);
+            }
+            let samples: Vec<f32> = window.iter().copied().collect();
+            analyzer.analyze(&samples, rate, fps);
+        }
+        sync.node_analysis.retain(|n, _| sync.taps.contains_key(n));
+        for m in &self.graph.modulators {
+            let (crate::modulation::ModKind::AudioBand(band), Some(src)) = (&m.kind, m.source) else { continue };
+            let band = *band;
+            let target = sync
+                .node_analysis
+                .get(&src)
+                .map_or(0.0, |(_, a)| (a.band_level(&band) * band.gain).clamp(0.0, 1.0));
+            let level = self.mod_band_levels.entry(m.id).or_insert(0.0);
+            audio::follow(level, target, &band, fps);
+        }
     }
 
     /// Sets an audio-band modulator's range from a drag across the spectrum.

@@ -491,6 +491,11 @@ impl Graph {
         for p in &mut self.params {
             p.audio.retain(|b| b.node != id);
         }
+        for m in &mut self.modulators {
+            if m.source == Some(id) {
+                m.source = None;
+            }
+        }
     }
 
     /// Feeds `from` into `to`. Refuses cycles (audio has no previous-frame trick).

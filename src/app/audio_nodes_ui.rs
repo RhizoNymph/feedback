@@ -137,6 +137,10 @@ pub(super) struct AudioSync {
     pub claps: HashMap<NodeId, crate::engine::clap::LoadedClap>,
     /// Removed CLAP instances waiting for their processor to come back.
     dying_claps: Vec<crate::engine::clap::LoadedClap>,
+    /// Audio node -> analysis tap index (for audio-band modulators following a node).
+    pub taps: HashMap<NodeId, usize>,
+    /// Latest samples and spectrum per tapped node.
+    pub node_analysis: HashMap<NodeId, (std::collections::VecDeque<f32>, crate::audio::Analyzer)>,
 }
 
 impl FeedbackApp {
@@ -281,6 +285,20 @@ impl FeedbackApp {
                 }
             }
         }
+        // Audio-band modulators following one node get that node's own analysis tap.
+        let mut taps: HashMap<NodeId, usize> = HashMap::new();
+        for m in &self.graph.modulators {
+            if let (crate::modulation::ModKind::AudioBand(_), Some(src)) = (&m.kind, m.source) {
+                if let (Some((slot, _)), false) = (sync.slots.get(&src), taps.contains_key(&src)) {
+                    if taps.len() < crate::engine::NODE_TAPS {
+                        let tap = taps.len();
+                        taps.insert(src, tap);
+                        routing.taps.push((*slot, tap));
+                    }
+                }
+            }
+        }
+        sync.taps = taps;
         self.audio.set_graph_routing(routing);
 
         // Modulation for bound parameters, resent only when it changed.

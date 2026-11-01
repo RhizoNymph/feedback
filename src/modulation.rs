@@ -311,6 +311,9 @@ pub struct Modulator {
     /// Modulators driving `amount`.
     #[serde(default)]
     pub mods: Vec<ModRoute>,
+    /// Audio band: follow this audio node instead of the audio card's source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<NodeId>,
     /// Beat of the last manual trigger. Not saved: a performance event, not a setting.
     #[serde(skip)]
     pub fired_at: Option<f64>,
@@ -322,7 +325,7 @@ fn one() -> f32 {
 
 impl Modulator {
     pub fn new(id: NodeId, name: String, pos: [f32; 2], kind: ModKind) -> Self {
-        Self { id, name, pos, view_pos: HashMap::new(), kind, amount: 1.0, mods: Vec::new(), fired_at: None }
+        Self { id, name, pos, view_pos: HashMap::new(), kind, amount: 1.0, mods: Vec::new(), source: None, fired_at: None }
     }
 
     pub fn pos_in(&self, view: View) -> [f32; 2] {

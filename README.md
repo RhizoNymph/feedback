@@ -142,6 +142,39 @@ output with play/pause, loop and seek.
   (`y = 0.25`) is the spectrum, linear from 0 to about 12 kHz, and row 1 (`y = 0.75`) is the
   waveform. See the Audio presets.
 
+## Audio engine and instruments
+
+The app runs its own real-time audio engine. It plays the audio card's file, and runs
+instruments and effects placed in the graph.
+
+- **Audio nodes:** **AUDIO** in the library adds a native Synth, Filter, Delay, Reverb, Drive
+  or Gain.
+  - Drag a node's pink output to an effect's input to chain them. Adding an effect while an
+    audio node is selected does this for you.
+  - **OUT** sends a node to the speakers.
+  - Instruments have a **MIDI** chip to pick their input (all ports, one port, or off). They
+    default to a connected keyboard.
+- **Parameters:** drag a parameter chip sideways to change it; double-click resets it.
+  Ctrl-click turns it into a control: it then appears in the control bar, where MIDI, LFOs and
+  snapshots can drive it. Add shader nodes to that control's scope and the same value moves the
+  picture too.
+- **Plugins:** **VST3 PLUGINS** in the library lists installed VST3 and CLAP plugins.
+  - **Edit** opens the plugin's own window.
+  - After you turn a knob in that window, the node shows that parameter; ctrl-click it to make
+    it a control. CLAP nodes list their first parameters as `↑` chips instead.
+  - Plugin states are saved in `plugins/` next to `project.json`.
+  - Loading big instruments takes a few seconds.
+- **Timing:** the audio engine keeps the transport and Ableton Link. Visuals are drawn for the
+  moment the sound is heard, so audio output latency doesn't put them out of sync.
+- **Audio card ⚙:** output device, microphone, and **exclusive mode**. Exclusive mode gives
+  about 12 ms of latency instead of about 40, but takes the device away from other apps,
+  Live included.
+- **Analysis sources:**
+  - **Out** analyses the engine's own output (synths, plugins).
+  - **System** analyses everything Windows plays, e.g. Live running alongside.
+  - Drag an audio node's output onto an Audio band modulator to make that modulator follow
+    just that node.
+
 ## Export
 
 **Export…** in the toolbar renders one node offline into `<project>/exports/`.

@@ -177,6 +177,41 @@ verified at 60 fps on this machine; looking at the screen is UA-5.
 
 ## Phase 4: Real-time audio engine and instruments
 
+Status (2026-10-31): **complete** (branch `phase-4-audio-engine`). Hardware/listening checks
+are UA-6 (exclusive mode, System source), UA-7 (Arturia instrument) and UA-8 (a CLAP plugin).
+
+- **Engine** (ADR-24): lock-free command and garbage rings, preallocated node table, and a
+  callback that never locks or allocates.
+  - DSP benchmark: 64 voices plus delay and reverb use 12% of one core.
+  - App benchmark: 38 shader nodes plus audio run at 59.7 fps with zero audio overruns.
+- **Transport and Link on the audio thread** (ADR-25, ADR-26). Visuals follow what is heard
+  (audio latency plus 33 ms display latency).
+- **Audio nodes:** native synth, filter, delay, reverb, drive and gain, with audio wires.
+  - Instrument MIDI goes straight from the device threads to the audio thread (ADR-29).
+  - Effects can be inserted after the selected node (ADR-30).
+- **Exposed parameters** (ADR-28): any audio parameter can become a control. Modulators then
+  drive it from the same beat-based functions as the visuals, evaluated per audio block.
+- **Plugins:**
+  - VST3 via vst3-host (ADR-33): editors, state saving, and turning the last-touched parameter
+    into a control. Tested with Arturia CZ V and the ARP 2600 V3 editor.
+  - CLAP via clack-host (ADR-36): tested in-process.
+  - The plugin library comes from a file scan (ADR-35).
+- **Devices** (ADR-27, ADR-31, ADR-32):
+  - Output device and microphone selection.
+  - WASAPI exclusive mode at about 12 ms against about 49 ms shared.
+  - System loopback as an analysis source.
+- **Graph domains:** an Audio band modulator can follow one audio node, through per-node
+  engine taps.
+  - The audio node to modulator wire is drawn in ALL and AUDIO.
+  - In VISUAL, a `← node` chip stands in for the wire and jumps to the AUDIO view.
+- **Deferred:**
+  - Plugin loading freezes the UI for a few seconds (FU-10).
+  - Out-of-process plugins (FU-11).
+  - Embedded CLAP editors (FU-12).
+  - Exclusive-mode buffer choice and ASIO (FU-9).
+
+The original plan follows.
+
 The current audio code is a playback setup, and its audio callback takes a lock. Synths and
 plugins need a proper engine.
 

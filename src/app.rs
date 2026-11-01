@@ -1050,6 +1050,13 @@ impl FeedbackApp {
                 }
             }
         }
+        // Audio nodes feeding audio-band modulators (cross-domain wires).
+        for m in self.graph.modulators.iter().filter(|_| show_audio) {
+            if let Some(a) = m.source.and_then(|s| self.audio_port_pos(s, true)) {
+                let p = m.pos_in(self.graph_view);
+                audio_wires.push((a, point(px(p[0]), px(p[1] + HEADER_H / 2.0)) + self.pan));
+            }
+        }
         if let Some(Drag::AudioWire { from, mouse }) = &self.drag {
             if let Some(a) = self.audio_port_pos(*from, true) {
                 audio_wires.push((a, *mouse));

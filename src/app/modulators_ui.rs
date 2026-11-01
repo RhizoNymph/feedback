@@ -267,6 +267,23 @@ impl FeedbackApp {
         cx.notify();
     }
 
+    /// Makes an audio-band modulator follow one audio node (or the audio card's source).
+    pub(super) fn set_band_source(&mut self, id: NodeId, source: Option<NodeId>, cx: &mut Context<Self>) {
+        let name = source.and_then(|s| self.graph.audio_node(s)).map(|n| n.name.clone());
+        if let Some(m) = self.graph.modulator_mut(id) {
+            if !matches!(m.kind, ModKind::AudioBand(_)) {
+                self.status = Some("only Audio band modulators take audio".into());
+            } else {
+                m.source = source;
+                self.status = Some(match name {
+                    Some(n) => format!("{} now follows {n} (right-click its ← chip to unlink)", m.name).into(),
+                    None => format!("{} follows the audio card again", m.name).into(),
+                });
+            }
+        }
+        cx.notify();
+    }
+
     /// Finishes a modulation wire dropped on a control card.
     pub(super) fn drop_mod_wire(&mut self, param: ParamId, cx: &mut Context<Self>) {
         let Some(Drag::ModWire { from, .. }) = self.drag else { return };
@@ -317,6 +334,9 @@ impl FeedbackApp {
         let targets = self.graph.params.iter().filter(|p| p.mods.iter().any(|r| r.source == id)).count()
             + self.graph.modulators.iter().filter(|o| o.mods.iter().any(|r| r.source == id)).count();
         let plot = self.plot_for(m);
+        let source = m
+            .source
+            .and_then(|s| self.graph.audio_node(s).map(|n| (s, n.name.clone())));
         let editing_steps = matches!(m.kind, ModKind::Steps(_));
         let plot_bounds = self.mod_plot_bounds.clone();
 
@@ -330,6 +350,34 @@ impl FeedbackApp {
             .child(div().size(px(8.)).rounded_full().bg(rgb(MOD_COLOR)))
             .child(div().child(m.name.clone()))
             .child(div().flex_1().text_xs().text_color(rgb(colors::MUTED)).child(m.kind.label()))
+            .children(source.map(|(_, name)| {
+                // Follows one audio node: in the VISUAL view that node is hidden, so this chip
+                // stands in for the wire; click it to go to the AUDIO view, right-click to unlink.
+                div()
+                    .id(SharedString::from(format!("mod-src-{id}")))
+                    .px_1()
+                    .rounded_sm()
+                    .text_xs()
+                    .cursor_pointer()
+                    .text_color(rgb(super::audio_nodes_ui::AUDIO_COLOR))
+                    .bg(rgb(colors::BG))
+                    .child(format!("← {name}"))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.graph_view = GraphView::Audio;
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_band_source(id, None, cx);
+                        }),
+                    )
+            }))
             .child(
                 div()
                     .text_xs()
@@ -417,7 +465,14 @@ impl FeedbackApp {
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| this.drop_mod_wire_on_mod(id, cx)),
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(Drag::AudioWire { from, .. }) = this.drag {
+                        this.drag = None;
+                        this.set_band_source(id, Some(from), cx);
+                    } else {
+                        this.drop_mod_wire_on_mod(id, cx);
+                    }
+                }),
             )
             .child(
                 port_dot(MOD_COLOR, targets > 0)

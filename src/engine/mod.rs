@@ -136,7 +136,12 @@ pub struct Routing {
     pub master: Vec<usize>,
     /// Instruments and which MIDI input port (by `MidiQueue` port id) they hear; `None` = all.
     pub midi: Vec<(usize, Option<u16>)>,
+    /// Slots whose output is copied (mono) to a per-node analysis tap: (slot, tap index).
+    pub taps: Vec<(usize, usize)>,
 }
+
+/// Per-node analysis taps available (for audio-band modulators following one node).
+pub const NODE_TAPS: usize = 8;
 
 /// A MIDI channel message from a device callback, on its way to the audio thread.
 #[derive(Clone, Copy, Debug)]
@@ -277,6 +282,8 @@ pub struct Engine {
     garbage: Consumer<Garbage>,
     /// Mono copy of the output, for analysis.
     pub tap: Consumer<f32>,
+    /// Mono copies of individual nodes (see `Routing::taps`).
+    pub node_taps: Vec<Consumer<f32>>,
     pub clock: Arc<SharedClock>,
     pub stats: Arc<Stats>,
     pub sample_rate: u32,
@@ -304,6 +311,7 @@ impl Engine {
         let (commands, command_rx) = RingBuffer::new(COMMANDS);
         let (garbage_tx, garbage) = RingBuffer::new(COMMANDS);
         let (tap_tx, tap) = RingBuffer::new(TAP);
+        let (node_tap_tx, node_taps): (Vec<_>, Vec<_>) = (0..NODE_TAPS).map(|_| RingBuffer::new(TAP)).unzip();
         let clock = Arc::new(SharedClock::new());
         let stats = Arc::new(Stats::default());
         stats.link_peers.store(u64::MAX, Ordering::Relaxed);
@@ -311,12 +319,14 @@ impl Engine {
         let make_rt = move |rate: f32| {
             let mut rt = Rt::new(command_rx, garbage_tx, tap_tx, rt_clock, rt_stats, rate);
             rt.midi = Some(rt_midi);
+            rt.node_taps = node_tap_tx;
             rt
         };
         let engine = |sample_rate, device_name, latency, output| Engine {
             commands,
             garbage,
             tap,
+            node_taps,
             clock: clock.clone(),
             stats: stats.clone(),
             sample_rate,
@@ -445,6 +455,7 @@ struct Rt {
     link_edits: crate::link::AudioEdits,
     program: Option<Box<modprog::ModProgram>>,
     midi: Option<MidiQueue>,
+    node_taps: Vec<Producer<f32>>,
 }
 
 impl Rt {
@@ -472,6 +483,7 @@ impl Rt {
                 order: Vec::with_capacity(MAX_NODES),
                 master: Vec::with_capacity(MAX_NODES),
                 midi: Vec::with_capacity(MAX_NODES),
+                taps: Vec::with_capacity(NODE_TAPS),
             }),
             beat: 0.0,
             seconds: 0.0,
@@ -482,6 +494,7 @@ impl Rt {
             link_edits: Default::default(),
             program: None,
             midi: None,
+            node_taps: Vec::new(),
         }
     }
 
@@ -665,6 +678,14 @@ impl Rt {
                 }
             }
         }
+        for &(slot, tap) in &self.routing.taps {
+            if let Some(tx) = self.node_taps.get_mut(tap) {
+                let [l, r] = &self.buffers[slot];
+                for i in 0..n {
+                    let _ = tx.push((l[i] + r[i]) * 0.5);
+                }
+            }
+        }
     }
 }
 
@@ -717,7 +738,7 @@ mod tests {
         let _ = tx.push(Command::Routing(Box::new(Routing {
             order: (0..8).map(|s| (s, vec![])).chain([(8, (0..8).collect()), (9, vec![8])]).collect(),
             master: vec![9],
-            midi: vec![],
+            ..Default::default()
         })));
         let mut out = vec![0.0; 2 * 512];
         let blocks = 48_000 * 5 / 512;
@@ -745,6 +766,7 @@ mod tests {
             order: vec![(3, vec![]), (4, vec![])],
             master: vec![3, 4],
             midi: vec![(3, Some(1)), (4, Some(2))],
+            ..Default::default()
         })));
         let mut out = vec![0.0; 2 * 512];
         rt.render(&mut out, 2, Instant::now());
@@ -804,7 +826,7 @@ mod tests {
         let mut rt = Rt::new(rx, gtx, ttx, clock.clone(), Arc::default(), 48_000.0);
         let _ = tx.push(Command::Add { slot: 0, processor: Box::new(Dc(0.25)) });
         let _ = tx.push(Command::Add { slot: 1, processor: Box::new(Gain(2.0)) });
-        let _ = tx.push(Command::Routing(Box::new(Routing { order: vec![(0, vec![]), (1, vec![0])], master: vec![1], midi: vec![] })));
+        let _ = tx.push(Command::Routing(Box::new(Routing { order: vec![(0, vec![]), (1, vec![0])], master: vec![1], ..Default::default() })));
         let _ = tx.push(Command::Transport(TransportCommand::Tempo(120.0)));
         let mut out = vec![0.0; 2 * 1200];
         let now = Instant::now();
