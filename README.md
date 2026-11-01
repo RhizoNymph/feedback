@@ -84,10 +84,13 @@ library, then drag a modulator's teal **●** output onto any control card to ro
     piece; `tension` rises as c nears the Mandelbrot boundary; `period` is the cycle the
     critical orbit settles into. The orbit features step through the critical orbit z₁…zₙ
     along the beat (`1/16 each`, `8 steps`): `orbit angle`, `radius`, `x` and `y` make
-    melodies, and `orbit alive` is a rhythm (1 until the orbit escapes). The plot shows the
-    orbit, the current step and c (orange).
+    melodies, and `orbit alive` is a rhythm (1 until the orbit escapes). With `follow period`,
+    an orbit that settles into a cycle plays that cycle instead, so the period sets the
+    pattern length. The plot shows the orbit, the current step and c (orange).
   - **Notes:** plays notes from what you route into it. Each route is an input; its chip cycles
-    `pitch`, `gate` or `vel` (new routes take the first free one). Pitch 0..1 spreads across
+    `pitch`, `gate`, `vel` or `len` (new routes take the first free one). `len` is the note
+    length as a fraction of the step; `dyn` sets how far velocity can fall (60% keeps quiet
+    inputs audible). Pitch 0..1 spreads across
     the scale degrees from the low note up the range; notes play every N beats while the gate
     is above half, or `on change` of the quantised pitch. The `→` chip picks an instrument or
     a MIDI output port (to Live through a loopback port such as loopMIDI). Notes are made on
@@ -98,8 +101,11 @@ library, then drag a modulator's teal **●** output onto any control card to ro
     format). Live it lags a frame or two; exports measure every frame exactly, and when probes
     drive audio the export renders the picture twice so the soundtrack follows it exactly.
 - **Example:** `examples/julia-music` wires all of this together: a Julia set circling in and
-  out of the Mandelbrot set plays its own orbit as a melody, tension opens the filter, and
-  probes on the shader's interior and the trails' motion shape the synth and reverb.
+  out of the Mandelbrot set plays its own orbit as a melody (angle → pitch, radius →
+  velocity, rests where it escapes, patterns as long as its cycle). Tension sets note length
+  and opens the filter, the period sets the oscillator mix, and probes on the shader's
+  interior and the trails' motion shape the synth and reverb. The bright dot in the picture
+  is the point being played.
 - **Amount:** every modulator has an `amt` chip (output level). Drop another modulator's
   output on a modulator to drive its amount, e.g. a slow LFO swelling a fast one. Routes that
   would loop back are refused.

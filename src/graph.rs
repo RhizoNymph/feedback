@@ -646,10 +646,10 @@ impl Graph {
         if m.mods.iter().any(|r| r.source == source) {
             return Err("already routed");
         }
-        // Notes take their first free input (pitch, gate, velocity) at full depth.
+        // Notes take their first free input (pitch, gate, velocity, length) at full depth.
         let (axis, depth) = match &m.kind {
             crate::modulation::ModKind::Notes(_) => {
-                ((0..3).find(|a| !m.mods.iter().any(|r| r.axis == *a)).unwrap_or(0), 1.0)
+                ((0..4).find(|a| !m.mods.iter().any(|r| r.axis == *a)).unwrap_or(0), 1.0)
             }
             _ => (0, 0.5),
         };

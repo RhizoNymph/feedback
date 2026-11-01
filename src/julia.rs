@@ -13,6 +13,9 @@ pub const MAX_ITER: u32 = 256;
 const ESCAPE_RADIUS: f64 = 2.0;
 /// Longest cycle `period` looks for.
 pub const MAX_PERIOD: u32 = 16;
+/// Steps the orbit is given to fall onto its cycle before `period` looks for one; orbit
+/// patterns that follow the period start here.
+pub const SETTLE: u32 = 400;
 
 #[derive(Clone, Copy)]
 struct C(f64, f64);
@@ -67,7 +70,7 @@ pub fn period(c: [f32; 2]) -> Option<u32> {
     let cc = c_of(c);
     let mut z = C(0.0, 0.0);
     // Let the orbit fall onto its attractor first.
-    for _ in 0..400 {
+    for _ in 0..SETTLE {
         z = z.step(cc);
         if z.norm2() > 4.0 {
             return None;

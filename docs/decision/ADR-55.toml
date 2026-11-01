@@ -1,0 +1,14 @@
+id = 55
+title = "Orbit patterns can follow the period; Notes get a length input and a dynamics setting"
+status = "accepted"
+date = "2026-11-01"
+phase = "8"
+context = """The user asked for period, velocity and note length to be wired up in the julia-music example. Period had no natural target: the orbit pattern length was a fixed setting, and the delay's tempo-synced time steps can't be reached by a linear route. Notes had no way to modulate length, and velocity from orbit radius was nearly silent near the origin because routes have no offset."""
+decision = """(1) Julia orbit features get a 'follow period' option: when the critical orbit settles into a cycle, the pattern plays one turn of that cycle (from step 400 on), so the period sets the pattern length (3-step patterns against 4/4, etc.); otherwise the first N steps play as before. (2) Notes get a fourth input, length (fraction of the step), which overrides the length setting when routed. (3) Notes get a 'dyn' setting: velocity = 1 - dyn + dyn * input, so a low input stays audible. In the example: radius → velocity (dyn 60%), tension → length (legato while connected, staccato as it breaks up), period → pattern length and the synth's oscillator mix, and orbit x/y drive a `step` pad so the shader marks the exact point being played."""
+alternatives = [
+  "Route the period modulator to the delay time (the time is quantised to 8 musical values; a linear route can't land on them).",
+  "A general offset/scale per route (more flexible, but a bigger change to every route chip).",
+]
+consequences = """Following the period computes the cycle on every evaluation (about 800 iterations of z² + c), which is negligible on the render and audio threads. Inside the main cardioid the cycle is one point, so the melody is a repeated note drifting slowly as c moves; that is the fractal's behaviour, not a bug."""
+overruled = false
+overrule_notes = ""

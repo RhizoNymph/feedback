@@ -26,7 +26,7 @@ const PLOT_SAMPLES: usize = 96;
 /// Notes timings offered: every N beats, then on change.
 const NOTE_TIMINGS: [Option<f32>; 7] = [Some(0.125), Some(0.25), Some(0.5), Some(1.0), Some(2.0), Some(4.0), None];
 /// Input names of a Notes modulator, by route axis.
-const NOTE_INPUTS: [&str; 3] = ["pitch", "gate", "vel"];
+const NOTE_INPUTS: [&str; 4] = ["pitch", "gate", "vel", "len"];
 /// Manual, then retrigger every N beats.
 const ENVELOPE_TRIGGERS: [Option<f32>; 7] =
     [None, Some(0.5), Some(1.0), Some(2.0), Some(4.0), Some(8.0), Some(16.0)];
@@ -56,6 +56,7 @@ pub(super) enum ModField {
     NoteLow,
     NoteRange,
     NoteLength,
+    NoteDynamics,
     ProbeSmoothing,
     ProbeMin,
     ProbeMax,
@@ -103,6 +104,7 @@ impl ModField {
             (ModKind::Notes(n), F::NoteLow) => n.low as f32,
             (ModKind::Notes(n), F::NoteRange) => n.range as f32,
             (ModKind::Notes(n), F::NoteLength) => n.length,
+            (ModKind::Notes(n), F::NoteDynamics) => n.dynamics,
             (ModKind::Probe(p), F::ProbeSmoothing) => p.smoothing,
             (ModKind::Probe(p), F::ProbeMin) => p.range[0],
             (ModKind::Probe(p), F::ProbeMax) => p.range[1],
@@ -146,6 +148,7 @@ impl ModField {
             (ModKind::Notes(n), F::NoteLow) => n.low = v as u8,
             (ModKind::Notes(n), F::NoteRange) => n.range = v as u8,
             (ModKind::Notes(n), F::NoteLength) => n.length = v,
+            (ModKind::Notes(n), F::NoteDynamics) => n.dynamics = v,
             (ModKind::Probe(p), F::ProbeSmoothing) => p.smoothing = v,
             (ModKind::Probe(p), F::ProbeMin) => p.range[0] = v,
             (ModKind::Probe(p), F::ProbeMax) => p.range[1] = v,
@@ -180,6 +183,7 @@ impl ModField {
             F::Cx | F::Cy => (start + dx / 400.0).clamp(-2.0, 2.0),
             F::NoteLow => (start + dx / 8.0).round().clamp(0.0, 120.0),
             F::NoteRange => (start + dx / 8.0).round().clamp(1.0, 60.0),
+            F::NoteDynamics => (start + dx / 150.0).clamp(0.0, 1.0),
             F::NoteLength | F::ProbeSmoothing => (start + dx / 150.0).clamp(0.01, 1.0).min(if self == F::ProbeSmoothing { 0.99 } else { 1.0 }),
             F::ProbeMin | F::ProbeMax => {
                 // Finer near zero, reaching ±100 for shader outputs.
@@ -221,6 +225,7 @@ impl ModField {
             F::NoteLow => format!("from {}", note_name(v as u8)),
             F::NoteRange => format!("{v} st"),
             F::NoteLength => format!("len {:.0}%", v * 100.0),
+            F::NoteDynamics => format!("dyn {:.0}%", v * 100.0),
             F::ProbeSmoothing => format!("smooth {v:.2}"),
             F::ProbeMin => format!("min {}", num(v)),
             F::ProbeMax => format!("max {}", num(v)),
@@ -237,7 +242,9 @@ enum Plot {
     /// A live level (audio band, probe, Julia features that don't step).
     Level(f32),
     /// The critical orbit in the complex plane (-2..2), the current step, and c.
-    Orbit { points: Vec<[f32; 2]>, current: Option<usize>, c: [f32; 2], level: f32 },
+    /// `cycle`: the points are one turn of the orbit's cycle (joined in a loop) rather than
+    /// its first steps from 0.
+    Orbit { points: Vec<[f32; 2]>, current: Option<usize>, c: [f32; 2], level: f32, cycle: bool },
 }
 
 impl FeedbackApp {
@@ -378,12 +385,14 @@ impl FeedbackApp {
             }
             ModKind::Julia(j) => {
                 let c = inputs.c.unwrap_or(j.c);
-                let points = (1..=j.length.max(1)).map(|k| crate::julia::orbit_point(c, k).0).collect();
+                let (first, len) = j.pattern(c);
+                let points = (first..first + len).map(|k| crate::julia::orbit_point(c, k).0).collect();
                 Plot::Orbit {
                     points,
-                    current: j.feature.steps_orbit().then(|| j.step_at(clock.beat) as usize - 1),
+                    current: j.feature.steps_orbit().then(|| (j.step_at(c, clock.beat) - first) as usize),
                     c,
                     level: j.value(c, clock.beat),
+                    cycle: first != 1,
                 }
             }
             ModKind::Steps(s) => Plot::Bars {
@@ -829,7 +838,21 @@ impl FeedbackApp {
                     chips.extend([field(ModField::Cx, cx), field(ModField::Cy, cx)]);
                 }
                 if j.feature.steps_orbit() {
-                    chips.extend([field(ModField::OrbitRate, cx), field(ModField::OrbitLength, cx)]);
+                    chips.push(field(ModField::OrbitRate, cx));
+                    chips.push(toggle(
+                        "period",
+                        if j.follow_period { "follow period".into() } else { "fixed".into() },
+                        j.follow_period,
+                        cx,
+                        Box::new(|m| {
+                            if let ModKind::Julia(j) = &mut m.kind {
+                                j.follow_period = !j.follow_period;
+                            }
+                        }),
+                    ));
+                    // With follow period, the steps setting still applies whenever the orbit
+                    // doesn't settle (it escapes, or is chaotic).
+                    chips.push(field(ModField::OrbitLength, cx));
                 }
                 chips
             }
@@ -910,8 +933,14 @@ impl FeedbackApp {
                     field(ModField::NoteLow, cx),
                     field(ModField::NoteRange, cx),
                 ];
-                if matches!(n.timing, Timing::Every(_)) {
+                // Only what has an effect: length when not routed (and stepping), dynamics when
+                // velocity is routed.
+                let routed = |axis: usize| m.mods.iter().any(|r| r.axis == axis);
+                if matches!(n.timing, Timing::Every(_)) && !routed(3) {
                     chips.push(field(ModField::NoteLength, cx));
+                }
+                if routed(2) {
+                    chips.push(field(ModField::NoteDynamics, cx));
                 }
                 chips
             }
@@ -1199,7 +1228,7 @@ fn paint_plot(window: &mut Window, b: Bounds<Pixels>, plot: &Plot) {
                 rgb(MOD_COLOR),
             ));
         }
-        Plot::Orbit { points, current, c, level } => {
+        Plot::Orbit { points, current, c, level, cycle } => {
             // The complex plane, -2..2 on both axes, square and centred; the value as a bar
             // along the bottom.
             let side = h - 4.0;
@@ -1214,7 +1243,8 @@ fn paint_plot(window: &mut Window, b: Bounds<Pixels>, plot: &Plot) {
             // The orbit's path as dotted lines: plain quads. A stroked path whose shape changes
             // every frame (c moves) costs gpui a re-tessellation and path-atlas pass per frame,
             // which made frames late on the iGPU; quads are nearly free.
-            let mut last = to([0.0, 0.0]);
+            let start = if *cycle { points.last().copied().unwrap_or([0.0, 0.0]) } else { [0.0, 0.0] };
+            let mut last = to(start);
             for z in points {
                 let p = to(*z);
                 let (dx, dy) = (f32::from(p.x - last.x), f32::from(p.y - last.y));

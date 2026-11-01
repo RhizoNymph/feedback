@@ -79,7 +79,7 @@ pub struct ModProgram {
     pub order: Vec<usize>,
     /// Per modulator: (source index, depth) into its amount.
     pub amount_routes: Vec<Vec<(usize, f32)>>,
-    /// Per modulator: Notes input routes (axis = pitch, gate, velocity).
+    /// Per modulator: Notes input routes (axis = pitch, gate, velocity, length).
     pub input_routes: Vec<Vec<Route>>,
     /// Per modulator: a Julia's c control.
     pub controls: Vec<Option<ControlInput>>,
@@ -140,7 +140,7 @@ impl ModProgram {
         let input_routes: Vec<Vec<Route>> = graph
             .modulators
             .iter()
-            .map(|m| if notes(m) { routes(&m.mods, &index).into_iter().map(|(s, d, a)| (s, d, a.min(2))).collect() } else { Vec::new() })
+            .map(|m| if notes(m) { routes(&m.mods, &index).into_iter().map(|(s, d, a)| (s, d, a.min(3))).collect() } else { Vec::new() })
             .collect();
         let controls: Vec<Option<ControlInput>> = graph
             .modulators
@@ -295,7 +295,7 @@ mod tests {
         let pad = g.add_param(ControlKind::XyPad, Scope::All);
         g.param_mut(pad).unwrap().value = [0.0, 0.0];
         let julia = g.add_modulator(
-            ModKind::Julia(Julia { feature: JuliaFeature::Connected, control: Some(pad), c: [5.0, 5.0], rate: 1.0, length: 4 }),
+            ModKind::Julia(Julia { feature: JuliaFeature::Connected, control: Some(pad), c: [5.0, 5.0], rate: 1.0, length: 4, follow_period: false }),
             [0.0; 2],
         );
         let notes = g.add_modulator(ModKind::new(6), [0.0; 2]);

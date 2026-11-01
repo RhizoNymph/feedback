@@ -1,7 +1,9 @@
 // A Julia set whose constant c is the `seed` XY pad. The same control drives the Julia
 // modulators, so what you hear is computed from exactly the set you see.
-// The critical orbit (z0 = 0, z -> z^2 + c) is drawn as dots; the bright one is the step the
-// melody is on (8 steps, a 16th note each, like the julia_* modulators).
+// The critical orbit (z0 = 0, z -> z^2 + c) is drawn as faint dots (its first 8 steps). The
+// bright dot is `step`: the orbit point the melody is playing right now, set by the orbit_x and
+// orbit_y modulators, so it lands exactly where the notes come from (on the orbit's cycle once
+// it settles, since the patterns follow the period).
 // outputs: interior
 const int ITER = 128;
 
@@ -21,16 +23,16 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     vec3 col = 0.5 + 0.5 * cos(3.0 + t * 12.0 + vec3(0.0, 0.6, 1.0));
     col *= step(t, 0.999) * (0.35 + 0.65 * glow);
 
-    // The orbit: 8 steps from z1 = c.
-    int cur = int(mod(floor(iBeat / 0.25), 8.0));
+    // The orbit: 8 steps from z1 = c, faint.
     vec2 o = vec2(0.0);
     for (int k = 0; k < 8; k++) {
         o = csq(o) + c;
         if (dot(o, o) > 4.0) break;
-        float d = length(p - o);
-        float hot = k == cur ? 1.0 : 0.35;
-        col += hot * vec3(1.0, 0.9, 0.7) * smoothstep(0.03, 0.0, d);
+        col += 0.35 * vec3(1.0, 0.9, 0.7) * smoothstep(0.025, 0.0, length(p - o));
     }
+    // The point being played, with a halo.
+    float d = length(p - step);
+    col += vec3(1.0, 0.85, 0.5) * (smoothstep(0.045, 0.0, d) + 0.25 * smoothstep(0.15, 0.0, d));
     fragColor = vec4(col, 1.0);
 }
 

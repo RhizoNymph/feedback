@@ -303,19 +303,35 @@ pub struct Julia {
     pub rate: f32,
     /// Orbit features: steps before the orbit restarts from z₀ = 0.
     pub length: u32,
+    /// Orbit features: when the orbit settles into a cycle, play that cycle (its period sets
+    /// the pattern length) instead of the first `length` steps (ADR-55).
+    #[serde(default)]
+    pub follow_period: bool,
 }
 
 impl Julia {
-    /// The orbit step (1-based: z₁ = c) at `beat`.
-    pub fn step_at(&self, beat: f64) -> u32 {
+    /// The orbit's pattern for constant `c`: (first step, steps). The first `length` steps
+    /// from z₁ = c, or, when following the period and the orbit settles, one turn of its cycle.
+    pub fn pattern(&self, c: [f32; 2]) -> (u32, u32) {
+        if self.follow_period {
+            if let Some(p) = crate::julia::period(c) {
+                return (crate::julia::SETTLE, p);
+            }
+        }
+        (1, self.length.max(1))
+    }
+
+    /// The orbit step at `beat` for constant `c` (z₁ = c is step 1).
+    pub fn step_at(&self, c: [f32; 2], beat: f64) -> u32 {
+        let (first, len) = self.pattern(c);
         let i = (beat / self.rate.max(1e-3) as f64).floor() as i64;
-        i.rem_euclid(self.length.max(1) as i64) as u32 + 1
+        first + i.rem_euclid(len as i64) as u32
     }
 
     /// The feature's value (0..1) for constant `c` at `beat`.
     pub fn value(&self, c: [f32; 2], beat: f64) -> f32 {
         use crate::julia;
-        let orbit = || julia::orbit_point(c, self.step_at(beat));
+        let orbit = || julia::orbit_point(c, self.step_at(c, beat));
         let unit = |v: f32| (v / 4.0 + 0.5).clamp(0.0, 1.0);
         match self.feature {
             JuliaFeature::Connected => julia::connected(c) as u8 as f32,
@@ -410,8 +426,8 @@ pub enum ModKind {
     /// Follows the level of a band of the audio input (computed outside, per frame).
     AudioBand(Band),
     Julia(Julia),
-    /// Plays notes from its inputs (routes: pitch, gate, velocity); its output is the note
-    /// envelope.
+    /// Plays notes from its inputs (routes: pitch, gate, velocity, length); its output is the
+    /// note envelope.
     Notes(crate::notes::Notes),
     /// Measured from a node's image (computed by the renderer, per frame).
     Probe(Probe),
@@ -443,6 +459,7 @@ impl ModKind {
                 c: [-0.12, 0.75],
                 rate: 0.25,
                 length: 16,
+                follow_period: false,
             }),
             6 => ModKind::Notes(crate::notes::Notes::default()),
             7 => ModKind::Probe(Probe {
@@ -498,8 +515,8 @@ pub struct Inputs {
     pub level: f32,
     /// Julia: the constant c.
     pub c: Option<[f32; 2]>,
-    /// Notes: (pitch, gate, velocity) inputs, each `None` when nothing is routed to it.
-    pub notes: [Option<f32>; 3],
+    /// Notes: (pitch, gate, velocity, length) inputs, each `None` when nothing is routed to it.
+    pub notes: [Option<f32>; 4],
 }
 
 /// A modulation source. Lives in the graph as a control-domain node.
@@ -584,7 +601,7 @@ impl Modulator {
             }
             ModKind::AudioBand(_) | ModKind::Probe(_) => inputs.level,
             ModKind::Julia(j) => j.value(inputs.c.unwrap_or(j.c), clock.beat),
-            ModKind::Notes(n) => n.envelope(clock.beat, inputs.notes[1]),
+            ModKind::Notes(n) => n.envelope(clock.beat, inputs.notes[1], inputs.notes[3]),
         };
         if self.kind.bipolar() { unipolar * 2.0 - 1.0 } else { unipolar }
     }
@@ -619,7 +636,7 @@ impl Modulator {
                 Rate::Beats(b) => 8.0 * b as f64,
                 Rate::Hz(hz) => 8.0 / hz.max(0.01) as f64 * tempo.bpm / 60.0,
             },
-            ModKind::Julia(j) if j.feature.steps_orbit() => j.length.max(1) as f64 * j.rate as f64,
+            ModKind::Julia(j) if j.feature.steps_orbit() => j.pattern(j.c).1 as f64 * j.rate as f64,
             ModKind::Notes(n) => match n.timing {
                 crate::notes::Timing::Every(b) => 4.0 * b as f64,
                 crate::notes::Timing::OnChange => return None,
@@ -719,7 +736,7 @@ pub fn inputs_of(m: &Modulator, params: &[Param], level: f32, mut output: impl F
         }
         ModKind::Notes(_) => {
             for r in &m.mods {
-                let slot = &mut inputs.notes[r.axis.min(2)];
+                let slot = &mut inputs.notes[r.axis.min(3)];
                 *slot = Some(slot.unwrap_or(0.0) + r.depth * output(r.source));
             }
         }

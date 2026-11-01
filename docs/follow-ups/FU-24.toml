@@ -1,0 +1,7 @@
+id = 24
+title = "Per-route offset and curve"
+phase = "8"
+priority = "medium"
+why = """Routes only scale (depth). Mapping a 0..1 feature onto a sub-range (e.g. velocity 0.4..1) needed a Notes-specific dynamics setting, and quantised targets such as the delay's time can't be hit."""
+details = """Give each route an optional offset and curve (or a small breakpoint table), shown on the route chip; then the delay time could follow the period exactly."""
+status = "open"

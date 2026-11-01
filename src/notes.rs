@@ -1,6 +1,6 @@
 //! The Notes modulator (ADR-52): turns modulation signals into notes. Its inputs are routes
-//! like any other modulator's, sorted into three slots by the route's `axis`: pitch (0),
-//! gate (1) and velocity (2). Pitch picks a degree of a scale across a range; the gate decides
+//! like any other modulator's, sorted into four slots by the route's `axis`: pitch (0),
+//! gate (1), velocity (2) and length (3, overriding the `length` setting; ADR-55). Pitch picks a degree of a scale across a range; the gate decides
 //! whether a step sounds. Notes are generated on the audio thread (sample-accurate, identical
 //! in offline export) and go to an instrument in the graph or out of a MIDI port.
 
@@ -120,6 +120,10 @@ pub struct Notes {
     pub length: f32,
     /// MIDI channel, 0..15.
     pub channel: u8,
+    /// How far the velocity input reaches down: 1 = the full range, 0.6 = velocities from
+    /// 40% up (so a low input stays audible).
+    #[serde(default = "full")]
+    pub dynamics: f32,
     pub target: Target,
 }
 
@@ -133,6 +137,7 @@ impl Default for Notes {
             range: 24,
             length: 0.5,
             channel: 0,
+            dynamics: 1.0,
             target: Target::None,
         }
     }
@@ -150,29 +155,39 @@ impl Notes {
         (self.low..=hi).filter(|n| self.scale.contains(self.root, *n)).nth(k).unwrap_or(self.low)
     }
 
-    pub fn velocity(v: Option<f32>) -> u8 {
-        v.map_or(100, |v| (v.clamp(0.0, 1.0) * 126.0).round() as u8 + 1)
+    pub fn velocity(&self, v: Option<f32>) -> u8 {
+        let d = self.dynamics.clamp(0.0, 1.0);
+        v.map_or(100, |v| ((1.0 - d + d * v.clamp(0.0, 1.0)) * 126.0).round() as u8 + 1)
     }
 
     pub fn gate_open(gate: Option<f32>) -> bool {
         gate.is_none_or(|g| g > 0.5)
     }
 
+    /// Note length as a fraction of the step: the length input when routed, else the setting.
+    pub fn length_with(&self, input: Option<f32>) -> f32 {
+        input.unwrap_or(self.length).clamp(0.05, 1.0)
+    }
+
     /// The output as a modulator: a decaying hit on each note (`Every`), or the gate
     /// (`OnChange`). Uses the gate as it is now.
-    pub fn envelope(&self, beat: f64, gate: Option<f32>) -> f32 {
+    pub fn envelope(&self, beat: f64, gate: Option<f32>, length: Option<f32>) -> f32 {
         if !Self::gate_open(gate) {
             return 0.0;
         }
         match self.timing {
             Timing::Every(rate) => {
                 let f = (beat / rate.max(1e-3) as f64).rem_euclid(1.0) as f32;
-                let len = self.length.clamp(0.01, 1.0);
+                let len = self.length_with(length);
                 if f < len { 1.0 - f / len } else { 0.0 }
             }
             Timing::OnChange => 1.0,
         }
     }
+}
+
+fn full() -> f32 {
+    1.0
 }
 
 /// Where the audio thread sends a generator's notes.
@@ -220,7 +235,7 @@ impl NoteState {
     pub fn block(
         &mut self,
         notes: &Notes,
-        inputs: [Option<f32>; 3],
+        inputs: [Option<f32>; 4],
         beat: f64,
         span: f64,
         frames: usize,
@@ -240,7 +255,7 @@ impl NoteState {
         }
         let gate = Notes::gate_open(inputs[1]);
         let pitch = inputs[0].unwrap_or(0.0);
-        let velocity = Notes::velocity(inputs[2]);
+        let velocity = notes.velocity(inputs[2]);
         match notes.timing {
             Timing::OnChange => {
                 if !gate {
@@ -280,7 +295,7 @@ impl NoteState {
                     if gate {
                         let note = notes.quantize(pitch);
                         emit(self.dest, [0x90 | self.channel, note, velocity], at(t_step));
-                        let len = notes.length.clamp(0.01, 1.0) as f64 * rate;
+                        let len = notes.length_with(inputs[3]) as f64 * rate;
                         self.held = Some((note, t_step + len));
                     }
                 }
@@ -305,6 +320,10 @@ mod tests {
         let all: Vec<u8> = (0..=5).map(|i| p.quantize(i as f32 / 5.0)).collect();
         assert_eq!(all, vec![57, 60, 62, 64, 67, 69]); // A C D E G A
         assert_eq!(note_name(60), "C4");
+        let soft = Notes { dynamics: 0.6, ..Default::default() };
+        assert_eq!(soft.velocity(Some(0.0)), 51);
+        assert_eq!(soft.velocity(Some(1.0)), 127);
+        assert_eq!(soft.velocity(None), 100);
     }
 
     #[test]
@@ -315,7 +334,7 @@ mod tests {
         // Blocks of a quarter beat, 100 frames each, over two beats.
         for i in 0..8 {
             let beat = i as f64 * 0.25;
-            st.block(&notes, [Some(0.0), None, None], beat, 0.25, 100, true, &mut |d, m, o| events.push((beat, d, m, o)));
+            st.block(&notes, [Some(0.0), None, None, None], beat, 0.25, 100, true, &mut |d, m, o| events.push((beat, d, m, o)));
         }
         let ons: Vec<f64> = events.iter().filter(|e| e.2[0] == 0x90).map(|e| e.0).collect();
         let offs: Vec<f64> = events.iter().filter(|e| e.2[0] == 0x80).map(|e| e.0).collect();
@@ -332,16 +351,31 @@ mod tests {
         // One block spanning beats 0.2..1.2: steps at 0.5 and 1.0 land 30% and 80% in.
         st.prev_end = 0.2;
         st.last_step = 0;
-        st.block(&notes, [Some(1.0), Some(1.0), Some(1.0)], 0.2, 1.0, 1000, true, &mut |_, m, o| events.push((m, o)));
+        st.block(&notes, [Some(1.0), Some(1.0), Some(1.0), None], 0.2, 1.0, 1000, true, &mut |_, m, o| events.push((m, o)));
         assert_eq!(events[0], ([0x92, notes.quantize(1.0), 127], 300));
         assert_eq!(events[1].0[0], 0x82);
         assert_eq!(events[1].1, 800);
         assert_eq!(events[2].0[0], 0x92);
         // Gate closed: the held note ends at the next step and nothing new starts.
         events.clear();
-        st.block(&notes, [Some(1.0), Some(0.0), None], 1.2, 1.0, 1000, true, &mut |_, m, o| events.push((m, o)));
+        st.block(&notes, [Some(1.0), Some(0.0), None, None], 1.2, 1.0, 1000, true, &mut |_, m, o| events.push((m, o)));
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].0[0], 0x82);
+    }
+
+    #[test]
+    fn length_input_overrides_the_setting() {
+        let notes = Notes { timing: Timing::Every(1.0), length: 0.5, ..Default::default() };
+        let mut st = NoteState::new(1, Dest::Slot(0), 0);
+        let mut offs = Vec::new();
+        st.block(&notes, [Some(0.0), None, None, Some(0.25)], 0.0, 1.0, 1000, true, &mut |_, m, o| {
+            if m[0] & 0xf0 == 0x80 {
+                offs.push(o)
+            }
+        });
+        assert_eq!(offs, vec![250], "a quarter of the step, not half");
+        assert_eq!(notes.envelope(0.3, None, Some(0.25)), 0.0);
+        assert!(notes.envelope(0.3, None, None) > 0.0);
     }
 
     #[test]
@@ -350,11 +384,11 @@ mod tests {
         let mut st = NoteState::new(1, Dest::Port(0), 0);
         let mut events = Vec::new();
         for (i, p) in [0.0, 0.01, 0.5, 0.5].iter().enumerate() {
-            st.block(&notes, [Some(*p), None, None], i as f64, 1.0, 64, true, &mut |_, m, _| events.push(m));
+            st.block(&notes, [Some(*p), None, None, None], i as f64, 1.0, 64, true, &mut |_, m, _| events.push(m));
         }
         assert_eq!(events, vec![[0x90, 60, 100], [0x80, 60, 0], [0x90, 66, 100]]);
         events.clear();
-        st.block(&notes, [Some(0.5), None, None], 4.0, 1.0, 64, false, &mut |_, m, _| events.push(m));
+        st.block(&notes, [Some(0.5), None, None, None], 4.0, 1.0, 64, false, &mut |_, m, _| events.push(m));
         assert_eq!(events, vec![[0x80, 66, 0]], "stopping the transport releases");
     }
 }
