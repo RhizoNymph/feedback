@@ -1,0 +1,15 @@
+id = 49
+title = "Under GPU load, preview-only nodes cook at half rate; render pacing catches up after slow frames"
+status = "accepted"
+date = "2026-10-31"
+phase = "perf"
+context = """The heavy benchmark (38 nodes at 1080p, RGBA16F) took about 15-17 ms of GPU time per frame on the RTX 3050 Ti laptop and ran at 57-58 fps, short of the 60 Hz target. Pacing also lost a frame each time a single frame ran long, because the deadline was reset."""
+decision = """When smoothed render work goes above 80% of the frame budget, nodes seen only as graph previews (not upstream of BG, pane, OUT or NDI) cook on alternate frames, half on even frames and half on odd ones. Anything feeding a view or output still cooks every frame. Skipped frame time is added to the node's next iTimeDelta. Throttling turns off again below 40% of the budget. Export never throttles. Render pacing now makes up overruns of up to three frames by starting the next frame at once, and only resets after longer stalls (shader compiles, exports). Result: the heavy project averages 60.0 fps (13 two-second windows, min 58.9), render work 7-11 ms, 0 audio overruns."""
+alternatives = [
+  "Render preview-only nodes at preview resolution (changes how pixel-scale effects look).",
+  "Always cook everything at full rate and accept below 60 fps on heavy graphs.",
+  "Lower the internal format to RGBA8 (loses HDR headroom for feedback).",
+]
+consequences = """Under load, graph previews of nodes nobody is viewing update at 30 fps. A feedback node that counts frames (iFrame) rather than using time evolves at half speed in its preview until it feeds a view. Light projects are unaffected."""
+overruled = false
+overrule_notes = ""

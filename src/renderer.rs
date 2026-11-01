@@ -161,6 +161,9 @@ struct NodeGpu {
     param_offsets: Vec<usize>,
     param_buffer: wgpu::Buffer,
     frame: i32,
+    /// Frame time of frames this node skipped (preview throttling), added to its next
+    /// `iTimeDelta`. Always zero in export, which never skips.
+    skipped_dt: f32,
 }
 
 /// A BGRA8 texture plus the staging buffer it is copied into for readback. Live targets
@@ -218,6 +221,11 @@ struct Renderer {
     previews: HashMap<NodeId, Target>,
     views: HashMap<ViewSlot, Target>,
     in_flight: Option<InFlight>,
+    /// Smoothed render work per frame (ms), which decides `throttle_previews`.
+    work_ema: f32,
+    /// Under load, nodes seen only as graph previews cook on alternate frames (ADR-49).
+    throttle_previews: bool,
+    frame_count: u64,
 }
 
 impl Renderer {
@@ -383,6 +391,9 @@ impl Renderer {
             previews: HashMap::new(),
             views: HashMap::new(),
             in_flight: None,
+            work_ema: 0.0,
+            throttle_previews: false,
+            frame_count: 0,
         })
     }
 
@@ -445,19 +456,35 @@ impl Renderer {
             frame.param_values = std::mem::take(&mut scene.param_values);
             frame.mod_outputs = mod_outputs;
             frame.work_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
+            self.update_throttle(frame.work_ms, frame_budget);
+
             if tx.send(frame).is_err() {
                 return; // UI is gone.
             }
 
-            // Pace against absolute deadlines so sleep overshoot doesn't accumulate; if a
-            // frame ran long, start counting again from now instead of racing to catch up.
+            // Pace against absolute deadlines so sleep overshoot doesn't accumulate. A frame
+            // that runs long is made up by starting the next ones at once, so the average
+            // stays at the target rate; only after falling three frames behind (a shader
+            // compile, an export) do we start counting again from now.
             deadline += frame_budget;
             let now = Instant::now();
             if deadline > now {
                 std::thread::sleep(deadline - now);
-            } else {
+            } else if now - deadline > frame_budget * 3 {
                 deadline = now;
             }
+        }
+    }
+
+    /// Turns preview throttling on when frames use over 80% of the budget, and off again only
+    /// once they use under 40% (so the full cost would still fit).
+    fn update_throttle(&mut self, work_ms: f32, budget: Duration) {
+        self.work_ema = self.work_ema * 0.95 + work_ms * 0.05;
+        let budget_ms = budget.as_secs_f32() * 1000.0;
+        if !self.throttle_previews && self.work_ema > budget_ms * 0.8 {
+            self.throttle_previews = true;
+        } else if self.throttle_previews && self.work_ema < budget_ms * 0.4 {
+            self.throttle_previews = false;
         }
     }
 
@@ -503,6 +530,7 @@ impl Renderer {
                         param_offsets: Vec::new(),
                         param_buffer: self.uniform_buffer("params", 16),
                         frame: 0,
+                        skipped_dt: 0.0,
                     };
                     nodes.insert(desc.id, node);
                 }
@@ -611,7 +639,24 @@ impl Renderer {
             Some(ids) => ids.iter().copied().chain(scene.views.values().map(|v| v.node)).collect(),
             None => scene.nodes.iter().map(|n| n.id).collect(),
         };
-        let cook = upstream(scene, &roots);
+        let mut cook = upstream(scene, &roots);
+        self.frame_count += 1;
+        if self.throttle_previews && scene.preview_nodes.is_some() {
+            // Everything feeding a view, output or NDI cooks every frame; nodes only seen as
+            // graph previews take turns, half on even frames and half on odd ones.
+            let views: Vec<NodeId> = scene.views.values().map(|v| v.node).collect();
+            let full = upstream(scene, &views);
+            let parity = self.frame_count;
+            cook.retain(|id| {
+                let now = full.contains(id) || (id + parity) % 2 == 0;
+                if !now {
+                    if let Some(node) = nodes.get_mut(id) {
+                        node.skipped_dt += time.dt;
+                    }
+                }
+                now
+            });
+        }
         let rendered = self.encode_nodes(&mut nodes, scene, time, &cook, &mut encoder);
         self.nodes = nodes;
         self.render_views(scene, res, rendered, encoder, compiled, time.fps)
@@ -642,7 +687,7 @@ impl Renderer {
                 resolution: [res[0] as f32, res[1] as f32, 1.0],
                 time: time.clock.seconds as f32,
                 mouse: scene.mouse,
-                time_delta: time.dt,
+                time_delta: time.dt + node.skipped_dt,
                 frame: node.frame,
                 frame_rate: time.fps,
                 bpm: time.tempo.bpm as f32,
@@ -729,6 +774,7 @@ impl Renderer {
 
             let node = nodes.get_mut(id).unwrap();
             node.current = write_index;
+            node.skipped_dt = 0.0;
             if scene.transport.playing {
                 node.frame += 1;
             }

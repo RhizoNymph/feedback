@@ -6,8 +6,11 @@
 > - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-11, each
 >   with a `done` field).
 > - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-17).
-> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-48, each with an
+> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-49, each with an
 >   `overruled` field).
+> - **Performance (2026-10-31):** the heavy benchmark (38 nodes, 1080p) averages 60.0 fps with
+>   0 audio overruns on the RTX 3050 Ti laptop. Under load, preview-only nodes cook at half
+>   rate (ADR-49).
 
 ## Where this is going
 
