@@ -200,6 +200,37 @@ impl MidiHub {
         self.sent.clear();
     }
 
+    /// Sends notes the audio thread generated for output ports (Notes modulators) from a
+    /// thread of their own, polling every millisecond. `ports` names the program's ports.
+    pub fn forward_notes(&self, queue: crate::engine::MidiQueue, ports: Arc<Mutex<Vec<String>>>) {
+        let outputs = self.outputs.clone();
+        std::thread::Builder::new()
+            .name("notes-out".into())
+            .spawn(move || {
+                loop {
+                    while let Some(ev) = queue.pop() {
+                        let Some(name) = ports.lock().unwrap().get(ev.port as usize).cloned() else { continue };
+                        let mut outs = outputs.lock().unwrap();
+                        if !outs.contains_key(&name) {
+                            let Ok(out) = MidiOutput::new("feedback") else { continue };
+                            let Some(port) =
+                                out.ports().into_iter().find(|p| out.port_name(p).ok().as_deref() == Some(name.as_str()))
+                            else {
+                                continue;
+                            };
+                            let Ok(conn) = out.connect(&port, "feedback-notes") else { continue };
+                            outs.insert(name.clone(), conn);
+                        }
+                        if let Some(c) = outs.get_mut(&name) {
+                            let _ = c.send(&ev.msg);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+            .expect("spawn notes-out thread");
+    }
+
     /// Publishes the transport for the clock thread (call every frame).
     pub fn set_clock(&self, state: ClockShared) {
         *self.clock.lock().unwrap() = state;

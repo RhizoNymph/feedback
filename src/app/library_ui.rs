@@ -7,12 +7,15 @@ use super::*;
 const LIBRARY_W: f32 = 230.0;
 
 /// In `ModKind::NAMES` order.
-const MOD_DESCRIPTIONS: [&str; 5] = [
+const MOD_DESCRIPTIONS: [&str; 8] = [
     "Periodic wave, synced to the beat or free in Hz.",
     "Attack/decay/sustain/release, fired by hand or every N beats.",
     "A step sequencer; draw the steps in its plot.",
     "Sample-and-hold noise with optional glide.",
     "Follows the level of a frequency band of the audio input.",
+    "Features of a Julia set: connected, tension, period, or its orbit stepped along the beat.",
+    "Plays notes from what's routed in (pitch, gate, velocity) to an instrument or MIDI out.",
+    "Measures a node's image (brightness, motion, centre…) or reads its shader's outputs.",
 ];
 
 impl FeedbackApp {

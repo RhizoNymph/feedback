@@ -360,6 +360,7 @@ impl FeedbackApp {
         app.push_scene();
         app.listen_for_export_events(cx);
         app.start_midi(midi_rx, cx);
+        app.midi.hub.forward_notes(app.audio.notes_queue.clone(), app.audio_sync.notes_ports.clone());
         cx.spawn(async move |this, cx| {
             let list = cx.background_executor().spawn(async { audio_nodes_ui::scan_plugins() }).await;
             let _ = this.update(cx, |this, cx| {

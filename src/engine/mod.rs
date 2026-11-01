@@ -24,6 +24,8 @@ use anyhow::{Result, anyhow};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use modprog::ModProgram;
+
 /// Frames processed per internal block; device buffers are split into blocks of at most this.
 pub const MAX_BLOCK: usize = 512;
 /// Node slots on the audio thread (preallocated).
@@ -217,6 +219,29 @@ pub fn render_offline(spec: OfflineSpec, seconds: f64) -> Vec<f32> {
         rt.render(chunk, 2, now);
     }
     out
+}
+
+/// Delivers a generated note: to an instrument slot at its frame offset, or onto the MIDI
+/// output queue.
+fn send_note(
+    slots: &mut [Option<Box<dyn Processor>>],
+    out: &Option<MidiQueue>,
+    dest: crate::notes::Dest,
+    msg: [u8; 3],
+    offset: usize,
+) {
+    match dest {
+        crate::notes::Dest::Slot(slot) => {
+            if let Some(p) = slots.get_mut(slot).and_then(|s| s.as_mut()) {
+                p.midi(msg, offset);
+            }
+        }
+        crate::notes::Dest::Port(port) => {
+            if let Some(q) = out {
+                let _ = q.push(RtMidi { port, msg });
+            }
+        }
+    }
 }
 
 /// Per-node analysis taps available (for audio-band modulators following one node).
@@ -422,7 +447,7 @@ impl Engine {
     /// Opens the named output device (default when `None`), in WASAPI shared mode through
     /// cpal, or exclusively for low latency. `midi` outlives engine restarts so MIDI inputs
     /// don't need reopening.
-    pub fn start(device_name: Option<&str>, exclusive: bool, midi: MidiQueue) -> Result<Engine> {
+    pub fn start(device_name: Option<&str>, exclusive: bool, midi: MidiQueue, notes_out: MidiQueue) -> Result<Engine> {
         let (commands, command_rx) = RingBuffer::new(COMMANDS);
         let (garbage_tx, garbage) = RingBuffer::new(COMMANDS);
         let (tap_tx, tap) = RingBuffer::new(TAP);
@@ -434,6 +459,7 @@ impl Engine {
         let make_rt = move |rate: f32| {
             let mut rt = Rt::new(command_rx, garbage_tx, tap_tx, rt_clock, rt_stats, rate);
             rt.midi = Some(rt_midi);
+            rt.notes_out = Some(notes_out);
             rt.node_taps = node_tap_tx;
             rt
         };
@@ -570,6 +596,8 @@ struct Rt {
     link_edits: crate::link::AudioEdits,
     program: Option<Box<modprog::ModProgram>>,
     midi: Option<MidiQueue>,
+    /// Notes generated for MIDI output ports (`RtMidi::port` indexes the program's ports).
+    notes_out: Option<MidiQueue>,
     node_taps: Vec<Producer<f32>>,
     sequence: Option<Box<Sequence>>,
 }
@@ -610,6 +638,7 @@ impl Rt {
             link_edits: Default::default(),
             program: None,
             midi: None,
+            notes_out: None,
             node_taps: Vec::new(),
             sequence: None,
         }
@@ -679,10 +708,19 @@ impl Rt {
                         let _ = self.garbage.push(Garbage::Sequence(old));
                     }
                 }
-                Command::Program(p) => {
-                    if let Some(old) = std::mem::replace(&mut self.program, p) {
+                Command::Program(mut p) => {
+                    if let Some(mut old) = self.program.take() {
+                        // Notes keep playing across the swap; generators that went away
+                        // release their notes.
+                        let (slots, out) = (&mut self.slots, &self.notes_out);
+                        let emit = |d, msg, offset| send_note(slots, out, d, msg, offset);
+                        match &mut p {
+                            Some(new) => new.adopt(&mut old, emit),
+                            None => ModProgram::default().adopt(&mut old, emit),
+                        }
                         let _ = self.garbage.push(Garbage::Program(old));
                     }
+                    self.program = p;
                 }
                 Command::LinkOff => {
                     if let Some(old) = self.link.take() {
@@ -785,12 +823,23 @@ impl Rt {
         // Bound parameters follow their controls and modulators at this block's beat.
         if let Some(mut program) = self.program.take() {
             let clock = crate::modulation::Clock { beat: ctx.beat, seconds: self.seconds };
-            let slots = &mut self.slots;
-            program.run(clock, |slot, index, v| {
-                if let Some(p) = slots.get_mut(slot).and_then(|s| s.as_mut()) {
-                    p.set_param(index, v);
-                }
-            });
+            let block = modprog::Block {
+                span_beats: n as f64 / ctx.sample_rate as f64 * ctx.bpm / 60.0,
+                frames: n,
+                playing: ctx.playing,
+            };
+            let slots = std::cell::RefCell::new(&mut self.slots);
+            let out = &self.notes_out;
+            program.run(
+                clock,
+                block,
+                |slot, index, v| {
+                    if let Some(p) = slots.borrow_mut().get_mut(slot).and_then(|s| s.as_mut()) {
+                        p.set_param(index, v);
+                    }
+                },
+                |d, msg, offset| send_note(&mut slots.borrow_mut(), out, d, msg, offset),
+            );
             self.program = Some(program);
         }
         for m in &mut self.mix {

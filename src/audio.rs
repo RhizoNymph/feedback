@@ -218,17 +218,21 @@ pub struct AudioEngine {
     pub capture_rate: u32,
     /// Instrument MIDI; outlives engine restarts.
     pub midi_queue: crate::engine::MidiQueue,
+    /// Notes generated for MIDI output ports, drained by the MIDI hub; outlives restarts.
+    pub notes_queue: crate::engine::MidiQueue,
     pub settings: crate::settings::Settings,
 }
 
 impl AudioEngine {
     pub fn new(settings: crate::settings::Settings) -> Self {
         let midi_queue = crate::engine::Engine::new_midi_queue();
-        let (engine, engine_error) = Self::open(&settings, &midi_queue);
+        let notes_queue = crate::engine::Engine::new_midi_queue();
+        let (engine, engine_error) = Self::open(&settings, &midi_queue, &notes_queue);
         Self {
             engine,
             engine_error,
             midi_queue,
+            notes_queue,
             settings,
             capture: None,
             capture_rate: 48_000,
@@ -245,11 +249,12 @@ impl AudioEngine {
     fn open(
         settings: &crate::settings::Settings,
         midi: &crate::engine::MidiQueue,
+        notes: &crate::engine::MidiQueue,
     ) -> (Option<crate::engine::Engine>, Option<String>) {
         let device = settings.output_device.as_deref();
-        match crate::engine::Engine::start(device, settings.exclusive, midi.clone()) {
+        match crate::engine::Engine::start(device, settings.exclusive, midi.clone(), notes.clone()) {
             Ok(e) => (Some(e), None),
-            Err(e) if settings.exclusive => match crate::engine::Engine::start(device, false, midi.clone()) {
+            Err(e) if settings.exclusive => match crate::engine::Engine::start(device, false, midi.clone(), notes.clone()) {
                 Ok(shared) => (Some(shared), Some(format!("exclusive mode failed ({e:#}); using shared mode"))),
                 Err(e2) => (None, Some(format!("{e2:#}"))),
             },
@@ -262,7 +267,7 @@ impl AudioEngine {
     pub fn restart(&mut self, settings: crate::settings::Settings) {
         self.engine = None;
         self.settings = settings;
-        let (engine, error) = Self::open(&self.settings, &self.midi_queue);
+        let (engine, error) = Self::open(&self.settings, &self.midi_queue, &self.notes_queue);
         self.engine = engine;
         self.engine_error = error;
         self.graph_routing = Default::default();

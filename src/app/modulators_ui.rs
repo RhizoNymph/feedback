@@ -4,8 +4,10 @@
 use crate::audio::BAND_PRESETS;
 use crate::graph::Param;
 use crate::modulation::{
-    Clock, Lfo, ModKind, ModRoute, Modulator, Random, Rate, Shape, Trigger, beats_label, nearest_sync,
+    Clock, JuliaFeature, Lfo, ModKind, ModRoute, Modulator, ProbeFeature, Random, Rate, Shape, Trigger, beats_label,
+    nearest_sync,
 };
+use crate::notes::{NOTE_NAMES, Scale, Target, Timing, note_name};
 
 use super::*;
 
@@ -21,6 +23,10 @@ pub(super) enum RouteOwner {
 pub(super) const MOD_COLOR: u32 = 0x3dd6b5;
 const PLOT_H: f32 = 44.0;
 const PLOT_SAMPLES: usize = 96;
+/// Notes timings offered: every N beats, then on change.
+const NOTE_TIMINGS: [Option<f32>; 7] = [Some(0.125), Some(0.25), Some(0.5), Some(1.0), Some(2.0), Some(4.0), None];
+/// Input names of a Notes modulator, by route axis.
+const NOTE_INPUTS: [&str; 3] = ["pitch", "gate", "vel"];
 /// Manual, then retrigger every N beats.
 const ENVELOPE_TRIGGERS: [Option<f32>; 7] =
     [None, Some(0.5), Some(1.0), Some(2.0), Some(4.0), Some(8.0), Some(16.0)];
@@ -43,6 +49,16 @@ pub(super) enum ModField {
     High,
     Gain,
     Smoothing,
+    OrbitRate,
+    OrbitLength,
+    Cx,
+    Cy,
+    NoteLow,
+    NoteRange,
+    NoteLength,
+    ProbeSmoothing,
+    ProbeMin,
+    ProbeMax,
 }
 
 fn rate_value(r: Rate) -> f32 {
@@ -80,6 +96,16 @@ impl ModField {
             (ModKind::AudioBand(b), F::High) => b.high_hz,
             (ModKind::AudioBand(b), F::Gain) => b.gain,
             (ModKind::AudioBand(b), F::Smoothing) => b.smoothing,
+            (ModKind::Julia(j), F::OrbitRate) => j.rate,
+            (ModKind::Julia(j), F::OrbitLength) => j.length as f32,
+            (ModKind::Julia(j), F::Cx) => j.c[0],
+            (ModKind::Julia(j), F::Cy) => j.c[1],
+            (ModKind::Notes(n), F::NoteLow) => n.low as f32,
+            (ModKind::Notes(n), F::NoteRange) => n.range as f32,
+            (ModKind::Notes(n), F::NoteLength) => n.length,
+            (ModKind::Probe(p), F::ProbeSmoothing) => p.smoothing,
+            (ModKind::Probe(p), F::ProbeMin) => p.range[0],
+            (ModKind::Probe(p), F::ProbeMax) => p.range[1],
             _ => return None,
         })
     }
@@ -113,6 +139,16 @@ impl ModField {
             (ModKind::AudioBand(b), F::High) => b.high_hz = v.max(b.low_hz + 1.0),
             (ModKind::AudioBand(b), F::Gain) => b.gain = v,
             (ModKind::AudioBand(b), F::Smoothing) => b.smoothing = v,
+            (ModKind::Julia(j), F::OrbitRate) => j.rate = v,
+            (ModKind::Julia(j), F::OrbitLength) => j.length = v as u32,
+            (ModKind::Julia(j), F::Cx) => j.c[0] = v,
+            (ModKind::Julia(j), F::Cy) => j.c[1] = v,
+            (ModKind::Notes(n), F::NoteLow) => n.low = v as u8,
+            (ModKind::Notes(n), F::NoteRange) => n.range = v as u8,
+            (ModKind::Notes(n), F::NoteLength) => n.length = v,
+            (ModKind::Probe(p), F::ProbeSmoothing) => p.smoothing = v,
+            (ModKind::Probe(p), F::ProbeMin) => p.range[0] = v,
+            (ModKind::Probe(p), F::ProbeMax) => p.range[1] = v,
             _ => {}
         }
     }
@@ -139,6 +175,17 @@ impl ModField {
             F::StepCount => (start + dx / 12.0).round().clamp(2.0, 32.0),
             F::Low | F::High => log(40.0, 20.0, 20_000.0),
             F::Gain => (start + dx / 50.0).clamp(0.0, 8.0),
+            F::OrbitRate => nearest_sync(log(30.0, 0.125, 16.0)),
+            F::OrbitLength => (start + dx / 12.0).round().clamp(1.0, 64.0),
+            F::Cx | F::Cy => (start + dx / 400.0).clamp(-2.0, 2.0),
+            F::NoteLow => (start + dx / 8.0).round().clamp(0.0, 120.0),
+            F::NoteRange => (start + dx / 8.0).round().clamp(1.0, 60.0),
+            F::NoteLength | F::ProbeSmoothing => (start + dx / 150.0).clamp(0.01, 1.0).min(if self == F::ProbeSmoothing { 0.99 } else { 1.0 }),
+            F::ProbeMin | F::ProbeMax => {
+                // Finer near zero, reaching ±100 for shader outputs.
+                let x = start.signum() * start.abs().sqrt() + dx / 100.0;
+                (x * x.abs()).clamp(-100.0, 100.0)
+            }
         }
     }
 
@@ -167,6 +214,16 @@ impl ModField {
             F::High => format!("{} Hz", hz(v)),
             F::Gain => format!("gain {v:.1}"),
             F::Smoothing => format!("smooth {v:.2}"),
+            F::OrbitRate => format!("{} each", beats_label(v, beats_per_bar)),
+            F::OrbitLength => format!("{v} steps"),
+            F::Cx => format!("c.x {v:+.3}"),
+            F::Cy => format!("c.y {v:+.3}"),
+            F::NoteLow => format!("from {}", note_name(v as u8)),
+            F::NoteRange => format!("{v} st"),
+            F::NoteLength => format!("len {:.0}%", v * 100.0),
+            F::ProbeSmoothing => format!("smooth {v:.2}"),
+            F::ProbeMin => format!("min {}", num(v)),
+            F::ProbeMax => format!("max {}", num(v)),
         }
     }
 }
@@ -177,8 +234,10 @@ enum Plot {
     Curve { samples: Vec<f32>, head: f32, bipolar: bool },
     /// Step values, current step highlighted.
     Bars { values: Vec<f32>, current: usize },
-    /// A live level (audio band).
+    /// A live level (audio band, probe, Julia features that don't step).
     Level(f32),
+    /// The critical orbit in the complex plane (-2..2), the current step, and c.
+    Orbit { points: Vec<[f32; 2]>, current: Option<usize>, c: [f32; 2], level: f32 },
 }
 
 impl FeedbackApp {
@@ -304,16 +363,35 @@ impl FeedbackApp {
         cx.notify();
     }
 
+    /// What `m` reads besides the clock, from the latest rendered frame's outputs.
+    fn mod_inputs(&self, m: &Modulator) -> crate::modulation::Inputs {
+        let level = self.mod_band_levels.get(&m.id).copied().unwrap_or(0.0);
+        crate::modulation::inputs_of(m, &self.graph.params, level, |s| self.mod_outputs.get(&s).copied().unwrap_or(0.0))
+    }
+
     fn plot_for(&self, m: &Modulator) -> Plot {
         let clock = self.clock_now();
+        let inputs = self.mod_inputs(m);
         match &m.kind {
-            ModKind::AudioBand(_) => Plot::Level(self.mod_band_levels.get(&m.id).copied().unwrap_or(0.0)),
+            ModKind::AudioBand(_) | ModKind::Probe(_) => {
+                Plot::Level(self.mod_band_levels.get(&m.id).copied().unwrap_or(0.0))
+            }
+            ModKind::Julia(j) => {
+                let c = inputs.c.unwrap_or(j.c);
+                let points = (1..=j.length.max(1)).map(|k| crate::julia::orbit_point(c, k).0).collect();
+                Plot::Orbit {
+                    points,
+                    current: j.feature.steps_orbit().then(|| j.step_at(clock.beat) as usize - 1),
+                    c,
+                    level: j.value(c, clock.beat),
+                }
+            }
             ModKind::Steps(s) => Plot::Bars {
                 values: s.values.clone(),
                 current: (clock.beat / s.rate.max(1e-3) as f64).floor().rem_euclid(s.values.len().max(1) as f64)
                     as usize,
             },
-            _ => match m.plot(clock, self.graph.tempo, PLOT_SAMPLES) {
+            _ => match m.plot(clock, self.graph.tempo, PLOT_SAMPLES, inputs) {
                 Some((samples, head)) => Plot::Curve { samples, head, bipolar: m.kind.bipolar() },
                 None => Plot::Level(0.0),
             },
@@ -478,8 +556,13 @@ impl FeedbackApp {
                             .children(self.mod_settings(m, cx)),
                     )
                     .children(
-                        self.render_routes(RouteOwner::Mod(id), &m.mods, false, cx)
-                            .map(|r| div().px_2().pt_1().child(r)),
+                        self.render_routes(
+                            RouteOwner::Mod(id),
+                            &m.mods,
+                            if matches!(m.kind, ModKind::Notes(_)) { &NOTE_INPUTS } else { &[] },
+                            cx,
+                        )
+                        .map(|r| div().px_2().pt_1().child(r)),
                     ),
             )
             .on_mouse_up(
@@ -708,6 +791,166 @@ impl FeedbackApp {
                     field(ModField::Smoothing, cx),
                 ]
             }
+            ModKind::Julia(j) => {
+                let pads: Vec<Option<ParamId>> = std::iter::once(None)
+                    .chain(self.graph.params.iter().filter(|p| p.kind == ControlKind::XyPad).map(|p| Some(p.id)))
+                    .collect();
+                let control = j.control;
+                let mut chips = vec![
+                    toggle(
+                        "feature",
+                        j.feature.label().into(),
+                        false,
+                        cx,
+                        Box::new(|m| {
+                            if let ModKind::Julia(j) = &mut m.kind {
+                                let i = JuliaFeature::ALL.iter().position(|f| *f == j.feature).unwrap_or(0);
+                                j.feature = JuliaFeature::ALL[(i + 1) % JuliaFeature::ALL.len()];
+                            }
+                        }),
+                    ),
+                    toggle(
+                        "control",
+                        match control.and_then(|p| self.graph.param(p)) {
+                            Some(p) => format!("c = {}", p.name),
+                            None => "c fixed".into(),
+                        },
+                        control.is_some(),
+                        cx,
+                        Box::new(move |m| {
+                            if let ModKind::Julia(j) = &mut m.kind {
+                                let i = pads.iter().position(|p| *p == j.control).unwrap_or(0);
+                                j.control = pads[(i + 1) % pads.len()];
+                            }
+                        }),
+                    ),
+                ];
+                if control.is_none() {
+                    chips.extend([field(ModField::Cx, cx), field(ModField::Cy, cx)]);
+                }
+                if j.feature.steps_orbit() {
+                    chips.extend([field(ModField::OrbitRate, cx), field(ModField::OrbitLength, cx)]);
+                }
+                chips
+            }
+            ModKind::Notes(n) => {
+                let timing = match n.timing {
+                    Timing::Every(b) => format!("every {}", beats_label(b, bpb)),
+                    Timing::OnChange => "on change".into(),
+                };
+                let targets: Vec<Target> = std::iter::once(Target::None)
+                    .chain(
+                        self.graph
+                            .audio_nodes
+                            .iter()
+                            .filter(|a| a.kind.instrument())
+                            .map(|a| Target::Instrument(a.id)),
+                    )
+                    .chain(self.midi.hub.output_names.iter().map(|p| Target::Port(p.clone())))
+                    .collect();
+                let target = match &n.target {
+                    Target::None => "→ nowhere".to_string(),
+                    Target::Instrument(a) => {
+                        format!("→ {}", self.graph.audio_node(*a).map_or("?", |a| a.name.as_str()))
+                    }
+                    Target::Port(p) => format!("→ MIDI {p}"),
+                };
+                let mut chips = vec![
+                    toggle(
+                        "target",
+                        target,
+                        n.target != Target::None,
+                        cx,
+                        Box::new(move |m| {
+                            if let ModKind::Notes(n) = &mut m.kind {
+                                let i = targets.iter().position(|t| *t == n.target).unwrap_or(0);
+                                n.target = targets[(i + 1) % targets.len()].clone();
+                            }
+                        }),
+                    ),
+                    toggle(
+                        "timing",
+                        timing,
+                        false,
+                        cx,
+                        Box::new(|m| {
+                            if let ModKind::Notes(n) = &mut m.kind {
+                                let now = match n.timing {
+                                    Timing::Every(b) => Some(b),
+                                    Timing::OnChange => None,
+                                };
+                                let i = NOTE_TIMINGS.iter().position(|t| *t == now).unwrap_or(0);
+                                n.timing = NOTE_TIMINGS[(i + 1) % NOTE_TIMINGS.len()].map_or(Timing::OnChange, Timing::Every);
+                            }
+                        }),
+                    ),
+                    toggle(
+                        "root",
+                        NOTE_NAMES[(n.root % 12) as usize].into(),
+                        false,
+                        cx,
+                        Box::new(|m| {
+                            if let ModKind::Notes(n) = &mut m.kind {
+                                n.root = (n.root + 1) % 12;
+                            }
+                        }),
+                    ),
+                    toggle(
+                        "scale",
+                        n.scale.label().into(),
+                        false,
+                        cx,
+                        Box::new(|m| {
+                            if let ModKind::Notes(n) = &mut m.kind {
+                                let i = Scale::ALL.iter().position(|s| *s == n.scale).unwrap_or(0);
+                                n.scale = Scale::ALL[(i + 1) % Scale::ALL.len()];
+                            }
+                        }),
+                    ),
+                    field(ModField::NoteLow, cx),
+                    field(ModField::NoteRange, cx),
+                ];
+                if matches!(n.timing, Timing::Every(_)) {
+                    chips.push(field(ModField::NoteLength, cx));
+                }
+                chips
+            }
+            ModKind::Probe(p) => {
+                let nodes: Vec<Option<NodeId>> =
+                    std::iter::once(None).chain(self.graph.nodes.iter().map(|n| Some(n.id))).collect();
+                let name = p.node.and_then(|n| self.graph.node(n)).map(|n| n.name.clone());
+                let mut chips = vec![
+                    toggle(
+                        "node",
+                        name.map_or("no node".into(), |n| format!("← {n}")),
+                        p.node.is_some(),
+                        cx,
+                        Box::new(move |m| {
+                            if let ModKind::Probe(p) = &mut m.kind {
+                                let i = nodes.iter().position(|n| *n == p.node).unwrap_or(0);
+                                p.node = nodes[(i + 1) % nodes.len()];
+                            }
+                        }),
+                    ),
+                    toggle(
+                        "pfeature",
+                        p.feature.label(),
+                        false,
+                        cx,
+                        Box::new(|m| {
+                            if let ModKind::Probe(p) = &mut m.kind {
+                                let i = ProbeFeature::ALL.iter().position(|f| *f == p.feature).unwrap_or(0);
+                                p.feature = ProbeFeature::ALL[(i + 1) % ProbeFeature::ALL.len()];
+                            }
+                        }),
+                    ),
+                    field(ModField::ProbeSmoothing, cx),
+                ];
+                if matches!(p.feature, ProbeFeature::Output(_)) {
+                    chips.extend([field(ModField::ProbeMin, cx), field(ModField::ProbeMax, cx)]);
+                }
+                chips
+            }
         });
         chips
     }
@@ -769,7 +1012,7 @@ impl FeedbackApp {
     }
 
     pub(super) fn render_param_routes(&self, p: &Param, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.render_routes(RouteOwner::Param(p.id), &p.mods, p.kind == ControlKind::XyPad, cx)
+        self.render_routes(RouteOwner::Param(p.id), &p.mods, if p.kind == ControlKind::XyPad { &["x", "y"] } else { &[] }, cx)
     }
 
     /// One chip per modulation route: drag sideways for depth, double-click to flip, × removes.
@@ -777,7 +1020,7 @@ impl FeedbackApp {
         &self,
         owner: RouteOwner,
         routes: &[ModRoute],
-        xy: bool,
+        axes: &'static [&'static str],
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if routes.is_empty() {
@@ -798,20 +1041,20 @@ impl FeedbackApp {
                 .bg(rgb(if hot { 0x1d4a42 } else { 0x1b3532 }))
                 .text_xs()
                 .text_color(rgb(MOD_COLOR))
-                .when(xy, |d| {
+                .when(!axes.is_empty(), |d| {
                     d.child(
                         div()
                             .id(SharedString::from(format!("axis-{key}-{index}")))
                             .px_1()
                             .cursor_pointer()
                             .hover(|s| s.text_color(rgb(colors::TEXT)))
-                            .child(if route.axis == 0 { "x" } else { "y" })
+                            .child(axes[route.axis.min(axes.len() - 1)])
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     if let Some(r) = this.routes_mut(owner).and_then(|r| r.get_mut(index)) {
-                                        r.axis = 1 - r.axis.min(1);
+                                        r.axis = (r.axis + 1) % axes.len();
                                     }
                                     this.push_scene();
                                     cx.notify();
@@ -943,6 +1186,40 @@ fn paint_plot(window: &mut Window, b: Bounds<Pixels>, plot: &Plot) {
                     point(b.origin.x, b.origin.y + px(h * 0.3)),
                     size(px(level.clamp(0.0, 1.0) * w), px(h * 0.4)),
                 ),
+                rgb(MOD_COLOR),
+            ));
+        }
+        Plot::Orbit { points, current, c, level } => {
+            // The complex plane, -2..2 on both axes, square and centred; the value as a bar
+            // along the bottom.
+            let side = h - 4.0;
+            let x0 = (w - side) / 2.0;
+            let to = |z: [f32; 2]| {
+                let u = (z[0].clamp(-2.0, 2.0) + 2.0) / 4.0;
+                let v = (z[1].clamp(-2.0, 2.0) + 2.0) / 4.0;
+                point(b.origin.x + px(x0 + u * side), b.origin.y + px(2.0 + (1.0 - v) * side))
+            };
+            window.paint_quad(fill(Bounds::new(to([-2.0, 0.0]), size(px(side), px(1.0))), rgb(colors::BORDER)));
+            window.paint_quad(fill(Bounds::new(to([0.0, 2.0]), size(px(1.0), px(side))), rgb(colors::BORDER)));
+            let mut path = PathBuilder::stroke(px(1.0));
+            path.move_to(to([0.0, 0.0]));
+            for z in points {
+                path.line_to(to(*z));
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgb(0x2a7d6e));
+            }
+            let dot = |p: Point<Pixels>, r: f32| Bounds::new(p - point(px(r), px(r)), size(px(2.0 * r), px(2.0 * r)));
+            for (i, z) in points.iter().enumerate() {
+                let hot = Some(i) == *current;
+                window.paint_quad(
+                    fill(dot(to(*z), if hot { 3.0 } else { 1.5 }), rgb(if hot { colors::TEXT } else { MOD_COLOR }))
+                        .corner_radii(px(3.0)),
+                );
+            }
+            window.paint_quad(fill(dot(to(*c), 2.5), rgb(0xf0a040)).corner_radii(px(2.5)));
+            window.paint_quad(fill(
+                Bounds::new(point(b.origin.x, b.origin.y + px(h - 2.0)), size(px(level.clamp(0.0, 1.0) * w), px(2.0))),
                 rgb(MOD_COLOR),
             ));
         }

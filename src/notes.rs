@@ -1,0 +1,360 @@
+//! The Notes modulator (ADR-52): turns modulation signals into notes. Its inputs are routes
+//! like any other modulator's, sorted into three slots by the route's `axis`: pitch (0),
+//! gate (1) and velocity (2). Pitch picks a degree of a scale across a range; the gate decides
+//! whether a step sounds. Notes are generated on the audio thread (sample-accurate, identical
+//! in offline export) and go to an instrument in the graph or out of a MIDI port.
+
+use serde::{Deserialize, Serialize};
+
+use crate::graph::NodeId;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Scale {
+    Chromatic,
+    Major,
+    Minor,
+    Dorian,
+    Phrygian,
+    Lydian,
+    Mixolydian,
+    HarmonicMinor,
+    PentatonicMajor,
+    PentatonicMinor,
+    Blues,
+    WholeTone,
+}
+
+impl Scale {
+    pub const ALL: [Scale; 12] = [
+        Scale::PentatonicMinor,
+        Scale::PentatonicMajor,
+        Scale::Minor,
+        Scale::Major,
+        Scale::Dorian,
+        Scale::Phrygian,
+        Scale::Lydian,
+        Scale::Mixolydian,
+        Scale::HarmonicMinor,
+        Scale::Blues,
+        Scale::WholeTone,
+        Scale::Chromatic,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Scale::Chromatic => "chromatic",
+            Scale::Major => "major",
+            Scale::Minor => "minor",
+            Scale::Dorian => "dorian",
+            Scale::Phrygian => "phrygian",
+            Scale::Lydian => "lydian",
+            Scale::Mixolydian => "mixolydian",
+            Scale::HarmonicMinor => "harm. minor",
+            Scale::PentatonicMajor => "penta major",
+            Scale::PentatonicMinor => "penta minor",
+            Scale::Blues => "blues",
+            Scale::WholeTone => "whole tone",
+        }
+    }
+
+    /// Semitones above the root that belong to the scale.
+    fn steps(self) -> &'static [u8] {
+        match self {
+            Scale::Chromatic => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+            Scale::Major => &[0, 2, 4, 5, 7, 9, 11],
+            Scale::Minor => &[0, 2, 3, 5, 7, 8, 10],
+            Scale::Dorian => &[0, 2, 3, 5, 7, 9, 10],
+            Scale::Phrygian => &[0, 1, 3, 5, 7, 8, 10],
+            Scale::Lydian => &[0, 2, 4, 6, 7, 9, 11],
+            Scale::Mixolydian => &[0, 2, 4, 5, 7, 9, 10],
+            Scale::HarmonicMinor => &[0, 2, 3, 5, 7, 8, 11],
+            Scale::PentatonicMajor => &[0, 2, 4, 7, 9],
+            Scale::PentatonicMinor => &[0, 3, 5, 7, 10],
+            Scale::Blues => &[0, 3, 5, 6, 7, 10],
+            Scale::WholeTone => &[0, 2, 4, 6, 8, 10],
+        }
+    }
+
+    fn contains(self, root: u8, note: u8) -> bool {
+        self.steps().contains(&((note + 12 - root % 12) % 12))
+    }
+}
+
+pub const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+pub fn note_name(n: u8) -> String {
+    format!("{}{}", NOTE_NAMES[(n % 12) as usize], n as i32 / 12 - 1)
+}
+
+/// When notes are played.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub enum Timing {
+    /// One note every N beats (if the gate is open), lasting `length` of the step.
+    Every(f32),
+    /// A new note whenever the quantised pitch changes, held until the next one.
+    OnChange,
+}
+
+/// Where the notes go.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
+pub enum Target {
+    #[default]
+    None,
+    /// An instrument in the graph.
+    Instrument(NodeId),
+    /// A MIDI output port (another app such as Live, through a loopback port).
+    Port(String),
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Notes {
+    pub timing: Timing,
+    pub scale: Scale,
+    /// Pitch class of the scale's root (0 = C).
+    pub root: u8,
+    /// Lowest note (MIDI number).
+    pub low: u8,
+    /// Range in semitones above `low`.
+    pub range: u8,
+    /// `Every` only: fraction of the step a note lasts.
+    pub length: f32,
+    /// MIDI channel, 0..15.
+    pub channel: u8,
+    pub target: Target,
+}
+
+impl Default for Notes {
+    fn default() -> Self {
+        Self {
+            timing: Timing::Every(0.25),
+            scale: Scale::PentatonicMinor,
+            root: 9,
+            low: 57,
+            range: 24,
+            length: 0.5,
+            channel: 0,
+            target: Target::None,
+        }
+    }
+}
+
+impl Notes {
+    /// The note for a pitch input (0..1 spreads over the scale degrees in range).
+    pub fn quantize(&self, pitch: f32) -> u8 {
+        let hi = (self.low as u16 + self.range as u16).min(127) as u8;
+        let count = (self.low..=hi).filter(|n| self.scale.contains(self.root, *n)).count();
+        if count == 0 {
+            return self.low;
+        }
+        let k = (pitch.clamp(0.0, 1.0) * (count - 1) as f32).round() as usize;
+        (self.low..=hi).filter(|n| self.scale.contains(self.root, *n)).nth(k).unwrap_or(self.low)
+    }
+
+    pub fn velocity(v: Option<f32>) -> u8 {
+        v.map_or(100, |v| (v.clamp(0.0, 1.0) * 126.0).round() as u8 + 1)
+    }
+
+    pub fn gate_open(gate: Option<f32>) -> bool {
+        gate.is_none_or(|g| g > 0.5)
+    }
+
+    /// The output as a modulator: a decaying hit on each note (`Every`), or the gate
+    /// (`OnChange`). Uses the gate as it is now.
+    pub fn envelope(&self, beat: f64, gate: Option<f32>) -> f32 {
+        if !Self::gate_open(gate) {
+            return 0.0;
+        }
+        match self.timing {
+            Timing::Every(rate) => {
+                let f = (beat / rate.max(1e-3) as f64).rem_euclid(1.0) as f32;
+                let len = self.length.clamp(0.01, 1.0);
+                if f < len { 1.0 - f / len } else { 0.0 }
+            }
+            Timing::OnChange => 1.0,
+        }
+    }
+}
+
+/// Where the audio thread sends a generator's notes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dest {
+    /// An engine slot.
+    Slot(usize),
+    /// Index into the program's port names.
+    Port(u16),
+}
+
+/// A generator's playing state on the audio thread. Kept across program swaps (by modulator
+/// id) so held notes are never orphaned.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoteState {
+    pub id: NodeId,
+    pub dest: Dest,
+    pub channel: u8,
+    /// The sounding note and the beat its note-off is due (infinite for `OnChange`).
+    pub held: Option<(u8, f64)>,
+    /// Index of the last step played (`Every`).
+    pub last_step: i64,
+    /// Where the previous block ended, to notice transport jumps.
+    pub prev_end: f64,
+}
+
+impl NoteState {
+    pub fn new(id: NodeId, dest: Dest, channel: u8) -> Self {
+        Self { id, dest, channel, held: None, last_step: i64::MIN, prev_end: f64::NAN }
+    }
+
+    fn off(&mut self, offset: usize, emit: &mut impl FnMut(Dest, [u8; 3], usize)) {
+        if let Some((note, _)) = self.held.take() {
+            emit(self.dest, [0x80 | self.channel, note, 0], offset);
+        }
+    }
+
+    /// Releases whatever is sounding.
+    pub fn silence(&mut self, emit: &mut impl FnMut(Dest, [u8; 3], usize)) {
+        self.off(0, emit);
+    }
+
+    /// Plays one block `[beat, beat + span)` of `frames` frames, with the generator's inputs
+    /// as they are at the block start.
+    pub fn block(
+        &mut self,
+        notes: &Notes,
+        inputs: [Option<f32>; 3],
+        beat: f64,
+        span: f64,
+        frames: usize,
+        playing: bool,
+        emit: &mut impl FnMut(Dest, [u8; 3], usize),
+    ) {
+        let end = beat + span;
+        let at = |b: f64| -> usize {
+            if span <= 0.0 { 0 } else { (((b - beat) / span) * frames as f64).clamp(0.0, frames.saturating_sub(1) as f64) as usize }
+        };
+        let jumped = !(beat - self.prev_end).abs().le(&(span.max(1e-9) * 0.5 + 1e-9));
+        self.prev_end = end;
+        if !playing {
+            self.off(0, emit);
+            self.last_step = i64::MIN;
+            return;
+        }
+        let gate = Notes::gate_open(inputs[1]);
+        let pitch = inputs[0].unwrap_or(0.0);
+        let velocity = Notes::velocity(inputs[2]);
+        match notes.timing {
+            Timing::OnChange => {
+                if !gate {
+                    self.off(0, emit);
+                    return;
+                }
+                let note = notes.quantize(pitch);
+                if self.held.map(|h| h.0) != Some(note) {
+                    self.off(0, emit);
+                    emit(self.dest, [0x90 | self.channel, note, velocity], 0);
+                    self.held = Some((note, f64::INFINITY));
+                }
+            }
+            Timing::Every(rate) => {
+                let rate = rate.max(1e-3) as f64;
+                if jumped || self.last_step == i64::MIN {
+                    // Start (or restart after a jump) at the first boundary in this block.
+                    self.off(0, emit);
+                    self.last_step = (beat / rate).ceil() as i64 - 1;
+                }
+                if self.held.is_some_and(|h| h.1.is_infinite()) {
+                    self.off(0, emit); // left over from OnChange
+                }
+                loop {
+                    let t_step = (self.last_step + 1) as f64 * rate;
+                    let t_off = self.held.map_or(f64::INFINITY, |h| h.1);
+                    let t = t_step.min(t_off);
+                    if t >= end {
+                        break;
+                    }
+                    if t_off <= t_step {
+                        self.off(at(t_off), emit);
+                        continue;
+                    }
+                    self.last_step += 1;
+                    self.off(at(t_step), emit);
+                    if gate {
+                        let note = notes.quantize(pitch);
+                        emit(self.dest, [0x90 | self.channel, note, velocity], at(t_step));
+                        let len = notes.length.clamp(0.01, 1.0) as f64 * rate;
+                        self.held = Some((note, t_step + len));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quantizes_across_scale_degrees() {
+        let n = Notes { scale: Scale::Major, root: 0, low: 60, range: 12, ..Default::default() };
+        // C major from C4 to C5: 8 notes.
+        assert_eq!(n.quantize(0.0), 60);
+        assert_eq!(n.quantize(1.0), 72);
+        assert_eq!(n.quantize(1.0 / 7.0), 62);
+        assert_eq!(n.quantize(0.5), 67); // degree 3.5 rounds to 4 (C D E F G) → G
+        let p = Notes { scale: Scale::PentatonicMinor, root: 9, low: 57, range: 12, ..Default::default() };
+        let all: Vec<u8> = (0..=5).map(|i| p.quantize(i as f32 / 5.0)).collect();
+        assert_eq!(all, vec![57, 60, 62, 64, 67, 69]); // A C D E G A
+        assert_eq!(note_name(60), "C4");
+    }
+
+    #[test]
+    fn every_plays_on_the_beat_with_lengths() {
+        let notes = Notes { timing: Timing::Every(1.0), length: 0.5, scale: Scale::Chromatic, root: 0, low: 60, range: 12, ..Default::default() };
+        let mut st = NoteState::new(1, Dest::Slot(3), 0);
+        let mut events = Vec::new();
+        // Blocks of a quarter beat, 100 frames each, over two beats.
+        for i in 0..8 {
+            let beat = i as f64 * 0.25;
+            st.block(&notes, [Some(0.0), None, None], beat, 0.25, 100, true, &mut |d, m, o| events.push((beat, d, m, o)));
+        }
+        let ons: Vec<f64> = events.iter().filter(|e| e.2[0] == 0x90).map(|e| e.0).collect();
+        let offs: Vec<f64> = events.iter().filter(|e| e.2[0] == 0x80).map(|e| e.0).collect();
+        assert_eq!(ons, vec![0.0, 1.0]);
+        assert_eq!(offs, vec![0.5, 1.5]);
+        assert!(events.iter().all(|e| e.1 == Dest::Slot(3) && e.3 == 0));
+    }
+
+    #[test]
+    fn gate_and_offsets() {
+        let notes = Notes { timing: Timing::Every(0.5), length: 1.0, ..Default::default() };
+        let mut st = NoteState::new(1, Dest::Slot(0), 2);
+        let mut events = Vec::new();
+        // One block spanning beats 0.2..1.2: steps at 0.5 and 1.0 land 30% and 80% in.
+        st.prev_end = 0.2;
+        st.last_step = 0;
+        st.block(&notes, [Some(1.0), Some(1.0), Some(1.0)], 0.2, 1.0, 1000, true, &mut |_, m, o| events.push((m, o)));
+        assert_eq!(events[0], ([0x92, notes.quantize(1.0), 127], 300));
+        assert_eq!(events[1].0[0], 0x82);
+        assert_eq!(events[1].1, 800);
+        assert_eq!(events[2].0[0], 0x92);
+        // Gate closed: the held note ends at the next step and nothing new starts.
+        events.clear();
+        st.block(&notes, [Some(1.0), Some(0.0), None], 1.2, 1.0, 1000, true, &mut |_, m, o| events.push((m, o)));
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0[0], 0x82);
+    }
+
+    #[test]
+    fn on_change_holds_until_the_pitch_moves() {
+        let notes = Notes { timing: Timing::OnChange, scale: Scale::Chromatic, root: 0, low: 60, range: 12, ..Default::default() };
+        let mut st = NoteState::new(1, Dest::Port(0), 0);
+        let mut events = Vec::new();
+        for (i, p) in [0.0, 0.01, 0.5, 0.5].iter().enumerate() {
+            st.block(&notes, [Some(*p), None, None], i as f64, 1.0, 64, true, &mut |_, m, _| events.push(m));
+        }
+        assert_eq!(events, vec![[0x90, 60, 100], [0x80, 60, 0], [0x90, 66, 100]]);
+        events.clear();
+        st.block(&notes, [Some(0.5), None, None], 4.0, 1.0, 64, false, &mut |_, m, _| events.push(m));
+        assert_eq!(events, vec![[0x80, 66, 0]], "stopping the transport releases");
+    }
+}

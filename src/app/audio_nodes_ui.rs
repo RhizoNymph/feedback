@@ -125,6 +125,8 @@ pub(super) struct AudioSync {
     slots: HashMap<NodeId, (usize, AudioKind)>,
     sent: HashMap<(NodeId, u32), f32>,
     program: Option<ModProgram>,
+    /// MIDI output ports of the program on the audio thread, for the notes-out thread.
+    pub notes_ports: Arc<std::sync::Mutex<Vec<String>>>,
     /// Loaded VST3 instances (shared with their engine processors).
     pub plugins: HashMap<NodeId, crate::engine::vst::SharedPlugin>,
     /// Open plugin editor windows.
@@ -311,6 +313,9 @@ impl FeedbackApp {
         };
         if changed {
             if let Some(engine) = self.audio.engine.as_mut() {
+                // Port names first, so notes from the new program are never sent by index
+                // to the old program's ports.
+                *self.audio_sync.notes_ports.lock().unwrap() = program.as_ref().map(|p| p.ports.clone()).unwrap_or_default();
                 engine.send(Command::Program(program.clone().map(Box::new)));
             }
             self.audio_sync.program = program;

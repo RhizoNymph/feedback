@@ -231,6 +231,176 @@ pub struct Random {
     pub bipolar: bool,
 }
 
+/// What a Julia modulator reports about the Julia set for its `c` (see `crate::julia`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum JuliaFeature {
+    /// 1 while the set is connected (c is in the Mandelbrot set), 0 while it is dust.
+    Connected,
+    /// How close the set is to breaking apart: 1 when connected, high near the boundary.
+    Tension,
+    /// The period of the cycle the critical orbit settles into, as period / 16 (0 if none).
+    Period,
+    /// The orbit stepped along the beat: the angle of zₖ (0..1), a melody.
+    OrbitAngle,
+    /// The orbit stepped along the beat: |zₖ| (escape radius = 1).
+    OrbitRadius,
+    /// The orbit stepped along the beat: 1 while zₖ is still bounded, 0 once it has escaped
+    /// (until the orbit restarts), a rhythm.
+    OrbitAlive,
+    /// The real part of zₖ, mapped from -2..2 to 0..1.
+    OrbitX,
+    /// The imaginary part of zₖ, mapped from -2..2 to 0..1.
+    OrbitY,
+}
+
+impl JuliaFeature {
+    pub const ALL: [JuliaFeature; 8] = [
+        JuliaFeature::Connected,
+        JuliaFeature::Tension,
+        JuliaFeature::Period,
+        JuliaFeature::OrbitAngle,
+        JuliaFeature::OrbitRadius,
+        JuliaFeature::OrbitAlive,
+        JuliaFeature::OrbitX,
+        JuliaFeature::OrbitY,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            JuliaFeature::Connected => "connected",
+            JuliaFeature::Tension => "tension",
+            JuliaFeature::Period => "period",
+            JuliaFeature::OrbitAngle => "orbit angle",
+            JuliaFeature::OrbitRadius => "orbit radius",
+            JuliaFeature::OrbitAlive => "orbit alive",
+            JuliaFeature::OrbitX => "orbit x",
+            JuliaFeature::OrbitY => "orbit y",
+        }
+    }
+
+    pub fn steps_orbit(self) -> bool {
+        matches!(
+            self,
+            JuliaFeature::OrbitAngle
+                | JuliaFeature::OrbitRadius
+                | JuliaFeature::OrbitAlive
+                | JuliaFeature::OrbitX
+                | JuliaFeature::OrbitY
+        )
+    }
+}
+
+/// Features of the Julia set z² + c. `c` comes from an XY pad control, so it can be the same
+/// control the fractal's shader reads: picture and sound follow one value.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Julia {
+    pub feature: JuliaFeature,
+    /// The XY pad holding c (its modulated value, in its own units). `None` uses `c`.
+    #[serde(default)]
+    pub control: Option<crate::graph::ParamId>,
+    pub c: [f32; 2],
+    /// Orbit features: beats per orbit step.
+    pub rate: f32,
+    /// Orbit features: steps before the orbit restarts from z₀ = 0.
+    pub length: u32,
+}
+
+impl Julia {
+    /// The orbit step (1-based: z₁ = c) at `beat`.
+    pub fn step_at(&self, beat: f64) -> u32 {
+        let i = (beat / self.rate.max(1e-3) as f64).floor() as i64;
+        i.rem_euclid(self.length.max(1) as i64) as u32 + 1
+    }
+
+    /// The feature's value (0..1) for constant `c` at `beat`.
+    pub fn value(&self, c: [f32; 2], beat: f64) -> f32 {
+        use crate::julia;
+        let orbit = || julia::orbit_point(c, self.step_at(beat));
+        let unit = |v: f32| (v / 4.0 + 0.5).clamp(0.0, 1.0);
+        match self.feature {
+            JuliaFeature::Connected => julia::connected(c) as u8 as f32,
+            JuliaFeature::Tension => julia::tension(c),
+            JuliaFeature::Period => julia::period(c).map_or(0.0, |p| p as f32 / julia::MAX_PERIOD as f32),
+            JuliaFeature::OrbitAngle => julia::angle01(orbit().0),
+            JuliaFeature::OrbitRadius => julia::radius01(orbit().0),
+            JuliaFeature::OrbitAlive => orbit().1 as u8 as f32,
+            JuliaFeature::OrbitX => unit(orbit().0[0]),
+            JuliaFeature::OrbitY => unit(orbit().0[1]),
+        }
+    }
+}
+
+/// What a probe measures in a node's image.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub enum ProbeFeature {
+    Brightness,
+    Red,
+    Green,
+    Blue,
+    /// Fraction of the image brighter than half.
+    Coverage,
+    /// Spread of brightness (standard deviation, scaled).
+    Contrast,
+    /// How much the image changed since the previous frame.
+    Motion,
+    /// Brightness-weighted centre, 0 = left.
+    CenterX,
+    /// Brightness-weighted centre, 0 = bottom.
+    CenterY,
+    /// A value the node's shader writes in `mainOutputs` (0..3 = x, y, z, w).
+    Output(u8),
+}
+
+impl ProbeFeature {
+    pub const ALL: [ProbeFeature; 13] = [
+        ProbeFeature::Brightness,
+        ProbeFeature::Red,
+        ProbeFeature::Green,
+        ProbeFeature::Blue,
+        ProbeFeature::Coverage,
+        ProbeFeature::Contrast,
+        ProbeFeature::Motion,
+        ProbeFeature::CenterX,
+        ProbeFeature::CenterY,
+        ProbeFeature::Output(0),
+        ProbeFeature::Output(1),
+        ProbeFeature::Output(2),
+        ProbeFeature::Output(3),
+    ];
+
+    pub fn label(self) -> String {
+        match self {
+            ProbeFeature::Brightness => "brightness".into(),
+            ProbeFeature::Red => "red".into(),
+            ProbeFeature::Green => "green".into(),
+            ProbeFeature::Blue => "blue".into(),
+            ProbeFeature::Coverage => "coverage".into(),
+            ProbeFeature::Contrast => "contrast".into(),
+            ProbeFeature::Motion => "motion".into(),
+            ProbeFeature::CenterX => "centre x".into(),
+            ProbeFeature::CenterY => "centre y".into(),
+            ProbeFeature::Output(i) => format!("output {}", ["x", "y", "z", "w"][i.min(3) as usize]),
+        }
+    }
+}
+
+/// Reads a number out of a node's rendered image (or its shader's outputs), measured by the
+/// render thread a frame or two after the image is drawn (ADR-53).
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Probe {
+    pub node: Option<NodeId>,
+    pub feature: ProbeFeature,
+    /// Per-frame smoothing, 0 = none.
+    pub smoothing: f32,
+    /// Measured value range mapped onto 0..1 (shader outputs can be anything).
+    #[serde(default = "unit_range")]
+    pub range: [f32; 2],
+}
+
+fn unit_range() -> [f32; 2] {
+    [0.0, 1.0]
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub enum ModKind {
     Lfo(Lfo),
@@ -239,10 +409,16 @@ pub enum ModKind {
     Random(Random),
     /// Follows the level of a band of the audio input (computed outside, per frame).
     AudioBand(Band),
+    Julia(Julia),
+    /// Plays notes from its inputs (routes: pitch, gate, velocity); its output is the note
+    /// envelope.
+    Notes(crate::notes::Notes),
+    /// Measured from a node's image (computed by the renderer, per frame).
+    Probe(Probe),
 }
 
 impl ModKind {
-    pub const NAMES: [&str; 5] = ["LFO", "Envelope", "Steps", "Random", "Audio band"];
+    pub const NAMES: [&str; 8] = ["LFO", "Envelope", "Steps", "Random", "Audio band", "Julia", "Notes", "Probe"];
 
     pub fn new(index: usize) -> ModKind {
         match index {
@@ -261,6 +437,20 @@ impl ModKind {
                 bipolar: false,
             }),
             3 => ModKind::Random(Random { rate: Rate::Beats(1.0), smooth: 0.0, bipolar: false }),
+            5 => ModKind::Julia(Julia {
+                feature: JuliaFeature::OrbitAngle,
+                control: None,
+                c: [-0.12, 0.75],
+                rate: 0.25,
+                length: 16,
+            }),
+            6 => ModKind::Notes(crate::notes::Notes::default()),
+            7 => ModKind::Probe(Probe {
+                node: None,
+                feature: ProbeFeature::Brightness,
+                smoothing: 0.5,
+                range: unit_range(),
+            }),
             _ => ModKind::AudioBand(crate::audio::BAND_PRESETS[0].1),
         }
     }
@@ -272,6 +462,9 @@ impl ModKind {
             ModKind::Steps(_) => "Steps",
             ModKind::Random(_) => "Random",
             ModKind::AudioBand(_) => "Audio band",
+            ModKind::Julia(_) => "Julia",
+            ModKind::Notes(_) => "Notes",
+            ModKind::Probe(_) => "Probe",
         }
     }
 
@@ -282,6 +475,9 @@ impl ModKind {
             ModKind::Steps(_) => "steps",
             ModKind::Random(_) => "rand",
             ModKind::AudioBand(_) => "band",
+            ModKind::Julia(_) => "julia",
+            ModKind::Notes(_) => "notes",
+            ModKind::Probe(_) => "probe",
         }
     }
 
@@ -290,9 +486,20 @@ impl ModKind {
             ModKind::Lfo(l) => l.bipolar,
             ModKind::Steps(s) => s.bipolar,
             ModKind::Random(r) => r.bipolar,
-            ModKind::Envelope(_) | ModKind::AudioBand(_) => false,
+            _ => false,
         }
     }
+}
+
+/// Values a modulator reads besides the clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Inputs {
+    /// Measured level (audio band, probe).
+    pub level: f32,
+    /// Julia: the constant c.
+    pub c: Option<[f32; 2]>,
+    /// Notes: (pitch, gate, velocity) inputs, each `None` when nothing is routed to it.
+    pub notes: [Option<f32>; 3],
 }
 
 /// A modulation source. Lives in the graph as a control-domain node.
@@ -337,14 +544,17 @@ impl Modulator {
     }
 
     /// Output at `clock`: -1..1 when bipolar, otherwise 0..1. `band_levels` holds the current
-    /// 0..1 level of each audio-band modulator.
+    /// 0..1 level of each measured modulator. Julia modulators use their own `c` and Notes
+    /// modulators see no inputs; `modulator_outputs` supplies both properly.
+    #[cfg(test)]
     pub fn value(&self, clock: Clock, band_levels: &HashMap<NodeId, f32>) -> f32 {
-        self.value_with(clock, band_levels.get(&self.id).copied().unwrap_or(0.0))
+        let level = band_levels.get(&self.id).copied().unwrap_or(0.0);
+        self.value_with(clock, Inputs { level, ..Default::default() })
     }
 
-    /// `value` with this modulator's band level given directly (no allocation, no lookup:
-    /// safe on the audio thread).
-    pub fn value_with(&self, clock: Clock, band_level: f32) -> f32 {
+    /// `value` with everything it reads handed in directly (no allocation, no lookup: safe
+    /// on the audio thread).
+    pub fn value_with(&self, clock: Clock, inputs: Inputs) -> f32 {
         let unipolar = match &self.kind {
             ModKind::Lfo(l) => l.shape.at(l.rate.cycles(clock) + l.phase as f64),
             ModKind::Envelope(e) => {
@@ -372,9 +582,20 @@ impl Modulator {
                 let (a, b) = (hash(self.id, i - 1), hash(self.id, i));
                 a + (b - a) * t
             }
-            ModKind::AudioBand(_) => band_level,
+            ModKind::AudioBand(_) | ModKind::Probe(_) => inputs.level,
+            ModKind::Julia(j) => j.value(inputs.c.unwrap_or(j.c), clock.beat),
+            ModKind::Notes(n) => n.envelope(clock.beat, inputs.notes[1]),
         };
         if self.kind.bipolar() { unipolar * 2.0 - 1.0 } else { unipolar }
+    }
+
+    /// Modulators this one reads (amount routes, Notes inputs, a Julia's c control's routes).
+    pub fn sources<'a>(&'a self, params: &'a [Param]) -> impl Iterator<Item = NodeId> + 'a {
+        let control = match &self.kind {
+            ModKind::Julia(Julia { control: Some(p), .. }) => params.iter().find(|q| q.id == *p),
+            _ => None,
+        };
+        self.mods.iter().map(|r| r.source).chain(control.into_iter().flat_map(|p| p.mods.iter().map(|r| r.source)))
     }
 
     /// The span of beats the node's plot shows, and where in it `clock` is (0..1). Plots are
@@ -398,21 +619,26 @@ impl Modulator {
                 Rate::Beats(b) => 8.0 * b as f64,
                 Rate::Hz(hz) => 8.0 / hz.max(0.01) as f64 * tempo.bpm / 60.0,
             },
-            ModKind::AudioBand(_) => return None,
+            ModKind::Julia(j) if j.feature.steps_orbit() => j.length.max(1) as f64 * j.rate as f64,
+            ModKind::Notes(n) => match n.timing {
+                crate::notes::Timing::Every(b) => 4.0 * b as f64,
+                crate::notes::Timing::OnChange => return None,
+            },
+            ModKind::AudioBand(_) | ModKind::Probe(_) | ModKind::Julia(_) => return None,
         };
         let span = span.max(1e-3);
         Some(((clock.beat / span).floor() * span, span))
     }
 
     /// `n` samples across the plot window (outputs mapped to 0..1) and the playhead (0..1).
-    pub fn plot(&self, clock: Clock, tempo: Tempo, n: usize) -> Option<(Vec<f32>, f32)> {
+    /// `inputs` are held at their current values across the window.
+    pub fn plot(&self, clock: Clock, tempo: Tempo, n: usize, inputs: Inputs) -> Option<(Vec<f32>, f32)> {
         let (start, span) = self.plot_window(clock, tempo)?;
         let bipolar = self.kind.bipolar();
-        let empty = HashMap::new();
         let samples = (0..n)
             .map(|i| {
                 let beat = start + span * i as f64 / (n - 1).max(1) as f64;
-                let v = self.value(clock.at_beat(beat, tempo.bpm), &empty);
+                let v = self.value_with(clock.at_beat(beat, tempo.bpm), inputs);
                 if bipolar { v * 0.5 + 0.5 } else { v }
             })
             .collect();
@@ -453,7 +679,7 @@ pub fn evaluate(
     clock: Clock,
     band_levels: &HashMap<NodeId, f32>,
 ) -> (HashMap<String, [f32; 2]>, HashMap<NodeId, f32>) {
-    let outputs = modulator_outputs(modulators, clock, band_levels);
+    let outputs = modulator_outputs(modulators, params, clock, band_levels);
     let values = params.iter().map(|p| (p.name.clone(), modulated(p, &outputs))).collect();
     (values, outputs)
 }
@@ -462,45 +688,83 @@ pub fn evaluate(
 /// evaluated before the modulators they feed; a route that would close a cycle is ignored.
 pub fn modulator_outputs(
     modulators: &[Modulator],
+    params: &[Param],
     clock: Clock,
     band_levels: &HashMap<NodeId, f32>,
 ) -> HashMap<NodeId, f32> {
-    let index: HashMap<NodeId, &Modulator> = modulators.iter().map(|m| (m.id, m)).collect();
-    let mut out: HashMap<NodeId, f32> = HashMap::with_capacity(modulators.len());
-    let mut visiting = Vec::new();
-    fn visit(
-        id: NodeId,
-        index: &HashMap<NodeId, &Modulator>,
-        clock: Clock,
-        band_levels: &HashMap<NodeId, f32>,
-        out: &mut HashMap<NodeId, f32>,
-        visiting: &mut Vec<NodeId>,
-    ) -> f32 {
-        if let Some(v) = out.get(&id) {
-            return *v;
-        }
-        let Some(m) = index.get(&id) else { return 0.0 };
-        if visiting.contains(&id) {
-            return 0.0;
-        }
-        visiting.push(id);
-        let mut amount = m.amount;
-        for r in &m.mods {
-            amount += r.depth * visit(r.source, index, clock, band_levels, out, visiting);
-        }
-        visiting.pop();
-        let v = m.value(clock, band_levels) * amount.clamp(0.0, 1.0);
-        out.insert(id, v);
-        v
-    }
+    let mut eval = Evaluator {
+        index: modulators.iter().map(|m| (m.id, m)).collect(),
+        params,
+        clock,
+        band_levels,
+        out: HashMap::with_capacity(modulators.len()),
+        visiting: Vec::new(),
+    };
     for m in modulators {
-        visit(m.id, &index, clock, band_levels, &mut out, &mut visiting);
+        eval.visit(m.id);
     }
-    out
+    eval.out
 }
 
-/// Whether routing `source` into `target` would make a modulator feed itself.
-pub fn would_cycle(modulators: &[Modulator], source: NodeId, target: NodeId) -> bool {
+/// The inputs a modulator reads besides the clock, given a way to get other modulators'
+/// outputs.
+pub fn inputs_of(m: &Modulator, params: &[Param], level: f32, mut output: impl FnMut(NodeId) -> f32) -> Inputs {
+    let mut inputs = Inputs { level, ..Default::default() };
+    match &m.kind {
+        ModKind::Julia(Julia { control: Some(pid), .. }) => {
+            if let Some(p) = params.iter().find(|p| p.id == *pid) {
+                let outputs: HashMap<NodeId, f32> = p.mods.iter().map(|r| (r.source, output(r.source))).collect();
+                inputs.c = Some(modulated(p, &outputs));
+            }
+        }
+        ModKind::Notes(_) => {
+            for r in &m.mods {
+                let slot = &mut inputs.notes[r.axis.min(2)];
+                *slot = Some(slot.unwrap_or(0.0) + r.depth * output(r.source));
+            }
+        }
+        _ => {}
+    }
+    inputs
+}
+
+struct Evaluator<'a> {
+    index: HashMap<NodeId, &'a Modulator>,
+    params: &'a [Param],
+    clock: Clock,
+    band_levels: &'a HashMap<NodeId, f32>,
+    out: HashMap<NodeId, f32>,
+    visiting: Vec<NodeId>,
+}
+
+impl Evaluator<'_> {
+    fn visit(&mut self, id: NodeId) -> f32 {
+        if let Some(v) = self.out.get(&id) {
+            return *v;
+        }
+        let Some(m) = self.index.get(&id).copied() else { return 0.0 };
+        if self.visiting.contains(&id) {
+            return 0.0;
+        }
+        self.visiting.push(id);
+        let mut amount = m.amount;
+        if !matches!(m.kind, ModKind::Notes(_)) {
+            for r in &m.mods {
+                amount += r.depth * self.visit(r.source);
+            }
+        }
+        let level = self.band_levels.get(&id).copied().unwrap_or(0.0);
+        let params = self.params;
+        let inputs = inputs_of(m, params, level, |s| self.visit(s));
+        self.visiting.pop();
+        let v = m.value_with(self.clock, inputs) * amount.clamp(0.0, 1.0);
+        self.out.insert(id, v);
+        v
+    }
+}
+
+/// Whether making `target` read `source` would make a modulator feed itself.
+pub fn would_cycle(modulators: &[Modulator], params: &[Param], source: NodeId, target: NodeId) -> bool {
     // Walk upstream from `source`: a cycle exists if `target` is already one of its inputs.
     let mut stack = vec![source];
     let mut seen = Vec::new();
@@ -513,10 +777,19 @@ pub fn would_cycle(modulators: &[Modulator], source: NodeId, target: NodeId) -> 
         }
         seen.push(id);
         if let Some(m) = modulators.iter().find(|m| m.id == id) {
-            stack.extend(m.mods.iter().map(|r| r.source));
+            stack.extend(m.sources(params));
         }
     }
     false
+}
+
+/// Julia modulators whose c comes from `param`.
+pub fn julias_reading(modulators: &[Modulator], param: crate::graph::ParamId) -> Vec<NodeId> {
+    modulators
+        .iter()
+        .filter(|m| matches!(&m.kind, ModKind::Julia(Julia { control: Some(p), .. }) if *p == param))
+        .map(|m| m.id)
+        .collect()
 }
 
 fn smoothstep(t: f32) -> f32 {
@@ -556,17 +829,17 @@ mod tests {
         let mut b = saw(2, 2.0);
         b.mods.push(ModRoute { source: 1, depth: 1.0, axis: 0 });
         let mods = vec![b.clone(), a.clone()];
-        let out = modulator_outputs(&mods, at(4.5), &HashMap::new());
+        let out = modulator_outputs(&mods, &[], at(4.5), &HashMap::new());
         assert!((out[&1] - 4.5 / 8.0).abs() < 1e-5);
         assert!((out[&2] - 0.25 * (4.5 / 8.0)).abs() < 1e-5, "{out:?}");
         // a -> b exists, so b -> a would be a cycle; a self-route too.
-        assert!(would_cycle(&mods, 2, 1));
-        assert!(would_cycle(&mods, 1, 1));
-        assert!(!would_cycle(&mods, 1, 2));
+        assert!(would_cycle(&mods, &[], 2, 1));
+        assert!(would_cycle(&mods, &[], 1, 1));
+        assert!(!would_cycle(&mods, &[], 1, 2));
         // A cycle that sneaks in anyway (e.g. hand-edited file) doesn't hang.
         let mut a2 = a.clone();
         a2.mods.push(ModRoute { source: 2, depth: 1.0, axis: 0 });
-        let out = modulator_outputs(&[a2, b], at(1.0), &HashMap::new());
+        let out = modulator_outputs(&[a2, b], &[], at(1.0), &HashMap::new());
         assert_eq!(out.len(), 2);
     }
 
@@ -675,7 +948,7 @@ mod tests {
     #[test]
     fn plot_is_aligned_to_the_cycle() {
         let m = modulator(ModKind::Lfo(Lfo { shape: Shape::Saw, rate: Rate::Beats(2.0), phase: 0.0, bipolar: false }));
-        let (samples, head) = m.plot(at(5.0), Tempo::default(), 5).unwrap();
+        let (samples, head) = m.plot(at(5.0), Tempo::default(), 5, Inputs::default()).unwrap();
         // Window is beats 4..8 (two cycles); beat 5 is a quarter of the way in.
         assert!((head - 0.25).abs() < 1e-6);
         assert!((samples[1] - 0.5).abs() < 1e-5);

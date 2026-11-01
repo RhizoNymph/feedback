@@ -498,6 +498,11 @@ impl Graph {
             if m.source == Some(id) {
                 m.source = None;
             }
+            if let ModKind::Notes(n) = &mut m.kind {
+                if n.target == crate::notes::Target::Instrument(id) {
+                    n.target = crate::notes::Target::None;
+                }
+            }
         }
     }
 
@@ -567,6 +572,11 @@ impl Graph {
                     e.trigger = crate::modulation::Trigger::Manual;
                 }
             }
+            if let ModKind::Julia(j) = &mut m.kind {
+                if j.control == Some(id) {
+                    j.control = None;
+                }
+            }
         }
     }
 
@@ -629,19 +639,31 @@ impl Graph {
 
     /// Routes `source` into another modulator's amount. Refuses duplicates and cycles.
     pub fn add_mod_route(&mut self, source: NodeId, target: NodeId) -> Result<(), &'static str> {
-        if crate::modulation::would_cycle(&self.modulators, source, target) {
+        if crate::modulation::would_cycle(&self.modulators, &self.params, source, target) {
             return Err("that would make a modulator feed itself");
         }
         let m = self.modulator_mut(target).ok_or("no such modulator")?;
         if m.mods.iter().any(|r| r.source == source) {
             return Err("already routed");
         }
-        m.mods.push(ModRoute { source, depth: 0.5, axis: 0 });
+        // Notes take their first free input (pitch, gate, velocity) at full depth.
+        let (axis, depth) = match &m.kind {
+            crate::modulation::ModKind::Notes(_) => {
+                ((0..3).find(|a| !m.mods.iter().any(|r| r.axis == *a)).unwrap_or(0), 1.0)
+            }
+            _ => (0, 0.5),
+        };
+        m.mods.push(ModRoute { source, depth, axis });
         Ok(())
     }
 
     /// Routes `source` into `param`, or returns false if it already is (on that axis).
     pub fn add_route(&mut self, source: NodeId, param: ParamId, axis: usize) -> bool {
+        // A Julia reading this control as its c can't be modulated by its own output.
+        let julias = crate::modulation::julias_reading(&self.modulators, param);
+        if julias.iter().any(|j| crate::modulation::would_cycle(&self.modulators, &self.params, source, *j)) {
+            return false;
+        }
         let Some(p) = self.param_mut(param) else { return false };
         if p.mods.iter().any(|r| r.source == source && r.axis == axis) {
             return false;
@@ -658,6 +680,13 @@ impl Graph {
         }
         self.nodes.retain(|n| n.id != id);
         self.prune_midi();
+        for m in &mut self.modulators {
+            if let ModKind::Probe(p) = &mut m.kind {
+                if p.node == Some(id) {
+                    p.node = None;
+                }
+            }
+        }
         for node in &mut self.nodes {
             for input in &mut node.inputs {
                 if *input == Some(id) {
