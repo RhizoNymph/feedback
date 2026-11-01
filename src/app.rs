@@ -29,7 +29,7 @@ use crate::renderer::{self, NodeDesc, RendererHandle, Scene, TransportState, Vie
 use crate::shaders::{self, ParamDecl};
 use controls::{ControlDrag, ParamEdit};
 use export_ui::{ExportDialog, ExportProgress};
-use modulators_ui::{MOD_COLOR, ModField};
+use modulators_ui::{MOD_COLOR, ModField, RouteOwner};
 
 gpui_kit::actions!(feedback, [Save, TogglePause, Restart, AddNode, DeleteNode, CloseEditor]);
 
@@ -95,8 +95,8 @@ enum Drag {
     /// Dragging a modulator's output toward a control card; `mouse` is in window coordinates.
     ModWire { from: NodeId, mouse: Point<Pixels> },
     ModField { id: NodeId, field: ModField, start_x: Pixels, start: f32 },
-    /// Route depth on a control card.
-    Depth { param: ParamId, index: usize, start_x: Pixels, start: f32 },
+    /// Route depth on a control card or modulator.
+    Depth { owner: RouteOwner, index: usize, start_x: Pixels, start: f32 },
     Steps { id: NodeId },
     /// Sweeping an audio-band modulator's range across the spectrum.
     Band { id: NodeId, start_hz: f32 },
@@ -601,10 +601,10 @@ impl FeedbackApp {
                 self.drag_mod_field(id, field, start, dx);
                 self.push_scene();
             }
-            Some(Drag::Depth { param, index, start_x, start }) => {
-                let (param, index) = (*param, *index);
+            Some(Drag::Depth { owner, index, start_x, start }) => {
+                let (owner, index) = (*owner, *index);
                 let depth = (*start + f32::from(position.x - *start_x) / 100.0).clamp(-1.0, 1.0);
-                if let Some(route) = self.graph.param_mut(param).and_then(|p| p.mods.get_mut(index)) {
+                if let Some(route) = self.routes_mut(owner).and_then(|r| r.get_mut(index)) {
                     route.depth = depth;
                 }
                 self.push_scene();

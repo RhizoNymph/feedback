@@ -420,7 +420,7 @@ impl FeedbackApp {
             }))
             .child(header)
             .child(body)
-            .children(editing.is_none().then(|| self.render_routes(p, cx)).flatten())
+            .children(editing.is_none().then(|| self.render_param_routes(p, cx)).flatten())
             .child(footer)
     }
 

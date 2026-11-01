@@ -354,7 +354,7 @@ impl Graph {
             .map(|i| format!("{base}{i}"))
             .find(|n| self.modulators.iter().all(|m| &m.name != n))
             .unwrap();
-        self.modulators.push(Modulator { id, name, pos, kind, fired_at: None });
+        self.modulators.push(Modulator::new(id, name, pos, kind));
         id
     }
 
@@ -364,6 +364,22 @@ impl Graph {
         for p in &mut self.params {
             p.mods.retain(|r| r.source != id);
         }
+        for m in &mut self.modulators {
+            m.mods.retain(|r| r.source != id);
+        }
+    }
+
+    /// Routes `source` into another modulator's amount. Refuses duplicates and cycles.
+    pub fn add_mod_route(&mut self, source: NodeId, target: NodeId) -> Result<(), &'static str> {
+        if crate::modulation::would_cycle(&self.modulators, source, target) {
+            return Err("that would make a modulator feed itself");
+        }
+        let m = self.modulator_mut(target).ok_or("no such modulator")?;
+        if m.mods.iter().any(|r| r.source == source) {
+            return Err("already routed");
+        }
+        m.mods.push(ModRoute { source, depth: 0.5, axis: 0 });
+        Ok(())
     }
 
     /// Routes `source` into `param`, or returns false if it already is (on that axis).

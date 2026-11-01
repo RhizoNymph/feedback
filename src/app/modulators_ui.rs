@@ -4,10 +4,18 @@
 use crate::audio::BAND_PRESETS;
 use crate::graph::Param;
 use crate::modulation::{
-    Clock, Lfo, ModKind, Modulator, Random, Rate, Shape, Trigger, beats_label, nearest_sync,
+    Clock, Lfo, ModKind, ModRoute, Modulator, Random, Rate, Shape, Trigger, beats_label, nearest_sync,
 };
 
 use super::*;
+
+/// What a route chip belongs to.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum RouteOwner {
+    Param(ParamId),
+    /// Routes into a modulator's amount.
+    Mod(NodeId),
+}
 
 /// Control-domain wires, ports and highlights.
 pub(super) const MOD_COLOR: u32 = 0x3dd6b5;
@@ -20,6 +28,7 @@ const ENVELOPE_TRIGGERS: [Option<f32>; 7] =
 /// A numeric modulator setting, changed by dragging its chip sideways.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum ModField {
+    Amount,
     Rate,
     Phase,
     Attack,
@@ -52,9 +61,10 @@ fn rate_of(kind: &ModKind) -> Option<Rate> {
 }
 
 impl ModField {
-    fn get(self, kind: &ModKind) -> Option<f32> {
+    fn get(self, m: &Modulator) -> Option<f32> {
         use ModField as F;
-        Some(match (kind, self) {
+        Some(match (&m.kind, self) {
+            (_, F::Amount) => m.amount,
             (ModKind::Lfo(l), F::Rate) => rate_value(l.rate),
             (ModKind::Lfo(l), F::Phase) => l.phase,
             (ModKind::Random(r), F::Rate) => rate_value(r.rate),
@@ -74,8 +84,13 @@ impl ModField {
         })
     }
 
-    fn set(self, kind: &mut ModKind, v: f32) {
+    fn set(self, m: &mut Modulator, v: f32) {
         use ModField as F;
+        if self == F::Amount {
+            m.amount = v;
+            return;
+        }
+        let kind = &mut m.kind;
         let set_rate = |r: &mut Rate| {
             *r = match *r {
                 Rate::Beats(_) => Rate::Beats(v),
@@ -113,7 +128,7 @@ impl ModField {
         match self {
             F::Rate if free => log(60.0, 0.01, 40.0),
             F::Rate | F::StepRate => nearest_sync(log(30.0, 0.125, 128.0)),
-            F::Phase | F::Sustain | F::Smooth => (start + dx / 150.0).clamp(0.0, 1.0),
+            F::Amount | F::Phase | F::Sustain | F::Smooth => (start + dx / 150.0).clamp(0.0, 1.0),
             F::Smoothing => (start + dx / 150.0).clamp(0.0, 0.995),
             F::Attack | F::Decay => {
                 let v = log(40.0, 0.01, 32.0);
@@ -127,15 +142,17 @@ impl ModField {
         }
     }
 
-    fn label(self, kind: &ModKind, beats_per_bar: u32) -> String {
+    fn label(self, m: &Modulator, beats_per_bar: u32) -> String {
         use ModField as F;
-        let v = self.get(kind).unwrap_or(0.0);
+        let kind = &m.kind;
+        let v = self.get(m).unwrap_or(0.0);
         let num = |v: f32| {
             let s = format!("{v:.2}");
             s.trim_end_matches('0').trim_end_matches('.').to_string()
         };
         let hz = |v: f32| if v >= 1000.0 { format!("{:.1}k", v / 1000.0) } else { format!("{v:.0}") };
         match self {
+            F::Amount => format!("amt {:.0}%", v * 100.0),
             F::Rate => rate_of(kind).map_or_else(String::new, |r| r.label(beats_per_bar)),
             F::StepRate => format!("{} each", beats_label(v, beats_per_bar)),
             F::Phase => format!("phase {:.0}°", v * 360.0),
@@ -207,7 +224,7 @@ impl FeedbackApp {
     pub(super) fn drag_mod_field(&mut self, id: NodeId, field: ModField, start: f32, dx: f32) {
         if let Some(m) = self.graph.modulator_mut(id) {
             let v = field.dragged(&m.kind, start, dx);
-            field.set(&mut m.kind, v);
+            field.set(m, v);
         }
     }
 
@@ -229,6 +246,24 @@ impl FeedbackApp {
     fn mod_port_pos(&self, id: NodeId) -> Option<Point<Pixels>> {
         let m = self.graph.modulator(id)?;
         Some(point(px(m.pos[0] + NODE_W), px(m.pos[1] + HEADER_H + PLOT_H / 2.0)) + self.pan)
+    }
+
+    /// Finishes a modulation wire dropped on another modulator: it drives that one's amount.
+    pub(super) fn drop_mod_wire_on_mod(&mut self, target: NodeId, cx: &mut Context<Self>) {
+        let Some(Drag::ModWire { from, .. }) = self.drag else { return };
+        self.drag = None;
+        if from == target {
+            cx.notify();
+            return;
+        }
+        let name = |id| self.graph.modulator(id).map(|m| m.name.clone()).unwrap_or_default();
+        let (source, dest) = (name(from), name(target));
+        self.status = Some(match self.graph.add_mod_route(from, target) {
+            Ok(()) => format!("{source} → {dest}'s amount; drag the chip on {dest} to set depth").into(),
+            Err(e) => format!("{source} → {dest}: {e}").into(),
+        });
+        self.push_scene();
+        cx.notify();
     }
 
     /// Finishes a modulation wire dropped on a control card.
@@ -277,7 +312,8 @@ impl FeedbackApp {
             colors::BORDER
         };
         let pos = point(px(m.pos[0]), px(m.pos[1])) + self.pan;
-        let targets = self.graph.params.iter().filter(|p| p.mods.iter().any(|r| r.source == id)).count();
+        let targets = self.graph.params.iter().filter(|p| p.mods.iter().any(|r| r.source == id)).count()
+            + self.graph.modulators.iter().filter(|o| o.mods.iter().any(|r| r.source == id)).count();
         let plot = self.plot_for(m);
         let editing_steps = matches!(m.kind, ModKind::Steps(_));
         let plot_bounds = self.mod_plot_bounds.clone();
@@ -371,7 +407,15 @@ impl FeedbackApp {
                             .flex_wrap()
                             .gap_1()
                             .children(self.mod_settings(m, cx)),
+                    )
+                    .children(
+                        self.render_routes(RouteOwner::Mod(id), &m.mods, false, cx)
+                            .map(|r| div().px_2().pt_1().child(r)),
                     ),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| this.drop_mod_wire_on_mod(id, cx)),
             )
             .child(
                 port_dot(MOD_COLOR, targets > 0)
@@ -424,9 +468,9 @@ impl FeedbackApp {
         let bpb = self.graph.tempo.beats_per_bar;
         let bpm = self.graph.tempo.bpm;
         let field = |f: ModField, cx: &mut Context<Self>| {
-            let start = f.get(&m.kind).unwrap_or(0.0);
+            let start = f.get(m).unwrap_or(0.0);
             let dragging = matches!(self.drag, Some(Drag::ModField { id: d, field, .. }) if d == id && field == f);
-            chip(format!("mod-{id}-{}", f as u8), f.label(&m.kind, bpb), dragging)
+            chip(format!("mod-{id}-{}", f as u8), f.label(m, bpb), dragging)
                 .cursor_ew_resize()
                 .on_mouse_down(
                     MouseButton::Left,
@@ -478,7 +522,8 @@ impl FeedbackApp {
             )
         };
 
-        match &m.kind {
+        let mut chips = vec![field(ModField::Amount, cx)];
+        chips.extend(match &m.kind {
             ModKind::Lfo(l) => vec![
                 toggle(
                     "shape",
@@ -575,7 +620,8 @@ impl FeedbackApp {
                     field(ModField::Smoothing, cx),
                 ]
             }
-        }
+        });
+        chips
     }
 
     pub(super) fn render_view_chips(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -626,14 +672,34 @@ impl FeedbackApp {
         )
     }
 
-    /// One chip per modulation route on a control card: drag sideways for depth, × removes.
-    pub(super) fn render_routes(&self, p: &Param, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if p.mods.is_empty() {
+    /// The routes feeding a control or a modulator.
+    pub(super) fn routes_mut(&mut self, owner: RouteOwner) -> Option<&mut Vec<ModRoute>> {
+        match owner {
+            RouteOwner::Param(id) => self.graph.param_mut(id).map(|p| &mut p.mods),
+            RouteOwner::Mod(id) => self.graph.modulator_mut(id).map(|m| &mut m.mods),
+        }
+    }
+
+    pub(super) fn render_param_routes(&self, p: &Param, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.render_routes(RouteOwner::Param(p.id), &p.mods, p.kind == ControlKind::XyPad, cx)
+    }
+
+    /// One chip per modulation route: drag sideways for depth, double-click to flip, × removes.
+    fn render_routes(
+        &self,
+        owner: RouteOwner,
+        routes: &[ModRoute],
+        xy: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if routes.is_empty() {
             return None;
         }
-        let param = p.id;
-        let xy = p.kind == ControlKind::XyPad;
-        let chips = p.mods.iter().enumerate().map(|(index, route)| {
+        let key = match owner {
+            RouteOwner::Param(id) => format!("p{id}"),
+            RouteOwner::Mod(id) => format!("m{id}"),
+        };
+        let chips = routes.iter().enumerate().map(|(index, route)| {
             let name = self.graph.modulator(route.source).map_or("?".into(), |m| m.name.clone());
             let depth = route.depth;
             let hot = self.hover_mod == Some(route.source);
@@ -647,7 +713,7 @@ impl FeedbackApp {
                 .when(xy, |d| {
                     d.child(
                         div()
-                            .id(SharedString::from(format!("axis-{param}-{index}")))
+                            .id(SharedString::from(format!("axis-{key}-{index}")))
                             .px_1()
                             .cursor_pointer()
                             .hover(|s| s.text_color(rgb(colors::TEXT)))
@@ -656,7 +722,7 @@ impl FeedbackApp {
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    if let Some(r) = this.graph.param_mut(param).and_then(|p| p.mods.get_mut(index)) {
+                                    if let Some(r) = this.routes_mut(owner).and_then(|r| r.get_mut(index)) {
                                         r.axis = 1 - r.axis.min(1);
                                     }
                                     this.push_scene();
@@ -667,7 +733,7 @@ impl FeedbackApp {
                 })
                 .child(
                     div()
-                        .id(SharedString::from(format!("depth-{param}-{index}")))
+                        .id(SharedString::from(format!("depth-{key}-{index}")))
                         .px_1()
                         .cursor_ew_resize()
                         .whitespace_nowrap()
@@ -678,12 +744,12 @@ impl FeedbackApp {
                                 cx.stop_propagation();
                                 if ev.click_count >= 2 {
                                     // Double-click flips the direction.
-                                    if let Some(r) = this.graph.param_mut(param).and_then(|p| p.mods.get_mut(index)) {
+                                    if let Some(r) = this.routes_mut(owner).and_then(|r| r.get_mut(index)) {
                                         r.depth = -r.depth;
                                     }
                                     this.push_scene();
                                 } else {
-                                    this.drag = Some(Drag::Depth { param, index, start_x: ev.position.x, start: depth });
+                                    this.drag = Some(Drag::Depth { owner, index, start_x: ev.position.x, start: depth });
                                 }
                                 cx.notify();
                             }),
@@ -691,7 +757,7 @@ impl FeedbackApp {
                 )
                 .child(
                     div()
-                        .id(SharedString::from(format!("unroute-{param}-{index}")))
+                        .id(SharedString::from(format!("unroute-{key}-{index}")))
                         .px_1()
                         .cursor_pointer()
                         .text_color(rgb(colors::MUTED))
@@ -701,9 +767,9 @@ impl FeedbackApp {
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                if let Some(p) = this.graph.param_mut(param) {
-                                    if index < p.mods.len() {
-                                        p.mods.remove(index);
+                                if let Some(r) = this.routes_mut(owner) {
+                                    if index < r.len() {
+                                        r.remove(index);
                                     }
                                 }
                                 this.push_scene();

@@ -1,0 +1,14 @@
+id = 15
+title = "Modulators modulate each other through an 'amount' (output gain)"
+status = "accepted"
+date = "2026-10-31"
+phase = "1"
+context = """The roadmap asked for modulators modulating modulators. Modulators are pure functions of beat position (ADR-2); modulating an LFO's rate would make its phase jump, because phase = beat / period."""
+decision = """Each modulator has an amount (0..1, default 100%) that scales its output, and other modulators can be routed onto it (drop a modulator's wire on another modulator). Sources are evaluated first; cycles are refused when routing and ignored if one appears anyway."""
+alternatives = [
+  "Modulate rate (needs integrating phase over time, which breaks the pure-function model).",
+  "Modulate a route's depth instead of the source's amount.",
+]
+consequences = """Rate and phase can't be modulated yet. Amount covers the most common case (one LFO swelling another)."""
+overruled = false
+overrule_notes = ""

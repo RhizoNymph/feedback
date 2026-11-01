@@ -300,12 +300,26 @@ pub struct Modulator {
     pub name: String,
     pub pos: [f32; 2],
     pub kind: ModKind,
+    /// Output gain, 0..1. Other modulators can be routed onto it.
+    #[serde(default = "one")]
+    pub amount: f32,
+    /// Modulators driving `amount`.
+    #[serde(default)]
+    pub mods: Vec<ModRoute>,
     /// Beat of the last manual trigger. Not saved: a performance event, not a setting.
     #[serde(skip)]
     pub fired_at: Option<f64>,
 }
 
+fn one() -> f32 {
+    1.0
+}
+
 impl Modulator {
+    pub fn new(id: NodeId, name: String, pos: [f32; 2], kind: ModKind) -> Self {
+        Self { id, name, pos, kind, amount: 1.0, mods: Vec::new(), fired_at: None }
+    }
+
     /// Output at `clock`: -1..1 when bipolar, otherwise 0..1. `band_levels` holds the current
     /// 0..1 level of each audio-band modulator.
     pub fn value(&self, clock: Clock, band_levels: &HashMap<NodeId, f32>) -> f32 {
@@ -417,10 +431,70 @@ pub fn evaluate(
     clock: Clock,
     band_levels: &HashMap<NodeId, f32>,
 ) -> (HashMap<String, [f32; 2]>, HashMap<NodeId, f32>) {
-    let outputs: HashMap<NodeId, f32> =
-        modulators.iter().map(|m| (m.id, m.value(clock, band_levels))).collect();
+    let outputs = modulator_outputs(modulators, clock, band_levels);
     let values = params.iter().map(|p| (p.name.clone(), modulated(p, &outputs))).collect();
     (values, outputs)
+}
+
+/// Every modulator's output: its shape times its (possibly modulated) amount. Sources are
+/// evaluated before the modulators they feed; a route that would close a cycle is ignored.
+pub fn modulator_outputs(
+    modulators: &[Modulator],
+    clock: Clock,
+    band_levels: &HashMap<NodeId, f32>,
+) -> HashMap<NodeId, f32> {
+    let index: HashMap<NodeId, &Modulator> = modulators.iter().map(|m| (m.id, m)).collect();
+    let mut out: HashMap<NodeId, f32> = HashMap::with_capacity(modulators.len());
+    let mut visiting = Vec::new();
+    fn visit(
+        id: NodeId,
+        index: &HashMap<NodeId, &Modulator>,
+        clock: Clock,
+        band_levels: &HashMap<NodeId, f32>,
+        out: &mut HashMap<NodeId, f32>,
+        visiting: &mut Vec<NodeId>,
+    ) -> f32 {
+        if let Some(v) = out.get(&id) {
+            return *v;
+        }
+        let Some(m) = index.get(&id) else { return 0.0 };
+        if visiting.contains(&id) {
+            return 0.0;
+        }
+        visiting.push(id);
+        let mut amount = m.amount;
+        for r in &m.mods {
+            amount += r.depth * visit(r.source, index, clock, band_levels, out, visiting);
+        }
+        visiting.pop();
+        let v = m.value(clock, band_levels) * amount.clamp(0.0, 1.0);
+        out.insert(id, v);
+        v
+    }
+    for m in modulators {
+        visit(m.id, &index, clock, band_levels, &mut out, &mut visiting);
+    }
+    out
+}
+
+/// Whether routing `source` into `target` would make a modulator feed itself.
+pub fn would_cycle(modulators: &[Modulator], source: NodeId, target: NodeId) -> bool {
+    // Walk upstream from `source`: a cycle exists if `target` is already one of its inputs.
+    let mut stack = vec![source];
+    let mut seen = Vec::new();
+    while let Some(id) = stack.pop() {
+        if id == target {
+            return true;
+        }
+        if seen.contains(&id) {
+            continue;
+        }
+        seen.push(id);
+        if let Some(m) = modulators.iter().find(|m| m.id == id) {
+            stack.extend(m.mods.iter().map(|r| r.source));
+        }
+    }
+    false
 }
 
 fn smoothstep(t: f32) -> f32 {
@@ -442,7 +516,36 @@ mod tests {
     use crate::graph::{ControlKind, Graph, Scope};
 
     fn modulator(kind: ModKind) -> Modulator {
-        Modulator { id: 7, name: "m".into(), pos: [0.0; 2], kind, fired_at: None }
+        Modulator::new(7, "m".into(), [0.0; 2], kind)
+    }
+
+    #[test]
+    fn modulators_modulate_each_other() {
+        let saw = |id, beats| {
+            let mut m = Modulator::new(id, "m".into(), [0.0; 2], ModKind::Lfo(Lfo {
+                shape: Shape::Saw, rate: Rate::Beats(beats), phase: 0.0, bipolar: false,
+            }));
+            m.amount = 0.0;
+            m
+        };
+        // b's amount is driven entirely by a; a is at half its cycle -> b scaled by 0.5.
+        let mut a = saw(1, 8.0);
+        a.amount = 1.0;
+        let mut b = saw(2, 2.0);
+        b.mods.push(ModRoute { source: 1, depth: 1.0, axis: 0 });
+        let mods = vec![b.clone(), a.clone()];
+        let out = modulator_outputs(&mods, at(4.5), &HashMap::new());
+        assert!((out[&1] - 4.5 / 8.0).abs() < 1e-5);
+        assert!((out[&2] - 0.25 * (4.5 / 8.0)).abs() < 1e-5, "{out:?}");
+        // a -> b exists, so b -> a would be a cycle; a self-route too.
+        assert!(would_cycle(&mods, 2, 1));
+        assert!(would_cycle(&mods, 1, 1));
+        assert!(!would_cycle(&mods, 1, 2));
+        // A cycle that sneaks in anyway (e.g. hand-edited file) doesn't hang.
+        let mut a2 = a.clone();
+        a2.mods.push(ModRoute { source: 2, depth: 1.0, axis: 0 });
+        let out = modulator_outputs(&[a2, b], at(1.0), &HashMap::new());
+        assert_eq!(out.len(), 2);
     }
 
     fn at(beat: f64) -> Clock {

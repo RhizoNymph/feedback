@@ -1169,6 +1169,7 @@ mod link_tests {
     /// With Link on, the render clock follows another peer's tempo and start/stop.
     #[test]
     fn render_clock_follows_a_link_peer() {
+        let _session = crate::link::TEST_SESSION.lock().unwrap_or_else(|e| e.into_inner());
         let scene = Scene {
             resolution: [8, 8],
             preview_width: 8,

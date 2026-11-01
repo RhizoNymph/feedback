@@ -123,6 +123,11 @@ impl Drop for Link {
     }
 }
 
+/// Link instances in one process all join the same session, so tests that create them must
+/// not overlap.
+#[cfg(test)]
+pub static TEST_SESSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +135,7 @@ mod tests {
     /// Two Link instances in one process find each other over loopback and share tempo.
     #[test]
     fn two_peers_share_tempo() {
+        let _session = TEST_SESSION.lock().unwrap_or_else(|e| e.into_inner());
         let mut a = Link::new(120.0);
         let mut b = Link::new(90.0);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -153,6 +159,7 @@ mod tests {
 
     #[test]
     fn alone_the_beat_advances_with_tempo() {
+        let _session = TEST_SESSION.lock().unwrap_or_else(|e| e.into_inner());
         let mut l = Link::new(120.0);
         let t = l.now();
         let a = l.snapshot(t, 4.0).beat;
