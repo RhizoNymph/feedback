@@ -1,0 +1,14 @@
+id = 28
+title = "Audio parameters become controls when exposed (ctrl-click a parameter chip)"
+status = "accepted"
+date = "2026-10-31"
+phase = "4"
+context = """The roadmap asks for audio/plugin parameters to be ordinary parameters so modulators, MIDI and recording work on them, and for one control to steer sound and picture together."""
+decision = """A control can be bound to any number of audio node parameters (Param.audio). Ctrl-clicking a parameter chip creates a knob control bound to it (scope: no shader nodes). The audio thread evaluates the control's base + modulation per block from the same modulators the render thread uses (ModProgram), so an LFO on a control moves both the filter and any shader reading that control in step. Unexposed parameters are set directly by dragging their chip."""
+alternatives = [
+  "Expose every parameter as a control automatically (floods the control bar).",
+  "Separate audio-only modulation routes.",
+]
+consequences = """Adding shader nodes to the bound control's scope makes the same value a uniform too. Bound parameters show their control's name on the chip."""
+overruled = false
+overrule_notes = ""

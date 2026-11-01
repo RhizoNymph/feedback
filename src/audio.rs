@@ -193,6 +193,8 @@ pub enum Source {
     None,
     Mic(String),
     File(String),
+    /// Whatever the engine plays (synths, plugins, the file).
+    Output,
 }
 
 /// The audio card's playback and analysis, on top of the real-time engine: the file plays as

@@ -146,6 +146,7 @@ impl FeedbackApp {
             (Source::None, _) => "no audio input".into(),
             (Source::Mic(name), _) => format!("mic · {name}").into(),
             (Source::File(name), _) => name.clone().into(),
+            (Source::Output, _) => "engine output (synths, plugins)".into(),
         };
 
         let header = div()
@@ -170,6 +171,16 @@ impl FeedbackApp {
             .child(chip("file", "File…", matches!(self.audio.source, Source::File(_))).on_click(
                 cx.listener(|this, _, _, cx| this.open_audio_file(cx)),
             ))
+            .child(chip("out", "Out", self.audio.source == Source::Output).on_click(cx.listener(
+                |this, _, _, cx| {
+                    // Analyse the engine's own output (keeps a loaded file playing).
+                    if !matches!(this.audio.source, Source::File(_)) {
+                        this.audio.stop();
+                    }
+                    this.audio.source = Source::Output;
+                    cx.notify();
+                },
+            )))
             .when(self.audio.active(), |d| {
                 d.child(chip("stop", "Stop", false).on_click(cx.listener(|this, _, _, cx| {
                     this.audio.stop();

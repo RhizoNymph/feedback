@@ -1,0 +1,13 @@
+id = 29
+title = "Instrument MIDI goes from the device thread straight to the audio thread"
+status = "accepted"
+date = "2026-10-31"
+phase = "4"
+context = """Routing played notes through the UI thread would add up to a frame (16 ms) of latency and jitter."""
+decision = """MIDI input callbacks push channel messages into a lock-free queue (crossbeam ArrayQueue) that the audio thread drains each block, delivering them to instruments whose MIDI input matches the port. Mappings still see the same messages on the UI thread. New instruments default to a keyboard-like port (KeyLab/MiniLab) if one is connected, else all ports."""
+alternatives = [
+  "Forward from the UI thread after mappings run.",
+]
+consequences = """A note that is also mapped (e.g. a Push pad mapped to a snapshot) still plays instruments listening on that port; pick the instrument's MIDI port to avoid that."""
+overruled = false
+overrule_notes = ""

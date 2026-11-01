@@ -194,7 +194,7 @@ impl FeedbackApp {
             f32::from(bounds.size.width) / 2.0 - f32::from(self.pan.x) - NODE_W / 2.0,
             f32::from(bounds.size.height) / 2.0 - f32::from(self.pan.y),
         ];
-        let id = self.graph.add_modulator(ModKind::new(index), pos);
+        let id = self.graph.add_modulator(ModKind::new(index), self.free_spot(pos));
         self.selection = BTreeSet::from([id]);
         let name = self.graph.modulator(id).map(|m| m.name.clone()).unwrap_or_default();
         self.status = Some(format!("added {name}; drag its ● output onto a control to route it").into());

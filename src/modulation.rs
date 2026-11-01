@@ -336,6 +336,12 @@ impl Modulator {
     /// Output at `clock`: -1..1 when bipolar, otherwise 0..1. `band_levels` holds the current
     /// 0..1 level of each audio-band modulator.
     pub fn value(&self, clock: Clock, band_levels: &HashMap<NodeId, f32>) -> f32 {
+        self.value_with(clock, band_levels.get(&self.id).copied().unwrap_or(0.0))
+    }
+
+    /// `value` with this modulator's band level given directly (no allocation, no lookup:
+    /// safe on the audio thread).
+    pub fn value_with(&self, clock: Clock, band_level: f32) -> f32 {
         let unipolar = match &self.kind {
             ModKind::Lfo(l) => l.shape.at(l.rate.cycles(clock) + l.phase as f64),
             ModKind::Envelope(e) => {
@@ -363,7 +369,7 @@ impl Modulator {
                 let (a, b) = (hash(self.id, i - 1), hash(self.id, i));
                 a + (b - a) * t
             }
-            ModKind::AudioBand(_) => band_levels.get(&self.id).copied().unwrap_or(0.0),
+            ModKind::AudioBand(_) => band_level,
         };
         if self.kind.bipolar() { unipolar * 2.0 - 1.0 } else { unipolar }
     }

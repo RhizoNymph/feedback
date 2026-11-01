@@ -1,5 +1,6 @@
 //! The main window: node graph, live previews, background/pane viewers and the GLSL editor.
 
+mod audio_nodes_ui;
 mod audio_ui;
 mod controls;
 mod export_ui;
@@ -96,6 +97,10 @@ enum Drag {
     Steps { id: NodeId },
     /// Sweeping an audio-band modulator's range across the spectrum.
     Band { id: NodeId, start_hz: f32 },
+    AudioNode { id: NodeId, grab: Point<Pixels> },
+    /// An audio wire from `from`'s output; `mouse` is graph-local.
+    AudioWire { from: NodeId, mouse: Point<Pixels> },
+    AudioParam { id: NodeId, index: u32, start_x: Pixels, start: f32 },
 }
 
 pub struct FeedbackApp {
@@ -156,6 +161,7 @@ pub struct FeedbackApp {
     /// The MIDI panel replaces the library panel while open.
     show_midi: bool,
     midi: midi_ui::MidiState,
+    audio_sync: audio_nodes_ui::AudioSync,
     push2: crate::push2::Push2Display,
     /// The node the Push 2 display shows: the last one a MIDI control was turned for.
     push_focus: Option<NodeId>,
@@ -239,7 +245,8 @@ impl FeedbackApp {
         .detach();
 
         let library = library::load(&project_dir);
-        let (midi, midi_rx) = midi_ui::MidiState::new();
+        let audio = AudioEngine::new();
+        let (midi, midi_rx) = midi_ui::MidiState::new(audio.engine.as_ref().map(|e| e.midi.clone()));
         let mut app = Self {
             graph,
             project_dir,
@@ -274,13 +281,14 @@ impl FeedbackApp {
             pane_width: PANE_W,
             hover_param: None,
             param_edit: None,
-            audio: AudioEngine::new(),
+            audio,
             audio_texture: None,
             audio_loading: false,
             library,
             show_library: true,
             show_midi: false,
             midi,
+            audio_sync: Default::default(),
             push2: crate::push2::Push2Display::spawn(),
             push_focus: None,
             export_dialog: None,
@@ -340,6 +348,11 @@ impl FeedbackApp {
             }
         }
         if let Some(stats) = &mut self.stats {
+            if let Some(e) = &self.audio.engine {
+                use std::sync::atomic::Ordering::Relaxed;
+                stats.audio_load = stats.audio_load.max(e.stats.load_permille.swap(0, Relaxed));
+                stats.overruns = e.stats.overruns.load(Relaxed);
+            }
             stats.record(frame.work_ms, self.graph.nodes.len());
         }
         self.fps = frame.fps;
@@ -363,6 +376,7 @@ impl FeedbackApp {
             }
         }
         self.update_audio();
+        self.sync_audio();
         self.tick_learn(cx);
         self.midi_frame();
         self.push2_frame();
@@ -498,7 +512,7 @@ impl FeedbackApp {
             f32::from(bounds.size.width) / 2.0 - f32::from(self.pan.x) - NODE_W / 2.0,
             f32::from(bounds.size.height) / 2.0 - f32::from(self.pan.y) - 80.0,
         );
-        let id = self.graph.add_node("glsl", [center.x, center.y], shaders::NEW_NODE);
+        let id = self.graph.add_node("glsl", self.free_spot([center.x, center.y]), shaders::NEW_NODE);
         // Feed it from whatever is selected, the usual next step in a chain.
         if let Some(from) = self.selected {
             self.graph.connect(from, id, 0);
@@ -511,9 +525,14 @@ impl FeedbackApp {
     fn delete_node(&mut self, _: &DeleteNode, window: &mut Window, cx: &mut Context<Self>) {
         let mods: Vec<NodeId> =
             self.selection.iter().copied().filter(|id| self.graph.modulator(*id).is_some()).collect();
-        if !mods.is_empty() {
+        let audio: Vec<NodeId> =
+            self.selection.iter().copied().filter(|id| self.graph.audio_node(*id).is_some()).collect();
+        if !mods.is_empty() || !audio.is_empty() {
             for id in mods {
                 self.delete_modulator(id, cx);
+            }
+            for id in audio {
+                self.delete_audio_node(id, cx);
             }
             return;
         }
@@ -532,6 +551,36 @@ impl FeedbackApp {
         self.selected = None;
         self.push_scene();
         cx.notify();
+    }
+
+    /// A spot near `want` (graph coordinates, current view) that doesn't overlap another
+    /// node, searching outward on a grid.
+    pub(super) fn free_spot(&self, want: [f32; 2]) -> [f32; 2] {
+        let view = self.graph_view;
+        let taken: Vec<[f32; 2]> = self
+            .graph
+            .nodes
+            .iter()
+            .map(|n| n.pos_in(view))
+            .chain(self.graph.modulators.iter().map(|m| m.pos_in(view)))
+            .chain(self.graph.audio_nodes.iter().map(|n| n.pos_in(view)))
+            .collect();
+        let (dx, dy) = (NODE_W + 32.0, 150.0);
+        let clear = |p: [f32; 2]| taken.iter().all(|t| (t[0] - p[0]).abs() >= NODE_W + 16.0 || (t[1] - p[1]).abs() >= 130.0);
+        for ring in 0..8i32 {
+            for gy in -ring..=ring {
+                for gx in -ring..=ring {
+                    if gx.abs() != ring && gy.abs() != ring {
+                        continue;
+                    }
+                    let p = [want[0] + gx as f32 * dx, want[1] + gy as f32 * dy];
+                    if clear(p) {
+                        return p;
+                    }
+                }
+            }
+        }
+        want
     }
 
     /// Shader nodes in the multi-selection (which can also hold modulators).
@@ -632,6 +681,19 @@ impl FeedbackApp {
                 let id = *id;
                 self.edit_steps(id, position);
                 self.push_scene();
+            }
+            Some(Drag::AudioNode { id, grab }) => {
+                let pos = local - *grab - self.pan;
+                let id = *id;
+                let view = self.graph_view;
+                if let Some(n) = self.graph.audio_node_mut(id) {
+                    n.set_pos_in(view, [f32::from(pos.x), f32::from(pos.y)]);
+                }
+            }
+            Some(Drag::AudioWire { mouse, .. }) => *mouse = local,
+            Some(Drag::AudioParam { id, index, start_x, start }) => {
+                let (id, index, dx, start) = (*id, *index, f32::from(position.x - *start_x), *start);
+                self.drag_audio_param(id, index, start, dx);
             }
             Some(Drag::Band { id, start_hz }) => {
                 let (id, start_hz) = (*id, *start_hz);
@@ -961,6 +1023,22 @@ impl FeedbackApp {
             Some(Drag::Wire { from, mouse }) => self.port_pos(*from, None).map(|a| (a, *mouse)),
             _ => None,
         };
+        let show_audio = self.graph_view != GraphView::Visual;
+        let mut audio_wires: Vec<(Point<Pixels>, Point<Pixels>)> = Vec::new();
+        for n in self.graph.audio_nodes.iter().filter(|_| show_audio) {
+            for i in &n.inputs {
+                if let (Some(a), Some(b)) = (self.audio_port_pos(*i, true), self.audio_port_pos(n.id, false)) {
+                    audio_wires.push((a, b));
+                }
+            }
+        }
+        if let Some(Drag::AudioWire { from, mouse }) = &self.drag {
+            if let Some(a) = self.audio_port_pos(*from, true) {
+                audio_wires.push((a, *mouse));
+            }
+        }
+        let audio_ids: Vec<NodeId> =
+            self.graph.audio_nodes.iter().filter(|_| show_audio).map(|n| n.id).collect();
 
         let background = self.views.get(&ViewSlot::Background).cloned();
         let node_ids: Vec<NodeId> =
@@ -991,6 +1069,9 @@ impl FeedbackApp {
                         for (a, b) in wires.iter().copied().chain(pending) {
                             paint_wire(window, origin + a, origin + b, rgb(colors::WIRE).into());
                         }
+                        for (a, b) in &audio_wires {
+                            paint_wire(window, origin + *a, origin + *b, rgb(audio_nodes_ui::AUDIO_COLOR).into());
+                        }
                         // Drags are tracked window-wide so they survive leaving the graph.
                         let this = entity.clone();
                         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
@@ -1010,6 +1091,7 @@ impl FeedbackApp {
                 .size_full(),
             )
             .children(node_ids.into_iter().map(|id| self.render_node(id, cx)))
+            .children(audio_ids.into_iter().map(|id| self.render_audio_node(id, cx)))
             .children(mod_ids.into_iter().map(|id| self.render_modulator(id, cx)))
             .child(self.render_view_chips(cx))
             .on_mouse_down(
@@ -1260,11 +1342,22 @@ struct Stats {
     frames: u32,
     work_ms: f32,
     worst_interval_ms: f32,
+    /// Worst audio callback time as a share of its deadline (permille) this period.
+    audio_load: u32,
+    overruns: u64,
 }
 
 impl Stats {
     fn new() -> Self {
-        Self { since: Instant::now(), last: Instant::now(), frames: 0, work_ms: 0.0, worst_interval_ms: 0.0 }
+        Self {
+            since: Instant::now(),
+            last: Instant::now(),
+            frames: 0,
+            work_ms: 0.0,
+            worst_interval_ms: 0.0,
+            audio_load: 0,
+            overruns: 0,
+        }
     }
 
     fn record(&mut self, work_ms: f32, nodes: usize) {
@@ -1276,10 +1369,12 @@ impl Stats {
         let elapsed = (now - self.since).as_secs_f32();
         if elapsed >= 2.0 {
             eprintln!(
-                "stats: {:.1} fps, render work {:.2} ms avg, worst frame interval {:.1} ms, {nodes} nodes",
+                "stats: {:.1} fps, render work {:.2} ms avg, worst frame interval {:.1} ms, {nodes} nodes; audio callback peak {:.1}% of deadline, {} overruns total",
                 self.frames as f32 / elapsed,
                 self.work_ms / self.frames as f32,
-                self.worst_interval_ms
+                self.worst_interval_ms,
+                self.audio_load as f32 / 10.0,
+                self.overruns,
             );
             *self = Self::new();
         }

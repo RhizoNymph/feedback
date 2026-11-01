@@ -184,6 +184,81 @@ pub struct Param {
     /// Modulators added on top of `value`.
     #[serde(default)]
     pub mods: Vec<ModRoute>,
+    /// Audio node parameters this control drives (with its normalised, modulated value).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio: Vec<AudioBinding>,
+}
+
+/// A control driving one parameter of an audio node.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct AudioBinding {
+    pub node: NodeId,
+    pub index: u32,
+}
+
+/// Which MIDI an instrument listens to.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum MidiIn {
+    None,
+    All,
+    /// One input port, by name.
+    Port(String),
+}
+
+/// What an audio node is.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub enum AudioKind {
+    Native(crate::engine::NodeKind),
+}
+
+impl AudioKind {
+    pub fn label(&self) -> String {
+        match self {
+            AudioKind::Native(k) => k.label().into(),
+        }
+    }
+
+    pub fn instrument(&self) -> bool {
+        match self {
+            AudioKind::Native(k) => k.instrument(),
+        }
+    }
+}
+
+/// An audio-domain node: an instrument or effect in the engine.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AudioNode {
+    pub id: NodeId,
+    pub name: String,
+    pub pos: [f32; 2],
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub view_pos: HashMap<View, [f32; 2]>,
+    pub kind: AudioKind,
+    /// Audio sources, summed.
+    #[serde(default)]
+    pub inputs: Vec<NodeId>,
+    /// Sent to the speakers (the master mix).
+    #[serde(default)]
+    pub output: bool,
+    /// Normalised parameter values (native nodes).
+    #[serde(default)]
+    pub params: Vec<f32>,
+    #[serde(default = "midi_all")]
+    pub midi: MidiIn,
+}
+
+fn midi_all() -> MidiIn {
+    MidiIn::All
+}
+
+impl AudioNode {
+    pub fn pos_in(&self, view: View) -> [f32; 2] {
+        pos_in(self.pos, &self.view_pos, view)
+    }
+
+    pub fn set_pos_in(&mut self, view: View, to: [f32; 2]) {
+        set_pos_in(&mut self.pos, &mut self.view_pos, view, to);
+    }
 }
 
 impl Param {
@@ -245,6 +320,9 @@ pub struct Graph {
     /// Follow and lead the Ableton Link session.
     #[serde(default)]
     pub link: bool,
+    /// Instruments and effects.
+    #[serde(default)]
+    pub audio_nodes: Vec<AudioNode>,
     /// MIDI mappings and device settings, per project.
     #[serde(default)]
     pub midi: crate::mapping::MidiMap,
@@ -327,6 +405,7 @@ impl Graph {
             scope,
             band: band.map(|(_, b)| b),
             mods: Vec::new(),
+            audio: Vec::new(),
         });
         self.migrate_audio_param(id);
         id
@@ -349,6 +428,96 @@ impl Graph {
         }
         self.param_mut(id).unwrap().mods.push(ModRoute { source: m, depth: 1.0, axis: 0 });
         Some(m)
+    }
+
+    pub fn audio_node(&self, id: NodeId) -> Option<&AudioNode> {
+        self.audio_nodes.iter().find(|n| n.id == id)
+    }
+
+    pub fn audio_node_mut(&mut self, id: NodeId) -> Option<&mut AudioNode> {
+        self.audio_nodes.iter_mut().find(|n| n.id == id)
+    }
+
+    pub fn add_audio_node(&mut self, kind: crate::engine::NodeKind, pos: [f32; 2]) -> NodeId {
+        let id = self.next_id;
+        self.next_id += 1;
+        let base = kind.label().to_lowercase();
+        let name = (1..)
+            .map(|i| format!("{base}{i}"))
+            .find(|n| self.audio_nodes.iter().all(|a| &a.name != n))
+            .unwrap();
+        self.audio_nodes.push(AudioNode {
+            id,
+            name,
+            pos,
+            view_pos: HashMap::new(),
+            kind: AudioKind::Native(kind),
+            inputs: Vec::new(),
+            output: true,
+            params: kind.params().iter().map(|p| p.default).collect(),
+            midi: MidiIn::All,
+        });
+        id
+    }
+
+    pub fn remove_audio_node(&mut self, id: NodeId) {
+        self.audio_nodes.retain(|n| n.id != id);
+        for n in &mut self.audio_nodes {
+            n.inputs.retain(|i| *i != id);
+        }
+        for p in &mut self.params {
+            p.audio.retain(|b| b.node != id);
+        }
+    }
+
+    /// Feeds `from` into `to`. Refuses cycles (audio has no previous-frame trick).
+    pub fn connect_audio(&mut self, from: NodeId, to: NodeId) -> Result<(), &'static str> {
+        if from == to || self.audio_upstream(from).contains(&to) {
+            return Err("that would make a loop");
+        }
+        let node = self.audio_node_mut(to).ok_or("no such node")?;
+        if !node.inputs.contains(&from) {
+            node.inputs.push(from);
+        }
+        Ok(())
+    }
+
+    /// `id` and every audio node feeding it.
+    fn audio_upstream(&self, id: NodeId) -> Vec<NodeId> {
+        let mut seen = Vec::new();
+        let mut stack = vec![id];
+        while let Some(n) = stack.pop() {
+            if seen.contains(&n) {
+                continue;
+            }
+            seen.push(n);
+            if let Some(node) = self.audio_node(n) {
+                stack.extend(node.inputs.iter().copied());
+            }
+        }
+        seen
+    }
+
+    /// Audio nodes with every input before the node it feeds.
+    pub fn audio_order(&self) -> Vec<NodeId> {
+        let mut order = Vec::new();
+        fn visit(g: &Graph, id: NodeId, order: &mut Vec<NodeId>, stack: &mut Vec<NodeId>) {
+            if order.contains(&id) || stack.contains(&id) {
+                return;
+            }
+            stack.push(id);
+            if let Some(n) = g.audio_node(id) {
+                for i in &n.inputs {
+                    visit(g, *i, order, stack);
+                }
+            }
+            stack.pop();
+            order.push(id);
+        }
+        for n in &self.audio_nodes {
+            visit(self, n.id, &mut order, &mut Vec::new());
+        }
+        order
     }
 
     /// Drops MIDI mappings whose target is gone.

@@ -46,8 +46,8 @@ pub(super) struct MidiState {
 }
 
 impl MidiState {
-    pub(super) fn new() -> (Self, flume::Receiver<InEvent>) {
-        let (hub, rx) = MidiHub::new();
+    pub(super) fn new(engine_midi: Option<crate::engine::MidiQueue>) -> (Self, flume::Receiver<InEvent>) {
+        let (hub, rx) = MidiHub::new(engine_midi);
         (Self { hub, engine: mapping::Engine::default(), learn: None, last: None }, rx)
     }
 }

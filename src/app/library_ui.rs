@@ -25,7 +25,7 @@ impl FeedbackApp {
             f32::from(bounds.size.width) / 2.0 - f32::from(self.pan.x) - NODE_W / 2.0,
             f32::from(bounds.size.height) / 2.0 - f32::from(self.pan.y) - 80.0,
         ];
-        let id = self.graph.add_node(&preset.node_name(), pos, &preset.source);
+        let id = self.graph.add_node(&preset.node_name(), self.free_spot(pos), &preset.source);
         if let (Some(from), true) = (self.selected, preset.uses_input0()) {
             self.graph.connect(from, id, 0);
         }
@@ -98,6 +98,29 @@ impl FeedbackApp {
                     .child(div().text_sm().text_color(rgb(colors::TEXT)).child(ModKind::NAMES[i]))
                     .child(div().text_xs().text_color(rgb(colors::MUTED)).child(*description))
                     .on_click(cx.listener(move |this, _, _, cx| this.add_modulator(i, cx)))
+            }))
+            .child(
+                div()
+                    .px_3()
+                    .pt_3()
+                    .pb_1()
+                    .text_xs()
+                    .text_color(rgb(audio_nodes_ui::AUDIO_COLOR))
+                    .child("AUDIO"),
+            )
+            .children(crate::engine::NodeKind::ALL.iter().enumerate().map(|(i, kind)| {
+                let kind = *kind;
+                div()
+                    .id(("audio-kind", i))
+                    .mx_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(colors::NODE)))
+                    .child(div().text_sm().text_color(rgb(colors::TEXT)).child(kind.label()))
+                    .child(div().text_xs().text_color(rgb(colors::MUTED)).child(kind.description()))
+                    .on_click(cx.listener(move |this, _, _, cx| this.add_audio_node(kind, cx)))
             }))
             .children(categories.into_iter().map(|category| {
                 div()

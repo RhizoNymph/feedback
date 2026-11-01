@@ -1,0 +1,13 @@
+id = 30
+title = "Audio graph: no cycles; inserting an effect re-routes the selected node through it"
+status = "accepted"
+date = "2026-10-31"
+phase = "4"
+context = """Visual feedback loops read the previous frame; audio loops would need a one-block delay and are rarely wanted from a node graph."""
+decision = """Audio connections that would form a cycle are refused. Adding an effect while an audio node is selected wires the selected node into it and turns off the selected node's direct output; wiring any node into an effect does the same."""
+alternatives = [
+  "Allow feedback loops with a block delay.",
+]
+consequences = """Parallel chains need the source's OUT turned back on by hand."""
+overruled = false
+overrule_notes = ""

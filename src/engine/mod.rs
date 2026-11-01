@@ -6,6 +6,7 @@
 //! back over a second ring so it's freed on the UI thread. The callback never locks, never
 //! allocates and never frees.
 
+pub mod modprog;
 pub mod nodes;
 pub mod synth;
 pub mod fx;
@@ -26,6 +27,79 @@ const COMMANDS: usize = 1024;
 const TAP: usize = 1 << 15;
 /// Requested device buffer (frames). WASAPI shared mode may ignore it.
 const PREFERRED_BUFFER: u32 = 256;
+
+/// A node parameter: normalised 0..1, shown through `display`.
+pub struct ParamDesc {
+    pub name: &'static str,
+    pub default: f32,
+    pub display: fn(f32) -> String,
+}
+
+/// The built-in node types.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
+pub enum NodeKind {
+    Synth,
+    Filter,
+    Delay,
+    Reverb,
+    Drive,
+    Gain,
+}
+
+impl NodeKind {
+    pub const ALL: [NodeKind; 6] =
+        [NodeKind::Synth, NodeKind::Filter, NodeKind::Delay, NodeKind::Reverb, NodeKind::Drive, NodeKind::Gain];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            NodeKind::Synth => "Synth",
+            NodeKind::Filter => "Filter",
+            NodeKind::Delay => "Delay",
+            NodeKind::Reverb => "Reverb",
+            NodeKind::Drive => "Drive",
+            NodeKind::Gain => "Gain",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            NodeKind::Synth => "8-voice subtractive synth, played from MIDI.",
+            NodeKind::Filter => "Resonant low/band/high-pass.",
+            NodeKind::Delay => "Tempo-synced stereo delay, optional ping-pong.",
+            NodeKind::Reverb => "Freeverb-style room.",
+            NodeKind::Drive => "Saturation with a tone control.",
+            NodeKind::Gain => "Level and pan.",
+        }
+    }
+
+    pub fn params(self) -> &'static [ParamDesc] {
+        match self {
+            NodeKind::Synth => synth::PARAMS,
+            NodeKind::Filter => fx::FILTER_PARAMS,
+            NodeKind::Delay => fx::DELAY_PARAMS,
+            NodeKind::Reverb => fx::REVERB_PARAMS,
+            NodeKind::Drive => fx::DRIVE_PARAMS,
+            NodeKind::Gain => fx::GAIN_PARAMS,
+        }
+    }
+
+    /// Instruments take MIDI and no audio input.
+    pub fn instrument(self) -> bool {
+        self == NodeKind::Synth
+    }
+
+    /// Builds the processor (on the UI thread: this allocates).
+    pub fn create(self, sample_rate: f32) -> Box<dyn Processor> {
+        match self {
+            NodeKind::Synth => Box::new(synth::Synth::default()),
+            NodeKind::Filter => Box::new(fx::Filter::default()),
+            NodeKind::Delay => Box::new(fx::Delay::new(sample_rate)),
+            NodeKind::Reverb => Box::new(fx::Reverb::new(sample_rate)),
+            NodeKind::Drive => Box::new(fx::Drive::default()),
+            NodeKind::Gain => Box::new(fx::Gain::default()),
+        }
+    }
+}
 
 /// Timing and transport for one block.
 #[derive(Clone, Copy, Debug, Default)]
@@ -53,7 +127,19 @@ pub struct Routing {
     pub order: Vec<(usize, Vec<usize>)>,
     /// Slots summed into the device output.
     pub master: Vec<usize>,
+    /// Instruments and which MIDI input port (by `MidiQueue` port id) they hear; `None` = all.
+    pub midi: Vec<(usize, Option<u16>)>,
 }
+
+/// A MIDI channel message from a device callback, on its way to the audio thread.
+#[derive(Clone, Copy, Debug)]
+pub struct RtMidi {
+    pub port: u16,
+    pub msg: [u8; 3],
+}
+
+/// Lock-free multi-producer queue from MIDI input threads to the audio thread.
+pub type MidiQueue = Arc<crossbeam_queue::ArrayQueue<RtMidi>>;
 
 pub enum Command {
     Add { slot: usize, processor: Box<dyn Processor> },
@@ -65,6 +151,8 @@ pub enum Command {
     /// Join a Link session (the instance is created on the UI thread).
     LinkOn(Box<crate::link::Link>),
     LinkOff,
+    /// Modulation for bound audio parameters (`None` when nothing is bound).
+    Program(Option<Box<modprog::ModProgram>>),
 }
 
 /// Changes to the audio-thread transport. With Link on, these are pushed into the session.
@@ -80,6 +168,7 @@ enum Garbage {
     Processor(#[allow(dead_code)] Box<dyn Processor>),
     Routing(#[allow(dead_code)] Box<Routing>),
     Link(#[allow(dead_code)] Box<crate::link::Link>),
+    Program(#[allow(dead_code)] Box<modprog::ModProgram>),
 }
 
 /// The transport as last written by the audio thread: the beat at the start of the latest
@@ -178,6 +267,8 @@ pub struct Stats {
 
 /// The UI thread's handle on the engine.
 pub struct Engine {
+    /// MIDI for instruments; device callbacks push, the audio thread pops.
+    pub midi: MidiQueue,
     commands: Producer<Command>,
     garbage: Consumer<Garbage>,
     /// Mono copy of the output, for analysis.
@@ -225,7 +316,9 @@ impl Engine {
         stats.link_peers.store(u64::MAX, Ordering::Relaxed);
         let latency = Arc::new(AtomicU64::new(0));
 
+        let midi: MidiQueue = Arc::new(crossbeam_queue::ArrayQueue::new(4096));
         let mut rt = Rt::new(command_rx, garbage_tx, tap_tx, clock.clone(), stats.clone(), sample_rate as f32);
+        rt.midi = Some(midi.clone());
         let latency_out = latency.clone();
         let stream = device.build_output_stream(
             config,
@@ -242,6 +335,7 @@ impl Engine {
         // Let one callback run so the reported latency is real.
         std::thread::sleep(Duration::from_millis(60));
         Ok(Engine {
+            midi,
             commands,
             garbage,
             tap,
@@ -303,6 +397,8 @@ struct Rt {
     beats_per_bar: u32,
     link: Option<Box<crate::link::Link>>,
     link_edits: crate::link::AudioEdits,
+    program: Option<Box<modprog::ModProgram>>,
+    midi: Option<MidiQueue>,
 }
 
 impl Rt {
@@ -326,7 +422,11 @@ impl Rt {
             buffers: (0..MAX_NODES).map(|_| block()).collect(),
             scratch: block(),
             mix: block(),
-            routing: Box::new(Routing { order: Vec::with_capacity(MAX_NODES), master: Vec::with_capacity(MAX_NODES) }),
+            routing: Box::new(Routing {
+                order: Vec::with_capacity(MAX_NODES),
+                master: Vec::with_capacity(MAX_NODES),
+                midi: Vec::with_capacity(MAX_NODES),
+            }),
             beat: 0.0,
             seconds: 0.0,
             bpm: 120.0,
@@ -334,6 +434,8 @@ impl Rt {
             beats_per_bar: 4,
             link: None,
             link_edits: Default::default(),
+            program: None,
+            midi: None,
         }
     }
 
@@ -387,6 +489,11 @@ impl Rt {
                     self.link_edits = Default::default();
                     if let Some(old) = self.link.replace(link) {
                         let _ = self.garbage.push(Garbage::Link(old));
+                    }
+                }
+                Command::Program(p) => {
+                    if let Some(old) = std::mem::replace(&mut self.program, p) {
+                        let _ = self.garbage.push(Garbage::Program(old));
                     }
                 }
                 Command::LinkOff => {
@@ -460,6 +567,30 @@ impl Rt {
 
     fn process_block(&mut self, ctx: &Ctx) {
         let n = ctx.frames;
+        // MIDI for instruments (bounded so a flood can't stall the block).
+        if let Some(q) = &self.midi {
+            for _ in 0..256 {
+                let Some(ev) = q.pop() else { break };
+                for &(slot, port) in &self.routing.midi {
+                    if port.is_none_or(|p| p == ev.port) {
+                        if let Some(p) = &mut self.slots[slot] {
+                            p.midi(ev.msg, 0);
+                        }
+                    }
+                }
+            }
+        }
+        // Bound parameters follow their controls and modulators at this block's beat.
+        if let Some(mut program) = self.program.take() {
+            let clock = crate::modulation::Clock { beat: ctx.beat, seconds: self.seconds };
+            let slots = &mut self.slots;
+            program.run(clock, |slot, index, v| {
+                if let Some(p) = slots.get_mut(slot).and_then(|s| s.as_mut()) {
+                    p.set_param(index, v);
+                }
+            });
+            self.program = Some(program);
+        }
         for m in &mut self.mix {
             m[..n].fill(0.0);
         }
@@ -521,6 +652,68 @@ mod tests {
         }
     }
 
+    /// DSP cost: 8 synths x 8 held voices into delay and reverb, as a share of real time.
+    /// `cargo test --release bench_dsp -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_dsp() {
+        let (mut tx, rx) = RingBuffer::new(64);
+        let (gtx, _g) = RingBuffer::new(64);
+        let (ttx, _t) = RingBuffer::new(1 << 20);
+        let mut rt = Rt::new(rx, gtx, ttx, Arc::new(SharedClock::new()), Arc::default(), 48_000.0);
+        for s in 0..8 {
+            let mut synth = NodeKind::Synth.create(48_000.0);
+            synth.set_param(1, 0.6); // saws: the costliest oscillator path
+            for n in 0..8 {
+                synth.midi([0x90, 40 + n * 5 + s, 100], 0);
+            }
+            let _ = tx.push(Command::Add { slot: s as usize, processor: synth });
+        }
+        let _ = tx.push(Command::Add { slot: 8, processor: NodeKind::Delay.create(48_000.0) });
+        let _ = tx.push(Command::Add { slot: 9, processor: NodeKind::Reverb.create(48_000.0) });
+        let _ = tx.push(Command::Routing(Box::new(Routing {
+            order: (0..8).map(|s| (s, vec![])).chain([(8, (0..8).collect()), (9, vec![8])]).collect(),
+            master: vec![9],
+            midi: vec![],
+        })));
+        let mut out = vec![0.0; 2 * 512];
+        let blocks = 48_000 * 5 / 512;
+        let start = Instant::now();
+        for _ in 0..blocks {
+            rt.render(&mut out, 2, Instant::now());
+        }
+        let cpu = start.elapsed().as_secs_f64();
+        println!("64 voices + delay + reverb: {:.1}% of real time", cpu / 5.0 * 100.0);
+    }
+
+    /// A note pushed by a MIDI device thread reaches a routed synth and comes out of the mix;
+    /// a synth filtered to another port stays silent.
+    #[test]
+    fn midi_queue_plays_routed_instruments() {
+        let (mut tx, rx) = RingBuffer::new(16);
+        let (gtx, _g) = RingBuffer::new(16);
+        let (ttx, _t) = RingBuffer::new(1 << 16);
+        let mut rt = Rt::new(rx, gtx, ttx, Arc::new(SharedClock::new()), Arc::default(), 48_000.0);
+        let q: MidiQueue = Arc::new(crossbeam_queue::ArrayQueue::new(64));
+        rt.midi = Some(q.clone());
+        let _ = tx.push(Command::Add { slot: 3, processor: NodeKind::Synth.create(48_000.0) });
+        let _ = tx.push(Command::Add { slot: 4, processor: NodeKind::Synth.create(48_000.0) });
+        let _ = tx.push(Command::Routing(Box::new(Routing {
+            order: vec![(3, vec![]), (4, vec![])],
+            master: vec![3, 4],
+            midi: vec![(3, Some(1)), (4, Some(2))],
+        })));
+        let mut out = vec![0.0; 2 * 512];
+        rt.render(&mut out, 2, Instant::now());
+        assert!(out.iter().all(|s| *s == 0.0));
+        q.push(RtMidi { port: 1, msg: [0x90, 60, 110] }).unwrap();
+        rt.render(&mut out, 2, Instant::now());
+        rt.render(&mut out, 2, Instant::now());
+        assert!(out.iter().any(|s| s.abs() > 0.01), "port-1 synth sounds");
+        // Only slot 3 heard it.
+        assert!(rt.buffers[4][0].iter().all(|s| *s == 0.0));
+    }
+
     /// With Link on, the audio-thread transport follows another peer's tempo and start.
     #[test]
     fn audio_transport_follows_link() {
@@ -568,7 +761,7 @@ mod tests {
         let mut rt = Rt::new(rx, gtx, ttx, clock.clone(), Arc::default(), 48_000.0);
         let _ = tx.push(Command::Add { slot: 0, processor: Box::new(Dc(0.25)) });
         let _ = tx.push(Command::Add { slot: 1, processor: Box::new(Gain(2.0)) });
-        let _ = tx.push(Command::Routing(Box::new(Routing { order: vec![(0, vec![]), (1, vec![0])], master: vec![1] })));
+        let _ = tx.push(Command::Routing(Box::new(Routing { order: vec![(0, vec![]), (1, vec![0])], master: vec![1], midi: vec![] })));
         let _ = tx.push(Command::Transport(TransportCommand::Tempo(120.0)));
         let mut out = vec![0.0; 2 * 1200];
         let now = Instant::now();

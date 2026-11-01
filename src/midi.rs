@@ -42,10 +42,14 @@ pub struct MidiHub {
     sent: HashMap<(String, u8, u8), (u8, Instant)>,
     pending: HashMap<(String, u8, u8), u8>,
     clock: Arc<Mutex<ClockShared>>,
+    /// Instruments' MIDI goes straight from the device threads to the audio thread.
+    engine_midi: Option<crate::engine::MidiQueue>,
+    /// Stable small ids for input ports (instruments filter on these).
+    port_ids: HashMap<String, u16>,
 }
 
 impl MidiHub {
-    pub fn new() -> (Self, flume::Receiver<InEvent>) {
+    pub fn new(engine_midi: Option<crate::engine::MidiQueue>) -> (Self, flume::Receiver<InEvent>) {
         let (tx, rx) = flume::unbounded();
         let outputs: Outputs = Arc::default();
         let clock = Arc::new(Mutex::new(ClockShared::default()));
@@ -59,6 +63,8 @@ impl MidiHub {
             sent: HashMap::new(),
             pending: HashMap::new(),
             clock,
+            engine_midi,
+            port_ids: HashMap::new(),
         };
         (hub, rx)
     }
@@ -100,7 +106,15 @@ impl MidiHub {
         before != self.input_status
     }
 
-    fn open_input(&self, name: &str) -> Result<MidiInputConnection<()>, String> {
+    /// The id the audio thread knows this input port by.
+    pub fn port_id(&mut self, name: &str) -> u16 {
+        let next = self.port_ids.len() as u16;
+        *self.port_ids.entry(name.to_string()).or_insert(next)
+    }
+
+    fn open_input(&mut self, name: &str) -> Result<MidiInputConnection<()>, String> {
+        let port_id = self.port_id(name);
+        let engine = self.engine_midi.clone();
         let mut input = MidiInput::new("feedback").map_err(|e| e.to_string())?;
         input.ignore(Ignore::All);
         let port = input
@@ -115,6 +129,15 @@ impl MidiHub {
                 &port,
                 "feedback-in",
                 move |_, bytes, _| {
+                    if let (Some(q), Some(&status)) = (&engine, bytes.first()) {
+                        if (0x80..0xf0).contains(&status) {
+                            let mut msg = [0u8; 3];
+                            for (m, b) in msg.iter_mut().zip(bytes) {
+                                *m = *b;
+                            }
+                            let _ = q.push(crate::engine::RtMidi { port: port_id, msg });
+                        }
+                    }
                     if let Some(msg) = Message::parse(bytes) {
                         let _ = tx.send(InEvent { device: device.clone(), msg });
                     }
@@ -270,7 +293,7 @@ mod tests {
     #[test]
     #[ignore]
     fn ports() {
-        let (mut hub, rx) = super::MidiHub::new();
+        let (mut hub, rx) = super::MidiHub::new(None);
         hub.rescan(&[]);
         for (name, status) in &hub.input_status {
             println!("in  {name}: {status:?} -> out {:?}", hub.output_for(name));
