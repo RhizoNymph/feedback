@@ -5,6 +5,7 @@ use gpui_kit::component::input::{Input, InputState};
 
 use super::*;
 use crate::graph::{Param, valid_param_name};
+use crate::modulation::{ModKind, Trigger};
 
 const CARD_W: f32 = 168.0;
 const CARD_EDIT_W: f32 = 220.0;
@@ -130,9 +131,13 @@ impl FeedbackApp {
                     p.value[0] = if p.value[0] > 0.5 { 0.0 } else { 1.0 };
                     None
                 }
-                // Driven by the audio input, not the pointer.
+                // Converted to a slider on creation; never seen here.
                 ControlKind::Audio => None,
             };
+            let switched_on = matches!(p.kind, ControlKind::Button | ControlKind::Toggle) && p.value[0] > 0.5;
+            if switched_on {
+                self.fire_control_triggers(param);
+            }
             self.drag = mode.map(|mode| Drag::Control { param, mode });
             if let Some(mode) = mode {
                 // Sliders and pads jump to the click point.
@@ -141,6 +146,17 @@ impl FeedbackApp {
         }
         self.push_scene();
         cx.notify();
+    }
+
+    /// Fires every envelope triggered by this control. Called when a button is pressed or a
+    /// toggle turns on (MIDI will call it too).
+    pub(super) fn fire_control_triggers(&mut self, param: ParamId) {
+        let beat = self.beat_now();
+        for m in &mut self.graph.modulators {
+            if matches!(&m.kind, ModKind::Envelope(e) if e.trigger == Trigger::Control(param)) {
+                m.fired_at = Some(beat);
+            }
+        }
     }
 
     fn toggle_scope(&mut self, param: ParamId, cx: &mut Context<Self>) {

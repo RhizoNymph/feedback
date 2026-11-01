@@ -71,13 +71,8 @@ mod colors {
 }
 
 /// Which part of the graph is on screen. Control-domain nodes (modulators) show in every
-/// view; audio nodes arrive with the audio engine.
-#[derive(Clone, Copy, PartialEq)]
-enum GraphView {
-    All,
-    Visual,
-    Audio,
-}
+/// view; audio nodes arrive with the audio engine. Each view keeps its own layout.
+use crate::graph::View as GraphView;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Panel {
@@ -373,7 +368,8 @@ impl FeedbackApp {
             .nodes
             .iter()
             .filter(|n| {
-                let (x, y) = (n.pos[0] + px_, n.pos[1] + py_);
+                let p = n.pos_in(self.graph_view);
+                let (x, y) = (p[0] + px_, p[1] + py_);
                 x < w && x + NODE_W > 0.0 && y < h && y + node_h > 0.0
             })
             .map(|n| n.id)
@@ -546,7 +542,8 @@ impl FeedbackApp {
             None => (NODE_W, HEADER_H + ph / 2.0),
             Some(i) => (0.0, HEADER_H + ph * (i + 1) as f32 / (node.port_count() + 1) as f32),
         };
-        Some(point(px(node.pos[0] + x), px(node.pos[1] + y)) + self.pan)
+        let p = node.pos_in(self.graph_view);
+        Some(point(px(p[0] + x), px(p[1] + y)) + self.pan)
     }
 
     fn local(&self, window_pos: Point<Pixels>) -> Point<Pixels> {
@@ -566,7 +563,7 @@ impl FeedbackApp {
                 let pos = local - *grab - self.pan;
                 let id = *id;
                 if let Some(node) = self.graph.node_mut(id) {
-                    node.pos = [f32::from(pos.x), f32::from(pos.y)];
+                    node.set_pos_in(self.graph_view, [f32::from(pos.x), f32::from(pos.y)]);
                 }
             }
             Some(Drag::Wire { mouse, .. }) => *mouse = local,
@@ -592,7 +589,7 @@ impl FeedbackApp {
                 let pos = local - *grab - self.pan;
                 let id = *id;
                 if let Some(m) = self.graph.modulator_mut(id) {
-                    m.pos = [f32::from(pos.x), f32::from(pos.y)];
+                    m.set_pos_in(self.graph_view, [f32::from(pos.x), f32::from(pos.y)]);
                 }
             }
             Some(Drag::ModWire { mouse, .. }) => *mouse = position,
@@ -630,6 +627,18 @@ impl FeedbackApp {
                     p.value = [0.0, 0.0];
                 }
                 self.push_scene();
+                cx.notify();
+            }
+            // The window-level mouse-up runs before the control bar's own handlers, so a
+            // modulation wire is dropped on whatever card or modulator is hovered here.
+            Some(Drag::ModWire { from, mouse }) => {
+                let target = (self.hover_param, self.hover_mod.filter(|m| *m != from));
+                self.drag = Some(Drag::ModWire { from, mouse });
+                match target {
+                    (Some(param), _) => self.drop_mod_wire(param, cx),
+                    (None, Some(m)) => self.drop_mod_wire_on_mod(m, cx),
+                    (None, None) => self.drag = None,
+                }
                 cx.notify();
             }
             Some(_) => cx.notify(),
@@ -752,7 +761,8 @@ impl FeedbackApp {
         } else {
             colors::BORDER
         };
-        let pos = point(px(node.pos[0]), px(node.pos[1])) + self.pan;
+        let p = node.pos_in(self.graph_view);
+        let pos = point(px(p[0]), px(p[1])) + self.pan;
         let ports = node.port_count();
         let inputs = node.inputs;
 
@@ -886,7 +896,10 @@ impl FeedbackApp {
                     let node_pos = this
                         .graph
                         .node(id)
-                        .map(|n| point(px(n.pos[0]), px(n.pos[1])) + this.pan)
+                        .map(|n| {
+                            let p = n.pos_in(this.graph_view);
+                            point(px(p[0]), px(p[1])) + this.pan
+                        })
                         .unwrap_or_default();
                     this.drag = Some(Drag::Node { id, grab: local - node_pos });
                 }),

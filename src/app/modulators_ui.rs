@@ -245,7 +245,8 @@ impl FeedbackApp {
     /// Port centre in graph-local coordinates.
     fn mod_port_pos(&self, id: NodeId) -> Option<Point<Pixels>> {
         let m = self.graph.modulator(id)?;
-        Some(point(px(m.pos[0] + NODE_W), px(m.pos[1] + HEADER_H + PLOT_H / 2.0)) + self.pan)
+        let p = m.pos_in(self.graph_view);
+        Some(point(px(p[0] + NODE_W), px(p[1] + HEADER_H + PLOT_H / 2.0)) + self.pan)
     }
 
     /// Finishes a modulation wire dropped on another modulator: it drives that one's amount.
@@ -311,7 +312,8 @@ impl FeedbackApp {
         } else {
             colors::BORDER
         };
-        let pos = point(px(m.pos[0]), px(m.pos[1])) + self.pan;
+        let p = m.pos_in(self.graph_view);
+        let pos = point(px(p[0]), px(p[1])) + self.pan;
         let targets = self.graph.params.iter().filter(|p| p.mods.iter().any(|r| r.source == id)).count()
             + self.graph.modulators.iter().filter(|o| o.mods.iter().any(|r| r.source == id)).count();
         let plot = self.plot_for(m);
@@ -454,7 +456,10 @@ impl FeedbackApp {
                     let node_pos = this
                         .graph
                         .modulator(id)
-                        .map(|m| point(px(m.pos[0]), px(m.pos[1])) + this.pan)
+                        .map(|m| {
+                            let p = m.pos_in(this.graph_view);
+                            point(px(p[0]), px(p[1])) + this.pan
+                        })
                         .unwrap_or_default();
                     this.drag = Some(Drag::ModNode { id, grab: local - node_pos });
                     cx.notify();
@@ -546,27 +551,35 @@ impl FeedbackApp {
                 let trigger = match e.trigger {
                     Trigger::Manual => "manual".to_string(),
                     Trigger::Every(n) => format!("every {}", beats_label(n, bpb)),
+                    Trigger::Control(p) => {
+                        format!("on {}", self.graph.param(p).map_or("?", |p| p.name.as_str()))
+                    }
                 };
+                // Manual, every N beats, then each button or toggle control.
+                let options: Vec<Trigger> = ENVELOPE_TRIGGERS
+                    .iter()
+                    .map(|t| t.map_or(Trigger::Manual, Trigger::Every))
+                    .chain(
+                        self.graph
+                            .params
+                            .iter()
+                            .filter(|p| matches!(p.kind, ControlKind::Button | ControlKind::Toggle))
+                            .map(|p| Trigger::Control(p.id)),
+                    )
+                    .collect();
                 let mut chips = vec![toggle(
                     "trig",
                     trigger,
-                    false,
+                    matches!(e.trigger, Trigger::Control(_)),
                     cx,
-                    Box::new(|m| {
+                    Box::new(move |m| {
                         if let ModKind::Envelope(e) = &mut m.kind {
-                            let current = match e.trigger {
-                                Trigger::Manual => None,
-                                Trigger::Every(n) => Some(n),
-                            };
-                            let i = ENVELOPE_TRIGGERS.iter().position(|t| *t == current).unwrap_or(0);
-                            e.trigger = match ENVELOPE_TRIGGERS[(i + 1) % ENVELOPE_TRIGGERS.len()] {
-                                None => Trigger::Manual,
-                                Some(n) => Trigger::Every(n),
-                            };
+                            let i = options.iter().position(|t| *t == e.trigger).unwrap_or(0);
+                            e.trigger = options[(i + 1) % options.len()];
                         }
                     }),
                 )];
-                if e.trigger == Trigger::Manual {
+                if !matches!(e.trigger, Trigger::Every(_)) {
                     chips.push(
                         chip(format!("mod-{id}-fire"), "FIRE".into(), true)
                             .on_mouse_down(

@@ -21,7 +21,11 @@ pub const SHADER_DIR: &str = "shaders";
 pub struct Node {
     pub id: NodeId,
     pub name: String,
+    /// Position in the ALL view.
     pub pos: [f32; 2],
+    /// Positions in the VISUAL/AUDIO views, where the node has been moved there.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub view_pos: HashMap<View, [f32; 2]>,
     pub inputs: [Option<NodeId>; MAX_INPUTS],
     /// Shader file relative to the project directory.
     pub shader: PathBuf,
@@ -35,7 +39,37 @@ pub struct Node {
     pub dirty: bool,
 }
 
+/// A filtered view of the graph. Each keeps its own node layout.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub enum View {
+    All,
+    Visual,
+    Audio,
+}
+
+/// Where a node sits in `view`: its own position there if it has been moved in that view,
+/// otherwise its ALL-view position.
+pub fn pos_in(pos: [f32; 2], view_pos: &HashMap<View, [f32; 2]>, view: View) -> [f32; 2] {
+    if view == View::All { pos } else { view_pos.get(&view).copied().unwrap_or(pos) }
+}
+
+pub fn set_pos_in(pos: &mut [f32; 2], view_pos: &mut HashMap<View, [f32; 2]>, view: View, to: [f32; 2]) {
+    if view == View::All {
+        *pos = to;
+    } else {
+        view_pos.insert(view, to);
+    }
+}
+
 impl Node {
+    pub fn pos_in(&self, view: View) -> [f32; 2] {
+        pos_in(self.pos, &self.view_pos, view)
+    }
+
+    pub fn set_pos_in(&mut self, view: View, to: [f32; 2]) {
+        set_pos_in(&mut self.pos, &mut self.view_pos, view, to);
+    }
+
     /// Number of input ports to show: the highest `iChannelN` the shader mentions, at least one.
     pub fn port_count(&self) -> usize {
         let used = (0..MAX_INPUTS)
@@ -231,6 +265,7 @@ impl Graph {
             shader: PathBuf::from(SHADER_DIR).join(format!("{name}.glsl")),
             name,
             pos,
+            view_pos: HashMap::new(),
             inputs: [None; MAX_INPUTS],
             source: Arc::new(source.to_string()),
             rev: 1,
@@ -311,6 +346,13 @@ impl Graph {
 
     pub fn remove_param(&mut self, id: ParamId) {
         self.params.retain(|p| p.id != id);
+        for m in &mut self.modulators {
+            if let ModKind::Envelope(e) = &mut m.kind {
+                if e.trigger == crate::modulation::Trigger::Control(id) {
+                    e.trigger = crate::modulation::Trigger::Manual;
+                }
+            }
+        }
     }
 
     /// Include or exclude one node from a param's scope.
@@ -531,6 +573,20 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn views_keep_their_own_layout() {
+        let mut g = Graph::starter();
+        let id = g.nodes[0].id;
+        let all = g.nodes[0].pos;
+        g.node_mut(id).unwrap().set_pos_in(View::Visual, [500.0, 7.0]);
+        let json = serde_json::to_string(&g).unwrap();
+        let g: Graph = serde_json::from_str(&json).unwrap();
+        let n = g.node(id).unwrap();
+        assert_eq!(n.pos_in(View::All), all);
+        assert_eq!(n.pos_in(View::Visual), [500.0, 7.0]);
+        assert_eq!(n.pos_in(View::Audio), all, "unmoved in AUDIO: falls back to ALL");
+    }
 
     /// Projects saved before modulators existed stored audio bands on the param itself.
     #[test]

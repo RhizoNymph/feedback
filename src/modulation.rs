@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::audio::Band;
-use crate::graph::{NodeId, Param};
+use crate::graph::{NodeId, Param, View};
 
 /// Tempo and meter, saved with the project.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -166,6 +166,8 @@ pub enum Trigger {
     Manual,
     /// Retriggers every N beats.
     Every(f32),
+    /// Fires when a button or toggle control turns on (by mouse, or MIDI later).
+    Control(crate::graph::ParamId),
 }
 
 /// ADSR with a fixed gate length. All times are in beats, so envelopes follow the tempo.
@@ -298,7 +300,10 @@ impl ModKind {
 pub struct Modulator {
     pub id: NodeId,
     pub name: String,
+    /// Position in the ALL view; see `graph::pos_in`.
     pub pos: [f32; 2],
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub view_pos: HashMap<View, [f32; 2]>,
     pub kind: ModKind,
     /// Output gain, 0..1. Other modulators can be routed onto it.
     #[serde(default = "one")]
@@ -317,7 +322,15 @@ fn one() -> f32 {
 
 impl Modulator {
     pub fn new(id: NodeId, name: String, pos: [f32; 2], kind: ModKind) -> Self {
-        Self { id, name, pos, kind, amount: 1.0, mods: Vec::new(), fired_at: None }
+        Self { id, name, pos, view_pos: HashMap::new(), kind, amount: 1.0, mods: Vec::new(), fired_at: None }
+    }
+
+    pub fn pos_in(&self, view: View) -> [f32; 2] {
+        crate::graph::pos_in(self.pos, &self.view_pos, view)
+    }
+
+    pub fn set_pos_in(&mut self, view: View, to: [f32; 2]) {
+        crate::graph::set_pos_in(&mut self.pos, &mut self.view_pos, view, to);
     }
 
     /// Output at `clock`: -1..1 when bipolar, otherwise 0..1. `band_levels` holds the current
@@ -328,7 +341,7 @@ impl Modulator {
             ModKind::Envelope(e) => {
                 let since = match e.trigger {
                     Trigger::Every(n) => clock.beat.rem_euclid(n.max(1e-3) as f64),
-                    Trigger::Manual => match self.fired_at {
+                    Trigger::Manual | Trigger::Control(_) => match self.fired_at {
                         Some(at) => clock.beat - at,
                         None => return 0.0,
                     },
@@ -365,7 +378,7 @@ impl Modulator {
             },
             ModKind::Envelope(e) => match e.trigger {
                 Trigger::Every(n) => n as f64,
-                Trigger::Manual => {
+                Trigger::Manual | Trigger::Control(_) => {
                     let len = (e.length() * 1.25).max(0.25) as f64;
                     let start = self.fired_at.unwrap_or(clock.beat - len);
                     return Some((start, len));

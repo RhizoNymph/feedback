@@ -53,6 +53,9 @@ The toolbar's transport is the clock for everything: shaders, modulators and (la
 - The counter shows `bar.beat.sixteenth`, with a dot per beat.
 - Shaders get `iBPM`, `iBeat` (beats since restart, fractional) and `iBar` (bars, fractional).
 - Tempo and meter are saved in `project.json`.
+- **LINK** joins an Ableton Link session (Live, Resolume, and others on the same network).
+  Tempo, beat and play/stop are shared both ways; the button shows how many peers are
+  connected. Visuals run 33 ms ahead of the Link clock to make up for display latency.
 
 ## Modulators
 
@@ -63,11 +66,14 @@ library, then drag a modulator's teal **●** output onto any control card to ro
   - **LFO:** sine, triangle, saw, ramp or square, synced to the beat (1/32 note to 32 bars)
     or free in Hz, with phase offset.
   - **Envelope:** ADSR plus a gate length (H), all in beats so it follows the tempo. It
-    retriggers every N beats, or on **FIRE** in manual mode.
+    retriggers every N beats, on **FIRE**, or when a Button or Toggle control turns on
+    (cycle the trigger chip to `on <control>`).
   - **Steps:** a step sequencer. Click or drag in its plot to draw the steps.
   - **Random:** sample-and-hold noise, with glide between values.
-  - **Audio band:** follows a frequency band of the audio input, like the audio band
-    control, but can push any control.
+  - **Audio band:** follows a frequency band of the audio input.
+- **Amount:** every modulator has an `amt` chip (output level). Drop another modulator's
+  output on a modulator to drive its amount, e.g. a slow LFO swelling a fast one. Routes that
+  would loop back are refused.
 - **Settings:** click a chip to cycle it (shape, sync/free, trigger, ±1/0–1 range); drag a
   numeric chip sideways to change it.
 - **Routing:** the control card gets a chip per route, such as `lfo1 +50%`. Drag the chip
@@ -77,7 +83,9 @@ library, then drag a modulator's teal **●** output onto any control card to ro
   it, and the footer reads `base → modulated`. Hovering a modulator outlines the controls it
   drives, and hovering a control outlines the modulators feeding it.
 - **Export:** modulators are pure functions of the beat, so exports reproduce them exactly.
-  Hand-fired envelopes aren't recorded yet and stay silent in exports.
+  Hand-fired and control-fired envelopes aren't recorded yet and stay silent in exports.
+- **Views:** ALL, VISUAL and AUDIO each keep their own node layout; moving a node in one view
+  doesn't move it in the others.
 
 ## Library
 
@@ -95,9 +103,10 @@ The audio card at the start of the control bar takes input from **Mic** (the def
 device) or **File…** (wav, mp3, flac, ogg, aac/m4a and more). A file plays through the default
 output with play/pause, loop and seek.
 
-- **Audio band** controls follow the level of a frequency range. New ones cycle through bass,
-  lowmid, mid, high and air. ✎ edits the band, gain, smoothing and output min/max. While a
-  band is open for editing, you can also drag across the spectrum to set its range.
+- **Audio band** (in *Add control*) adds a slider driven by an Audio band modulator at 100%
+  depth, so it follows the level of a frequency range between its min and max. New ones cycle
+  through bass, lowmid, mid, high and air. Tune the band on the modulator node; with an Audio
+  band modulator selected you can also drag across the spectrum to set its range.
 - **`iAudio`** is a texture available to every shader, laid out Shadertoy-style: row 0
   (`y = 0.25`) is the spectrum, linear from 0 to about 12 kHz, and row 1 (`y = 0.75`) is the
   waveform. See the Audio presets.
@@ -144,3 +153,12 @@ sampler2D iAudio;                                         // spectrum (y=0.25) +
   back, and handed to gpui as images. Readback is never larger than the view's on-screen size
   or the project resolution. On an RTX 3050 Ti the default scene runs at a steady 60 fps.
 - GLSL is compiled with naga's GLSL frontend, so errors are reported per line.
+
+## Performance
+
+- Frames are pipelined: the GPU renders the next frame while the previous one is copied out
+  for display, so previews are one frame behind.
+- Only nodes that something on screen depends on are rendered (visible previews, the BG/PANE
+  views and their inputs). A node scrolled off screen that feeds nothing visible pauses.
+- `FEEDBACK_STATS=1` logs fps and render-thread time every two seconds.
+- Benchmarks (ignored tests): `cargo test --release bench_ -- --ignored --nocapture`.

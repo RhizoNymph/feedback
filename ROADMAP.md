@@ -39,18 +39,26 @@ Three principles follow from that:
 
 ## Phase 1: Transport and modulation
 
-Status (2026-10-31): first pass implemented.
+Status (2026-10-31): **complete** (branch `phase-1-transport-modulation`).
 
-- **Done:** transport (play/stop, restart, typed and tapped BPM, meter, counter),
-  `iBPM`/`iBeat`/`iBar`, and modulator nodes (LFO, envelope, steps, random, audio band) routed
-  onto any control with per-route depth.
+- **Transport:** play/stop, restart, typed and tapped BPM, meter, bar counter,
+  `iBPM`/`iBeat`/`iBar`.
+- **Modulator nodes:** LFO, envelope, steps, random and audio band, routed onto any control
+  with per-route depth, and onto each other's amount (ADR-15).
   - The UI shows base and modulated values.
   - Export evaluates modulators at exact frame times.
-  - The ALL/VISUAL/AUDIO view filter is in.
-  - GPU tests check the uniforms and the modulated value reach the shader.
-- **Not yet:** Ableton Link, per-view node positions, modulators modulating modulators,
-  migrating audio band controls onto the audio-band modulator, and envelopes triggered by a
-  control or note (manual FIRE and every-N-beats only).
+- **Envelope triggers:** manual FIRE, every N beats, or a button/toggle control. Note
+  triggers come with MIDI in Phase 2.
+- **Audio band controls** are now sliders driven by an audio-band modulator; old projects are
+  migrated (ADR-14).
+- **Ableton Link:** vendored and built without CMake (ADR-11 to ADR-13). Checking it
+  against Live is UA-1.
+- **ALL/VISUAL/AUDIO views,** each with its own node layout.
+- **Performance pass** (ADR-9, ADR-10): pipelined GPU readback, and cooking only what's on
+  screen. The 38-preset 1080p benchmark went from 30 to 60 fps.
+- **Tests:** GPU tests check the uniforms and modulated values reach the shader; Link is
+  tested peer-to-peer in-process.
+- **Deferred:** FU-1 to FU-4.
 
 The base everything else builds on. MIDI mappings, plugin automation and recording all target
 what this phase creates, so it comes first.
