@@ -25,6 +25,8 @@ unsafe extern "C" {
     fn abl_link_create_session_state() -> AblSessionState;
     fn abl_link_destroy_session_state(state: AblSessionState);
     fn abl_link_capture_app_session_state(link: AblLink, state: AblSessionState);
+    fn abl_link_capture_audio_session_state(link: AblLink, state: AblSessionState);
+    fn abl_link_commit_audio_session_state(link: AblLink, state: AblSessionState);
     fn abl_link_commit_app_session_state(link: AblLink, state: AblSessionState);
     fn abl_link_tempo(state: AblSessionState) -> f64;
     fn abl_link_set_tempo(state: AblSessionState, bpm: f64, at_time: i64);
@@ -111,6 +113,51 @@ impl Link {
             abl_link_commit_app_session_state(self.link, self.state);
         }
     }
+}
+
+/// Calls made from the audio thread: Link's audio-thread session functions are realtime-safe
+/// (no locks, no allocation).
+impl Link {
+    /// The session at `at` (Link micros) with any pending edits applied, as seen from the
+    /// audio thread.
+    pub fn audio_update(&mut self, at: i64, quantum: f64, edits: AudioEdits) -> Snapshot {
+        unsafe {
+            abl_link_capture_audio_session_state(self.link, self.state);
+            let mut commit = false;
+            if let Some(bpm) = edits.tempo {
+                abl_link_set_tempo(self.state, bpm, at);
+                commit = true;
+            }
+            if let Some(playing) = edits.playing {
+                abl_link_set_is_playing(self.state, playing, at as u64);
+                if playing {
+                    abl_link_request_beat_at_start_playing_time(self.state, 0.0, quantum);
+                }
+                commit = true;
+            }
+            if edits.restart {
+                abl_link_request_beat_at_time(self.state, 0.0, at, quantum);
+                commit = true;
+            }
+            if commit {
+                abl_link_commit_audio_session_state(self.link, self.state);
+            }
+            Snapshot {
+                tempo: abl_link_tempo(self.state),
+                beat: abl_link_beat_at_time(self.state, at, quantum),
+                playing: abl_link_is_playing(self.state),
+                peers: abl_link_num_peers(self.link),
+            }
+        }
+    }
+}
+
+/// User changes to push into the session on the next audio block.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct AudioEdits {
+    pub tempo: Option<f64>,
+    pub playing: Option<bool>,
+    pub restart: bool,
 }
 
 impl Drop for Link {

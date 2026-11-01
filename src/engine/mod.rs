@@ -1,0 +1,590 @@
+//! The real-time audio engine.
+//!
+//! One output stream runs for the life of the app. The audio thread owns a table of node
+//! processors and a routing order; the UI thread changes them only by sending commands over a
+//! lock-free ring. Anything the audio thread replaces (old processors, old routing) is sent
+//! back over a second ring so it's freed on the UI thread. The callback never locks, never
+//! allocates and never frees.
+
+pub mod nodes;
+pub mod synth;
+pub mod fx;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, anyhow};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use rtrb::{Consumer, Producer, RingBuffer};
+
+/// Frames processed per internal block; device buffers are split into blocks of at most this.
+pub const MAX_BLOCK: usize = 512;
+/// Node slots on the audio thread (preallocated).
+pub const MAX_NODES: usize = 128;
+const COMMANDS: usize = 1024;
+const TAP: usize = 1 << 15;
+/// Requested device buffer (frames). WASAPI shared mode may ignore it.
+const PREFERRED_BUFFER: u32 = 256;
+
+/// Timing and transport for one block.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Ctx {
+    pub sample_rate: f32,
+    pub frames: usize,
+    /// Transport at the first frame of the block.
+    pub beat: f64,
+    pub bpm: f64,
+    pub playing: bool,
+}
+
+/// A node's DSP. Planar stereo in and out; `input` is the sum of the node's inputs.
+pub trait Processor: Send {
+    fn process(&mut self, ctx: &Ctx, input: [&[f32]; 2], out: [&mut [f32]; 2]);
+    /// A normalised (0..1) parameter value.
+    fn set_param(&mut self, _index: u32, _value: f32) {}
+    /// A raw MIDI channel message at `offset` frames into the next block.
+    fn midi(&mut self, _msg: [u8; 3], _offset: usize) {}
+}
+
+/// Processing order: each entry renders one slot from the sum of its input slots.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Routing {
+    pub order: Vec<(usize, Vec<usize>)>,
+    /// Slots summed into the device output.
+    pub master: Vec<usize>,
+}
+
+pub enum Command {
+    Add { slot: usize, processor: Box<dyn Processor> },
+    Remove { slot: usize },
+    Routing(Box<Routing>),
+    Param { slot: usize, index: u32, value: f32 },
+    Midi { slot: usize, msg: [u8; 3] },
+    Transport(TransportCommand),
+    /// Join a Link session (the instance is created on the UI thread).
+    LinkOn(Box<crate::link::Link>),
+    LinkOff,
+}
+
+/// Changes to the audio-thread transport. With Link on, these are pushed into the session.
+#[derive(Clone, Copy, Debug)]
+pub enum TransportCommand {
+    Play(bool),
+    Restart,
+    Tempo(f64),
+    BeatsPerBar(u32),
+}
+
+enum Garbage {
+    Processor(#[allow(dead_code)] Box<dyn Processor>),
+    Routing(#[allow(dead_code)] Box<Routing>),
+    Link(#[allow(dead_code)] Box<crate::link::Link>),
+}
+
+/// The transport as last written by the audio thread: the beat at the start of the latest
+/// block and the moment that block will be heard. A seqlock, so readers never block it.
+pub struct SharedClock {
+    seq: AtomicU64,
+    beat: AtomicU64,
+    seconds: AtomicU64,
+    bpm: AtomicU64,
+    playing: AtomicBool,
+    /// Nanoseconds after `epoch` when the block's first frame reaches the speakers.
+    heard_at: AtomicU64,
+    epoch: Instant,
+}
+
+/// A consistent read of `SharedClock`.
+#[derive(Clone, Copy, Debug)]
+pub struct ClockSample {
+    pub beat: f64,
+    pub seconds: f64,
+    pub bpm: f64,
+    pub playing: bool,
+    pub heard_at: Instant,
+}
+
+impl ClockSample {
+    /// Transport position for what is being heard at `at`.
+    pub fn at(&self, at: Instant) -> (f64, f64) {
+        if !self.playing {
+            return (self.beat, self.seconds);
+        }
+        let dt = if at >= self.heard_at {
+            (at - self.heard_at).as_secs_f64()
+        } else {
+            -(self.heard_at - at).as_secs_f64()
+        };
+        (self.beat + dt * self.bpm / 60.0, self.seconds + dt)
+    }
+}
+
+impl SharedClock {
+    fn new() -> Self {
+        Self {
+            seq: AtomicU64::new(0),
+            beat: AtomicU64::new(0),
+            seconds: AtomicU64::new(0),
+            bpm: AtomicU64::new(120f64.to_bits()),
+            playing: AtomicBool::new(false),
+            heard_at: AtomicU64::new(0),
+            epoch: Instant::now(),
+        }
+    }
+
+    fn write(&self, beat: f64, seconds: f64, bpm: f64, playing: bool, heard_at: Instant) {
+        self.seq.fetch_add(1, Ordering::AcqRel);
+        self.beat.store(beat.to_bits(), Ordering::Relaxed);
+        self.seconds.store(seconds.to_bits(), Ordering::Relaxed);
+        self.bpm.store(bpm.to_bits(), Ordering::Relaxed);
+        self.playing.store(playing, Ordering::Relaxed);
+        let ns = heard_at.saturating_duration_since(self.epoch).as_nanos() as u64;
+        self.heard_at.store(ns, Ordering::Relaxed);
+        self.seq.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn read(&self) -> ClockSample {
+        loop {
+            let s1 = self.seq.load(Ordering::Acquire);
+            if s1 % 2 == 1 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let sample = ClockSample {
+                beat: f64::from_bits(self.beat.load(Ordering::Relaxed)),
+                seconds: f64::from_bits(self.seconds.load(Ordering::Relaxed)),
+                bpm: f64::from_bits(self.bpm.load(Ordering::Relaxed)),
+                playing: self.playing.load(Ordering::Relaxed),
+                heard_at: self.epoch + Duration::from_nanos(self.heard_at.load(Ordering::Relaxed)),
+            };
+            if self.seq.load(Ordering::Acquire) == s1 {
+                return sample;
+            }
+        }
+    }
+}
+
+/// Stats the audio thread publishes for the UI.
+#[derive(Default)]
+pub struct Stats {
+    /// Worst callback time as a fraction of its deadline, in thousandths, since last read.
+    pub load_permille: AtomicU32,
+    /// Callbacks that ran out of time since start.
+    pub overruns: AtomicU64,
+    /// Link peers, or u64::MAX when Link is off.
+    pub link_peers: AtomicU64,
+}
+
+/// The UI thread's handle on the engine.
+pub struct Engine {
+    commands: Producer<Command>,
+    garbage: Consumer<Garbage>,
+    /// Mono copy of the output, for analysis.
+    pub tap: Consumer<f32>,
+    pub clock: Arc<SharedClock>,
+    pub stats: Arc<Stats>,
+    pub sample_rate: u32,
+    pub device_name: String,
+    /// Device buffer plus the output latency the device reports.
+    pub latency: Duration,
+    free_slots: Vec<usize>,
+    _stream: cpal::Stream,
+}
+
+impl Engine {
+    /// Opens the default output device (or the named one).
+    pub fn start(device_name: Option<&str>) -> Result<Engine> {
+        let host = cpal::default_host();
+        let device = match device_name {
+            Some(name) => host
+                .output_devices()?
+                .find(|d| d.description().map(|n| n.to_string()).ok().as_deref() == Some(name))
+                .ok_or_else(|| anyhow!("output device {name} not found"))?,
+            None => host.default_output_device().ok_or_else(|| anyhow!("no audio output device"))?,
+        };
+        let name = device.description().map(|d| d.to_string()).unwrap_or_else(|_| "output".into());
+        let supported = device.default_output_config()?;
+        if supported.sample_format() != cpal::SampleFormat::F32 {
+            return Err(anyhow!("unsupported output sample format {}", supported.sample_format()));
+        }
+        let mut config = supported.config();
+        if let cpal::SupportedBufferSize::Range { min, max } = supported.buffer_size() {
+            if (*min..=*max).contains(&PREFERRED_BUFFER) {
+                config.buffer_size = cpal::BufferSize::Fixed(PREFERRED_BUFFER);
+            }
+        }
+        let channels = config.channels as usize;
+        let sample_rate = config.sample_rate;
+
+        let (commands, command_rx) = RingBuffer::new(COMMANDS);
+        let (garbage_tx, garbage) = RingBuffer::new(COMMANDS);
+        let (tap_tx, tap) = RingBuffer::new(TAP);
+        let clock = Arc::new(SharedClock::new());
+        let stats = Arc::new(Stats::default());
+        stats.link_peers.store(u64::MAX, Ordering::Relaxed);
+        let latency = Arc::new(AtomicU64::new(0));
+
+        let mut rt = Rt::new(command_rx, garbage_tx, tap_tx, clock.clone(), stats.clone(), sample_rate as f32);
+        let latency_out = latency.clone();
+        let stream = device.build_output_stream(
+            config,
+            move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                let ts = info.timestamp();
+                let ahead = ts.playback.duration_since(ts.callback);
+                latency_out.store(ahead.as_nanos() as u64, Ordering::Relaxed);
+                rt.render(out, channels, Instant::now() + ahead);
+            },
+            |e| eprintln!("audio output error: {e}"),
+            None,
+        )?;
+        stream.play()?;
+        // Let one callback run so the reported latency is real.
+        std::thread::sleep(Duration::from_millis(60));
+        Ok(Engine {
+            commands,
+            garbage,
+            tap,
+            clock,
+            stats,
+            sample_rate,
+            device_name: name,
+            latency: Duration::from_nanos(latency.load(Ordering::Relaxed)),
+            free_slots: (0..MAX_NODES).rev().collect(),
+            _stream: stream,
+        })
+    }
+
+    pub fn send(&mut self, command: Command) {
+        if self.commands.push(command).is_err() {
+            eprintln!("audio command queue full; dropped a command");
+        }
+        self.collect_garbage();
+    }
+
+    /// Installs a processor; returns its slot.
+    pub fn add(&mut self, processor: Box<dyn Processor>) -> Option<usize> {
+        let slot = self.free_slots.pop()?;
+        self.send(Command::Add { slot, processor });
+        Some(slot)
+    }
+
+    pub fn remove(&mut self, slot: usize) {
+        self.send(Command::Remove { slot });
+        self.free_slots.push(slot);
+    }
+
+    /// Frees whatever the audio thread handed back. Called on every send and every frame.
+    pub fn collect_garbage(&mut self) {
+        while let Ok(g) = self.garbage.pop() {
+            drop(g);
+        }
+    }
+}
+
+/// Audio-thread state.
+struct Rt {
+    commands: Consumer<Command>,
+    garbage: Producer<Garbage>,
+    tap: Producer<f32>,
+    clock: Arc<SharedClock>,
+    stats: Arc<Stats>,
+    sample_rate: f32,
+    slots: Vec<Option<Box<dyn Processor>>>,
+    buffers: Vec<[Vec<f32>; 2]>,
+    scratch: [Vec<f32>; 2],
+    mix: [Vec<f32>; 2],
+    routing: Box<Routing>,
+    // Transport.
+    beat: f64,
+    seconds: f64,
+    bpm: f64,
+    playing: bool,
+    beats_per_bar: u32,
+    link: Option<Box<crate::link::Link>>,
+    link_edits: crate::link::AudioEdits,
+}
+
+impl Rt {
+    fn new(
+        commands: Consumer<Command>,
+        garbage: Producer<Garbage>,
+        tap: Producer<f32>,
+        clock: Arc<SharedClock>,
+        stats: Arc<Stats>,
+        sample_rate: f32,
+    ) -> Self {
+        let block = || [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]];
+        Self {
+            commands,
+            garbage,
+            tap,
+            clock,
+            stats,
+            sample_rate,
+            slots: (0..MAX_NODES).map(|_| None).collect(),
+            buffers: (0..MAX_NODES).map(|_| block()).collect(),
+            scratch: block(),
+            mix: block(),
+            routing: Box::new(Routing { order: Vec::with_capacity(MAX_NODES), master: Vec::with_capacity(MAX_NODES) }),
+            beat: 0.0,
+            seconds: 0.0,
+            bpm: 120.0,
+            playing: true,
+            beats_per_bar: 4,
+            link: None,
+            link_edits: Default::default(),
+        }
+    }
+
+    fn apply_commands(&mut self) {
+        // Bounded, so a flood of commands can't stall the callback.
+        for _ in 0..COMMANDS {
+            let Ok(cmd) = self.commands.pop() else { break };
+            match cmd {
+                Command::Add { slot, processor } => {
+                    if let Some(old) = self.slots[slot].replace(processor) {
+                        let _ = self.garbage.push(Garbage::Processor(old));
+                    }
+                }
+                Command::Remove { slot } => {
+                    if let Some(old) = self.slots[slot].take() {
+                        let _ = self.garbage.push(Garbage::Processor(old));
+                    }
+                }
+                Command::Routing(r) => {
+                    let old = std::mem::replace(&mut self.routing, r);
+                    let _ = self.garbage.push(Garbage::Routing(old));
+                }
+                Command::Param { slot, index, value } => {
+                    if let Some(p) = &mut self.slots[slot] {
+                        p.set_param(index, value);
+                    }
+                }
+                Command::Midi { slot, msg } => {
+                    if let Some(p) = &mut self.slots[slot] {
+                        p.midi(msg, 0);
+                    }
+                }
+                Command::Transport(t) => match t {
+                    TransportCommand::Play(p) => {
+                        self.playing = p;
+                        self.link_edits.playing = Some(p);
+                    }
+                    TransportCommand::Restart => {
+                        self.beat = 0.0;
+                        self.seconds = 0.0;
+                        self.link_edits.restart = true;
+                    }
+                    TransportCommand::Tempo(bpm) => {
+                        self.bpm = bpm.max(1.0);
+                        self.link_edits.tempo = Some(self.bpm);
+                    }
+                    TransportCommand::BeatsPerBar(n) => self.beats_per_bar = n.max(1),
+                },
+                Command::LinkOn(link) => {
+                    // Joining adopts the session; earlier edits aren't pushed.
+                    self.link_edits = Default::default();
+                    if let Some(old) = self.link.replace(link) {
+                        let _ = self.garbage.push(Garbage::Link(old));
+                    }
+                }
+                Command::LinkOff => {
+                    if let Some(old) = self.link.take() {
+                        let _ = self.garbage.push(Garbage::Link(old));
+                    }
+                    self.stats.link_peers.store(u64::MAX, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    /// Fills an interleaved device buffer. `heard_at` is when its first frame plays.
+    fn render(&mut self, out: &mut [f32], channels: usize, heard_at: Instant) {
+        let start = Instant::now();
+        self.apply_commands();
+        let total = out.len() / channels.max(1);
+        let mut done = 0;
+        while done < total {
+            let frames = (total - done).min(MAX_BLOCK);
+            let block_heard = heard_at + Duration::from_secs_f64(done as f64 / self.sample_rate as f64);
+            if let Some(link) = &mut self.link {
+                // Link's timeline at the moment this block is heard.
+                let ahead = block_heard.saturating_duration_since(Instant::now()).as_micros() as i64;
+                let edits = std::mem::take(&mut self.link_edits);
+                let snap = link.audio_update(link.now() + ahead, self.beats_per_bar as f64, edits);
+                self.bpm = snap.tempo;
+                self.playing = snap.playing;
+                if snap.playing {
+                    self.beat = snap.beat;
+                }
+                self.stats.link_peers.store(snap.peers, Ordering::Relaxed);
+            } else {
+                self.link_edits = Default::default();
+            }
+            self.clock.write(self.beat, self.seconds, self.bpm, self.playing, block_heard);
+            let ctx = Ctx {
+                sample_rate: self.sample_rate,
+                frames,
+                beat: self.beat,
+                bpm: self.bpm,
+                playing: self.playing,
+            };
+            self.process_block(&ctx);
+            for i in 0..frames {
+                let (l, r) = (self.mix[0][i], self.mix[1][i]);
+                let frame = &mut out[(done + i) * channels..(done + i + 1) * channels];
+                for (c, s) in frame.iter_mut().enumerate() {
+                    *s = match c {
+                        0 => l,
+                        1 => r,
+                        _ => 0.0,
+                    };
+                }
+                let _ = self.tap.push((l + r) * 0.5);
+            }
+            if self.playing {
+                let dt = frames as f64 / self.sample_rate as f64;
+                self.seconds += dt;
+                self.beat += dt * self.bpm / 60.0;
+            }
+            done += frames;
+        }
+        let budget = total as f64 / self.sample_rate as f64;
+        let load = (start.elapsed().as_secs_f64() / budget * 1000.0) as u32;
+        self.stats.load_permille.fetch_max(load, Ordering::Relaxed);
+        if load >= 1000 {
+            self.stats.overruns.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn process_block(&mut self, ctx: &Ctx) {
+        let n = ctx.frames;
+        for m in &mut self.mix {
+            m[..n].fill(0.0);
+        }
+        for (slot, inputs) in &self.routing.order {
+            let slot = *slot;
+            if self.slots[slot].is_none() {
+                continue;
+            }
+            for c in 0..2 {
+                self.scratch[c][..n].fill(0.0);
+                for &i in inputs {
+                    for (s, x) in self.scratch[c][..n].iter_mut().zip(&self.buffers[i][c][..n]) {
+                        *s += *x;
+                    }
+                }
+            }
+            let [out_l, out_r] = &mut self.buffers[slot];
+            out_l[..n].fill(0.0);
+            out_r[..n].fill(0.0);
+            let input = [&self.scratch[0][..n], &self.scratch[1][..n]];
+            if let Some(p) = &mut self.slots[slot] {
+                p.process(ctx, input, [&mut out_l[..n], &mut out_r[..n]]);
+            }
+        }
+        for &slot in &self.routing.master {
+            for c in 0..2 {
+                for (m, x) in self.mix[c][..n].iter_mut().zip(&self.buffers[slot][c][..n]) {
+                    *m += *x;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Dc(f32);
+    impl Processor for Dc {
+        fn process(&mut self, ctx: &Ctx, _: [&[f32]; 2], out: [&mut [f32]; 2]) {
+            for o in out {
+                o[..ctx.frames].fill(self.0);
+            }
+        }
+        fn set_param(&mut self, _: u32, v: f32) {
+            self.0 = v;
+        }
+    }
+
+    struct Gain(f32);
+    impl Processor for Gain {
+        fn process(&mut self, ctx: &Ctx, input: [&[f32]; 2], out: [&mut [f32]; 2]) {
+            for (i, o) in input.iter().zip(out) {
+                for (x, y) in i.iter().zip(o.iter_mut()).take(ctx.frames) {
+                    *y = x * self.0;
+                }
+            }
+        }
+    }
+
+    /// With Link on, the audio-thread transport follows another peer's tempo and start.
+    #[test]
+    fn audio_transport_follows_link() {
+        let _session = crate::link::TEST_SESSION.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut tx, rx) = RingBuffer::new(16);
+        let (gtx, _grx) = RingBuffer::new(16);
+        let (ttx, _trx) = RingBuffer::new(1 << 16);
+        let clock = Arc::new(SharedClock::new());
+        let stats = Arc::new(Stats::default());
+        let mut rt = Rt::new(rx, gtx, ttx, clock.clone(), stats.clone(), 48_000.0);
+        let _ = tx.push(Command::LinkOn(Box::new(crate::link::Link::new(120.0))));
+        let mut peer = crate::link::Link::new(120.0);
+        let mut out = vec![0.0; 2 * 480];
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut asked = false;
+        while Instant::now() < deadline {
+            rt.render(&mut out, 2, Instant::now());
+            std::thread::sleep(Duration::from_millis(10));
+            if stats.link_peers.load(Ordering::Relaxed) == 0 || stats.link_peers.load(Ordering::Relaxed) == u64::MAX {
+                continue;
+            }
+            if !asked {
+                peer.set_tempo(97.0);
+                peer.set_playing(true, 4.0);
+                asked = true;
+            }
+            let c = clock.read();
+            if (c.bpm - 97.0).abs() < 0.01 && c.playing && c.beat > 0.2 {
+                return;
+            }
+        }
+        if asked {
+            panic!("audio transport didn't follow the peer: {:?}", clock.read());
+        }
+        eprintln!("link peers never met (multicast blocked?); skipping");
+    }
+
+    /// Drives `Rt` directly (no device): commands, routing, mixing, transport and the clock.
+    #[test]
+    fn graph_mixes_and_clock_advances() {
+        let (mut tx, rx) = RingBuffer::new(16);
+        let (gtx, mut grx) = RingBuffer::new(16);
+        let (ttx, mut trx) = RingBuffer::new(4096);
+        let clock = Arc::new(SharedClock::new());
+        let mut rt = Rt::new(rx, gtx, ttx, clock.clone(), Arc::default(), 48_000.0);
+        let _ = tx.push(Command::Add { slot: 0, processor: Box::new(Dc(0.25)) });
+        let _ = tx.push(Command::Add { slot: 1, processor: Box::new(Gain(2.0)) });
+        let _ = tx.push(Command::Routing(Box::new(Routing { order: vec![(0, vec![]), (1, vec![0])], master: vec![1] })));
+        let _ = tx.push(Command::Transport(TransportCommand::Tempo(120.0)));
+        let mut out = vec![0.0; 2 * 1200];
+        let now = Instant::now();
+        rt.render(&mut out, 2, now);
+        assert!(out.iter().all(|s| (*s - 0.5).abs() < 1e-6));
+        assert!(trx.pop().is_ok(), "analysis tap gets samples");
+        // 1200 frames at 48 kHz is 25 ms; the clock was written at the last block's start
+        // (frame 1024, in blocks of 512), heard 1024 frames after `now`.
+        let c = clock.read();
+        assert!((c.beat - 1024.0 / 48_000.0 * 2.0).abs() < 1e-9, "{c:?}");
+        let (beat, _) = c.at(now + Duration::from_millis(500));
+        assert!((beat - 1.0).abs() < 1e-6, "half a second at 120 BPM from frame 0 is beat 1: {beat}");
+        // Replacing the routing returns the old one as garbage.
+        let _ = tx.push(Command::Routing(Box::default()));
+        rt.render(&mut out, 2, now);
+        assert!(grx.pop().is_ok());
+        assert!(out.iter().all(|s| *s == 0.0));
+    }
+}

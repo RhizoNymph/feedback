@@ -1,0 +1,14 @@
+id = 24
+title = "Real-time audio engine: lock-free command/garbage rings, preallocated node table"
+status = "accepted"
+date = "2026-10-31"
+phase = "4"
+context = """The old audio callback locked a mutex. Synths and plugins need a real-time engine."""
+decision = """One cpal output stream for the life of the app. The audio thread owns 128 preallocated node slots, a routing order and per-slot block buffers (512-frame blocks). The UI sends commands over an rtrb ring (add/remove processor, routing, params, MIDI, transport, Link); anything replaced comes back over a garbage ring and is freed on the UI thread. Analysis reads a lock-free tap of the output. The callback never locks, allocates or frees."""
+alternatives = [
+  "Keep a mutex-based callback.",
+  "A graph library (e.g. fundsp/knyst).",
+]
+consequences = """Every audio-side change goes through a command. The file player's position and play state are atomics the UI reads directly."""
+overruled = false
+overrule_notes = ""

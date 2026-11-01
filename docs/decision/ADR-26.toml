@@ -1,0 +1,13 @@
+id = 26
+title = "Link runs on the audio thread (and needs the audio engine)"
+status = "accepted"
+date = "2026-10-31"
+phase = "4"
+context = """Link should sample the session at audio-block precision; it provides realtime-safe audio-thread session functions."""
+decision = """The UI creates the Link instance and hands it to the audio thread, which captures/commits the audio session state each block at the block's heard time. User edits (tempo, play, restart) are pushed only when made (ADR-12 still holds). With no audio device, Link is unavailable."""
+alternatives = [
+  "Keep Link on the render thread (frame precision only).",
+]
+consequences = """Removes the render thread's Link code path."""
+overruled = false
+overrule_notes = ""

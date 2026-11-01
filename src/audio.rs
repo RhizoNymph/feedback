@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -188,28 +188,6 @@ pub fn silent_texture(width: usize) -> Vec<u8> {
     bytes
 }
 
-struct Track {
-    file: FileAudio,
-    /// Playback position in source frames (fractional for resampling).
-    pos: f64,
-    playing: bool,
-    looping: bool,
-}
-
-struct Ring {
-    samples: VecDeque<f32>,
-    rate: u32,
-}
-
-impl Ring {
-    fn push(&mut self, s: f32) {
-        if self.samples.len() == FFT_SIZE {
-            self.samples.pop_front();
-        }
-        self.samples.push_back(s);
-    }
-}
-
 #[derive(Clone, PartialEq)]
 pub enum Source {
     None,
@@ -217,29 +195,66 @@ pub enum Source {
     File(String),
 }
 
+/// The audio card's playback and analysis, on top of the real-time engine: the file plays as
+/// an engine node; analysis reads lock-free taps of the engine output or the microphone.
 pub struct AudioEngine {
-    ring: Arc<Mutex<Ring>>,
-    track: Arc<Mutex<Option<Track>>>,
-    stream: Option<cpal::Stream>,
+    pub engine: Option<crate::engine::Engine>,
+    /// Why the engine isn't running, if it isn't.
+    pub engine_error: Option<String>,
+    file: Option<(FileAudio, Arc<crate::engine::nodes::FileStatus>, usize)>,
+    mic: Option<(cpal::Stream, rtrb::Consumer<f32>, u32)>,
+    /// Latest samples of whatever is being analysed.
+    window: VecDeque<f32>,
+    /// Slots and order from the audio graph; the file slot is added on top.
+    graph_routing: crate::engine::Routing,
     pub source: Source,
     pub analyzer: Analyzer,
 }
 
 impl AudioEngine {
     pub fn new() -> Self {
+        let (engine, engine_error) = match crate::engine::Engine::start(None) {
+            Ok(e) => (Some(e), None),
+            Err(e) => (None, Some(format!("{e:#}"))),
+        };
         Self {
-            ring: Arc::new(Mutex::new(Ring { samples: VecDeque::with_capacity(FFT_SIZE), rate: 48_000 })),
-            track: Arc::new(Mutex::new(None)),
-            stream: None,
+            engine,
+            engine_error,
+            file: None,
+            mic: None,
+            window: VecDeque::with_capacity(FFT_SIZE),
+            graph_routing: Default::default(),
             source: Source::None,
             analyzer: Analyzer::new(),
         }
     }
 
+    /// Sets the audio graph's routing; the file player is mixed in too.
+    pub fn set_graph_routing(&mut self, routing: crate::engine::Routing) {
+        if routing != self.graph_routing {
+            self.graph_routing = routing;
+            self.push_routing();
+        }
+    }
+
+    fn push_routing(&mut self) {
+        let mut r = self.graph_routing.clone();
+        if let Some((_, _, slot)) = &self.file {
+            r.order.push((*slot, Vec::new()));
+            r.master.push(*slot);
+        }
+        if let Some(e) = &mut self.engine {
+            e.send(crate::engine::Command::Routing(Box::new(r)));
+        }
+    }
+
     pub fn stop(&mut self) {
-        self.stream = None;
-        *self.track.lock().unwrap() = None;
-        self.ring.lock().unwrap().samples.clear();
+        if let (Some((_, _, slot)), Some(e)) = (self.file.take(), &mut self.engine) {
+            e.remove(slot);
+        }
+        self.push_routing();
+        self.mic = None;
+        self.window.clear();
         self.source = Source::None;
     }
 
@@ -254,20 +269,20 @@ impl AudioEngine {
             .unwrap_or_else(|_| "microphone".into());
         let config = device.default_input_config()?;
         let channels = config.channels() as usize;
-        self.ring.lock().unwrap().rate = config.sample_rate();
-        let ring = self.ring.clone();
+        let rate = config.sample_rate();
+        let (mut tx, rx) = rtrb::RingBuffer::new(1 << 15);
         let err = |e| eprintln!("audio input error: {e}");
         let stream = match config.sample_format() {
             cpal::SampleFormat::F32 => device.build_input_stream(
                 config.config(),
-                move |data: &[f32], _: &_| push_mono(&ring, data.iter().copied(), channels),
+                move |data: &[f32], _: &_| push_mono(&mut tx, data.iter().copied(), channels),
                 err,
                 None,
             )?,
             cpal::SampleFormat::I16 => device.build_input_stream(
                 config.config(),
                 move |data: &[i16], _: &_| {
-                    push_mono(&ring, data.iter().map(|s| *s as f32 / 32768.0), channels)
+                    push_mono(&mut tx, data.iter().map(|s| *s as f32 / 32768.0), channels)
                 },
                 err,
                 None,
@@ -275,7 +290,7 @@ impl AudioEngine {
             format => return Err(anyhow!("unsupported microphone sample format {format}")),
         };
         stream.play()?;
-        self.stream = Some(stream);
+        self.mic = Some((stream, rx, rate));
         self.source = Source::Mic(name);
         Ok(())
     }
@@ -339,73 +354,87 @@ impl AudioEngine {
 
     pub fn play_file(&mut self, file: FileAudio) -> Result<()> {
         self.stop();
-        let device = cpal::default_host()
-            .default_output_device()
-            .ok_or_else(|| anyhow!("no audio output device"))?;
-        let config = device.default_output_config()?;
-        if config.sample_format() != cpal::SampleFormat::F32 {
-            return Err(anyhow!("unsupported output sample format {}", config.sample_format()));
-        }
-        let out_channels = config.channels() as usize;
-        let out_rate = config.sample_rate();
-        self.ring.lock().unwrap().rate = out_rate;
+        let error = self.engine_error.clone().unwrap_or_default();
+        let engine = self.engine.as_mut().ok_or_else(|| anyhow!("no audio output: {error}"))?;
+        let status = crate::engine::nodes::FileStatus::new();
+        let player = crate::engine::nodes::FilePlayer::new(file.clone(), status.clone());
+        let slot = engine.add(Box::new(player)).ok_or_else(|| anyhow!("too many audio nodes"))?;
         let name = file.name.clone();
-        *self.track.lock().unwrap() = Some(Track { file, pos: 0.0, playing: true, looping: true });
-
-        let (track, ring) = (self.track.clone(), self.ring.clone());
-        let stream = device.build_output_stream(
-            config.config(),
-            move |out: &mut [f32], _: &_| render_output(&track, &ring, out, out_channels, out_rate),
-            |e| eprintln!("audio output error: {e}"),
-            None,
-        )?;
-        stream.play()?;
-        self.stream = Some(stream);
+        self.file = Some((file, status, slot));
+        self.push_routing();
         self.source = Source::File(name);
         Ok(())
     }
 
     /// The loaded file, if the source is a file (for offline export).
     pub fn file(&self) -> Option<FileAudio> {
-        self.track.lock().unwrap().as_ref().map(|t| t.file.clone())
+        self.file.as_ref().map(|(f, ..)| f.clone())
     }
 
     /// (playing, looping, position seconds, duration seconds) of the loaded file.
     pub fn transport(&self) -> Option<(bool, bool, f32, f32)> {
-        let track = self.track.lock().unwrap();
-        track.as_ref().map(|t| {
-            (t.playing, t.looping, (t.pos / t.file.rate as f64) as f32, t.file.duration())
+        use std::sync::atomic::Ordering::Relaxed;
+        self.file.as_ref().map(|(f, s, _)| {
+            let pos = s.pos.load(Relaxed) as f32 / f.rate as f32;
+            (s.playing.load(Relaxed), s.looping.load(Relaxed), pos, f.duration())
         })
     }
 
     pub fn set_playing(&self, playing: bool) {
-        if let Some(t) = self.track.lock().unwrap().as_mut() {
-            if playing && t.pos as usize >= t.file.frames() {
-                t.pos = 0.0;
+        use std::sync::atomic::Ordering::Relaxed;
+        if let Some((f, s, _)) = &self.file {
+            if playing && s.pos.load(Relaxed) as usize + 1 >= f.frames() {
+                s.seek.store(0, Relaxed);
             }
-            t.playing = playing;
+            s.playing.store(playing, Relaxed);
         }
     }
 
     pub fn set_looping(&self, looping: bool) {
-        if let Some(t) = self.track.lock().unwrap().as_mut() {
-            t.looping = looping;
+        if let Some((_, s, _)) = &self.file {
+            s.looping.store(looping, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
     pub fn seek(&self, fraction: f32) {
-        if let Some(t) = self.track.lock().unwrap().as_mut() {
-            t.pos = (fraction.clamp(0.0, 1.0) as f64 * t.file.frames() as f64).floor();
+        if let Some((f, s, _)) = &self.file {
+            let frame = (fraction.clamp(0.0, 1.0) as f64 * f.frames() as f64) as u64;
+            s.seek.store(frame, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
-    /// Runs the FFT over the latest live window. Call once per frame.
+    /// Pulls new samples from the taps and runs the FFT over the latest window. Call once
+    /// per frame.
     pub fn analyze(&mut self, fps: f32) {
-        let (samples, rate) = {
-            let ring = self.ring.lock().unwrap();
-            (ring.samples.iter().copied().collect::<Vec<f32>>(), ring.rate)
+        // Always drain the output tap so it never fills up.
+        let mut out = Vec::new();
+        let mut rate = 48_000;
+        if let Some(e) = &mut self.engine {
+            rate = e.sample_rate;
+            while let Ok(s) = e.tap.pop() {
+                out.push(s);
+            }
+            e.collect_garbage();
+        }
+        let samples = match (&self.source, &mut self.mic) {
+            (Source::Mic(_), Some((_, rx, mic_rate))) => {
+                rate = *mic_rate;
+                let mut v = Vec::with_capacity(rx.slots());
+                while let Ok(s) = rx.pop() {
+                    v.push(s);
+                }
+                v
+            }
+            _ => out,
         };
-        self.analyzer.analyze(&samples, rate as f32, fps);
+        for s in samples {
+            if self.window.len() == FFT_SIZE {
+                self.window.pop_front();
+            }
+            self.window.push_back(s);
+        }
+        let window: Vec<f32> = self.window.iter().copied().collect();
+        self.analyzer.analyze(&window, rate as f32, fps);
     }
 
     pub fn active(&self) -> bool {
@@ -413,61 +442,14 @@ impl AudioEngine {
     }
 }
 
-fn push_mono(ring: &Mutex<Ring>, samples: impl Iterator<Item = f32>, channels: usize) {
-    let mut ring = ring.lock().unwrap();
+fn push_mono(tx: &mut rtrb::Producer<f32>, samples: impl Iterator<Item = f32>, channels: usize) {
     let mut acc = 0.0;
     for (i, s) in samples.enumerate() {
         acc += s;
         if (i + 1) % channels == 0 {
-            ring.push(acc / channels as f32);
+            let _ = tx.push(acc / channels as f32);
             acc = 0.0;
         }
-    }
-}
-
-/// Output callback: linear-resampled playback, mirrored into the analysis ring.
-fn render_output(
-    track: &Mutex<Option<Track>>,
-    ring: &Mutex<Ring>,
-    out: &mut [f32],
-    out_channels: usize,
-    out_rate: u32,
-) {
-    let mut guard = track.lock().unwrap();
-    let mut ring = ring.lock().unwrap();
-    let Some(t) = guard.as_mut().filter(|t| t.playing) else {
-        out.fill(0.0);
-        for _ in 0..out.len() / out_channels {
-            ring.push(0.0);
-        }
-        return;
-    };
-    let (samples, channels) = (&t.file.samples, t.file.channels);
-    let step = t.file.rate as f64 / out_rate as f64;
-    let frames = t.file.frames();
-    for frame in out.chunks_mut(out_channels) {
-        if t.pos as usize + 1 >= frames {
-            if t.looping {
-                t.pos = 0.0;
-            } else {
-                t.playing = false;
-                frame.fill(0.0);
-                ring.push(0.0);
-                continue;
-            }
-        }
-        let i = t.pos as usize;
-        let frac = (t.pos - i as f64) as f32;
-        let sample = |c: usize| {
-            let a = samples[i * channels + c];
-            a + (samples[(i + 1) * channels + c] - a) * frac
-        };
-        for (c, out) in frame.iter_mut().enumerate() {
-            *out = sample(c % channels);
-        }
-        let mono: f32 = (0..channels).map(sample).sum();
-        ring.push(mono / channels as f32);
-        t.pos += step;
     }
 }
 
@@ -516,5 +498,35 @@ mod tests {
             level
         };
         assert!((decay(30.0) - decay(60.0)).abs() < 1e-3);
+    }
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+
+    /// Plays a quiet 80 Hz tone through the real output device and checks the analysis tap
+    /// sees it. Needs an audio device: `cargo test audio_engine_plays -- --ignored`.
+    #[test]
+    #[ignore]
+    fn audio_engine_plays_through_the_device() {
+        let rate = 48_000;
+        let samples: Vec<f32> = (0..rate * 2)
+            .map(|i| (std::f32::consts::TAU * 80.0 * i as f32 / rate as f32).sin() * 0.05)
+            .collect();
+        let file = FileAudio { path: "t.wav".into(), name: "t".into(), samples: samples.into(), channels: 1, rate: rate as u32 };
+        let mut a = AudioEngine::new();
+        let e = a.engine.as_ref().expect("audio engine started");
+        println!("device {} @ {} Hz, latency {:?}", e.device_name, e.sample_rate, e.latency);
+        a.play_file(file).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        a.analyze(60.0);
+        let bass = a.analyzer.band_level(&BAND_PRESETS[0].1);
+        let high = a.analyzer.band_level(&BAND_PRESETS[3].1);
+        let (playing, _, pos, _) = a.transport().unwrap();
+        println!("bass {bass:.2} high {high:.2} pos {pos:.2}s");
+        assert!(playing && pos > 0.2);
+        assert!(bass > 0.3 && high < 0.2);
+        a.stop();
     }
 }

@@ -1,5 +1,6 @@
 mod app;
 mod audio;
+mod engine;
 mod graph;
 mod library;
 mod link;

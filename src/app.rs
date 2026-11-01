@@ -117,10 +117,8 @@ pub struct FeedbackApp {
     clock: Clock,
     clock_at: Instant,
     taps: Vec<Instant>,
-    tempo_edit: u64,
-    play_edit: u64,
-    /// The Ableton Link session as of the last frame, when joined.
-    link_status: Option<crate::link::Snapshot>,
+    /// Link peers as of the last frame, when Link is on.
+    link_peers: Option<u64>,
     bpm_input: Entity<InputState>,
     bpm_stale: bool,
 
@@ -257,9 +255,7 @@ impl FeedbackApp {
             clock: Clock::default(),
             clock_at: Instant::now(),
             taps: Vec::new(),
-            tempo_edit: 0,
-            play_edit: 0,
-            link_status: None,
+            link_peers: None,
             bpm_input,
             bpm_stale: false,
             modulated: HashMap::new(),
@@ -310,6 +306,7 @@ impl FeedbackApp {
         app.push_scene();
         app.listen_for_export_events(cx);
         app.start_midi(midi_rx, cx);
+        app.sync_engine_transport();
         app
     }
 
@@ -351,15 +348,19 @@ impl FeedbackApp {
         self.clock_at = Instant::now();
         self.modulated = frame.param_values;
         self.mod_outputs = frame.mod_outputs;
-        self.link_status = frame.link;
-        if let Some(link) = frame.link {
-            // The session wins unless the user just changed something (which the render
-            // thread has already pushed to it).
-            if (link.tempo - self.graph.tempo.bpm).abs() > 0.005 {
-                self.graph.tempo.bpm = (link.tempo * 100.0).round() / 100.0;
-                self.bpm_stale = true;
+        if let Some(engine) = &self.audio.engine {
+            let peers = engine.stats.link_peers.load(std::sync::atomic::Ordering::Relaxed);
+            self.link_peers = (peers != u64::MAX).then_some(peers);
+            if self.link_peers.is_some() {
+                // With Link on, the session's tempo and play state win; user edits were
+                // already pushed into it by the audio thread.
+                let c = engine.clock.read();
+                if (c.bpm - self.graph.tempo.bpm).abs() > 0.005 {
+                    self.graph.tempo.bpm = (c.bpm * 100.0).round() / 100.0;
+                    self.bpm_stale = true;
+                }
+                self.playing = c.playing;
             }
-            self.playing = link.playing;
         }
         self.update_audio();
         self.tick_learn(cx);
@@ -446,10 +447,8 @@ impl FeedbackApp {
                 tempo: self.graph.tempo,
                 playing: self.playing,
                 restart: self.restart,
-                link: self.graph.link,
-                tempo_edit: self.tempo_edit,
-                play_edit: self.play_edit,
             },
+            engine_clock: self.audio.engine.as_ref().map(|e| e.clock.clone()),
             params: self.graph.params.clone().into(),
             modulators: self.graph.modulators.clone().into(),
             band_levels: self.mod_band_levels.clone(),

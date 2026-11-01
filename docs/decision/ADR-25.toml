@@ -1,0 +1,13 @@
+id = 25
+title = "The audio thread is the transport clock; visuals follow what is heard"
+status = "accepted"
+date = "2026-10-31"
+phase = "4"
+context = """Audio and visuals must stay in sync, and audio output latency (about 40-50 ms in WASAPI shared mode here) would otherwise put visuals ahead of the sound."""
+decision = """The audio thread advances the transport per block and publishes (beat, seconds, tempo, playing, the instant the block will be heard) through a seqlock. The render thread evaluates every frame at the beat being heard when the frame reaches the screen (now + 33 ms display latency). Without an audio device, the render thread keeps time itself, as before."""
+alternatives = [
+  "Keep the render thread as the clock and delay audio to match.",
+]
+consequences = """Visual timing now depends on the audio device's latency report."""
+overruled = false
+overrule_notes = ""

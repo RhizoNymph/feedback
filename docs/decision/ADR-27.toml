@@ -1,0 +1,14 @@
+id = 27
+title = "WASAPI shared mode by default, exclusive low-latency mode as an option"
+status = "accepted"
+date = "2026-10-31"
+phase = "4"
+context = """Measured on this laptop: shared mode has a fixed 10 ms period and reports about 49 ms output latency. The Focusrite supports exclusive mode at 24-bit/44.1 kHz with a 3 ms minimum period. Exclusive mode locks every other app (including Live and system sounds) out of the device."""
+decision = """Default to shared mode so the app coexists with Live; offer exclusive mode as a setting for live playing. ASIO is left for later (needs LLVM and the ASIO SDK at build time)."""
+alternatives = [
+  "Exclusive by default.",
+  "ASIO now (build-time installs needed).",
+]
+consequences = """Playing synths from a keyboard in shared mode has noticeable latency; switch to exclusive for that."""
+overruled = false
+overrule_notes = ""
