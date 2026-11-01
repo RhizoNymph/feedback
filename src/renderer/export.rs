@@ -342,7 +342,7 @@ mod tests {
             order: graph.render_order(),
             resolution: graph.resolution,
             preview_width: 64,
-            transport: TransportState { tempo: graph.tempo, playing: true, restart: 0 },
+            transport: TransportState { tempo: graph.tempo, playing: true, ..Default::default() },
             params: graph.params.clone().into(),
             modulators: graph.modulators.clone().into(),
             ..Default::default()

@@ -1,0 +1,14 @@
+id = 13
+title = "Render 33 ms ahead of the Link clock"
+status = "accepted"
+date = "2026-10-31"
+phase = "1"
+context = """A frame reaches the screen about two frames after it's rendered (pipelined readback, then gpui's present). Live compensates its own audio output latency against the Link timeline."""
+decision = """Visuals are evaluated at Link time now + 33 ms, so beats land on screen with the sound."""
+alternatives = [
+  "No offset (visuals ~2 frames late).",
+  "A user-adjustable offset (see FU-4).",
+]
+consequences = """If the display path changes (e.g. a projector with its own latency), this needs adjusting."""
+overruled = false
+overrule_notes = ""

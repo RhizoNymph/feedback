@@ -2,6 +2,7 @@ mod app;
 mod audio;
 mod graph;
 mod library;
+mod link;
 mod modulation;
 mod renderer;
 mod shaders;

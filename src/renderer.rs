@@ -59,7 +59,18 @@ pub struct TransportState {
     pub playing: bool,
     /// Bumped by the UI to send the clock back to zero.
     pub restart: u64,
+    /// Join the Ableton Link session.
+    pub link: bool,
+    /// Bumped when the user sets the tempo / presses play or stop, so those (and only those)
+    /// are pushed to the Link session; otherwise the session's tempo and play state win.
+    pub tempo_edit: u64,
+    pub play_edit: u64,
 }
+
+/// How far ahead of "now" to render when following Link: frames reach the screen about two
+/// frames after they're rendered (pipelined readback, then gpui's present), and Link peers
+/// such as Live already compensate their own audio output latency.
+const LINK_DISPLAY_LATENCY_MICROS: i64 = 33_000;
 
 /// What the UI wants rendered. Written by the UI, snapshotted by the render thread.
 #[derive(Clone, Default)]
@@ -97,6 +108,8 @@ pub struct Frame {
     /// Uniform values after modulation, by name.
     pub param_values: HashMap<String, [f32; 2]>,
     pub mod_outputs: HashMap<NodeId, f32>,
+    /// The Link session, when joined.
+    pub link: Option<crate::link::Snapshot>,
     /// Render-thread time spent on this frame (encode, GPU wait, readback), in ms.
     pub work_ms: f32,
 }
@@ -386,6 +399,8 @@ impl Renderer {
         let mut clock = Clock::default();
         let mut restart = 0;
         let mut deadline = Instant::now();
+        let mut link: Option<crate::link::Link> = None;
+        let (mut tempo_edit, mut play_edit) = (0, 0);
 
         loop {
             // Exports and stills run to completion here; live rendering pauses meanwhile.
@@ -398,15 +413,44 @@ impl Renderer {
             let mut scene = shared.lock().unwrap().clone();
             let dt = (frame_start - last).as_secs_f64();
             last = frame_start;
-            let transport = scene.transport;
-            if transport.restart != restart {
+            let mut transport = scene.transport;
+            if transport.link != link.is_some() {
+                link = transport.link.then(|| crate::link::Link::new(transport.tempo.bpm));
+                // Joining adopts the session; only later edits are pushed to it.
+                (tempo_edit, play_edit) = (transport.tempo_edit, transport.play_edit);
+            }
+            let restarted = transport.restart != restart;
+            if restarted {
                 restart = transport.restart;
                 clock = Clock::default();
             }
-            if transport.playing {
+            let mut link_snapshot = None;
+            if let Some(link) = &mut link {
+                let quantum = transport.tempo.beats_per_bar.max(1) as f64;
+                if transport.tempo_edit != tempo_edit {
+                    tempo_edit = transport.tempo_edit;
+                    link.set_tempo(transport.tempo.bpm);
+                }
+                if transport.play_edit != play_edit {
+                    play_edit = transport.play_edit;
+                    link.set_playing(transport.playing, quantum);
+                }
+                if restarted {
+                    link.restart(quantum);
+                }
+                let snap = link.snapshot(link.now() + LINK_DISPLAY_LATENCY_MICROS, quantum);
+                transport.playing = snap.playing;
+                transport.tempo.bpm = snap.tempo;
+                if snap.playing {
+                    clock.seconds += dt;
+                    clock.beat = snap.beat;
+                }
+                link_snapshot = Some(snap);
+            } else if transport.playing {
                 clock.seconds += dt;
                 clock.beat += dt * transport.tempo.bpm / 60.0;
             }
+            scene.transport = transport;
             fps = fps * 0.9 + (1.0 / dt.max(1e-4)) as f32 * 0.1;
 
             let (values, mod_outputs) =
@@ -418,6 +462,7 @@ impl Renderer {
             frame.clock = clock;
             frame.param_values = std::mem::take(&mut scene.param_values);
             frame.mod_outputs = mod_outputs;
+            frame.link = link_snapshot;
             frame.work_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
             if tx.send(frame).is_err() {
                 return; // UI is gone.
@@ -796,6 +841,7 @@ impl Renderer {
             clock: Clock::default(),
             param_values: HashMap::new(),
             mod_outputs: HashMap::new(),
+            link: None,
             work_ms: 0.0,
         }
     }
@@ -1113,5 +1159,46 @@ mod heavy_project {
             prev = Some(id);
         }
         g.save(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    /// With Link on, the render clock follows another peer's tempo and start/stop.
+    #[test]
+    fn render_clock_follows_a_link_peer() {
+        let scene = Scene {
+            resolution: [8, 8],
+            preview_width: 8,
+            transport: TransportState { link: true, ..Default::default() },
+            ..Default::default()
+        };
+        let handle = spawn(scene);
+        let mut peer = crate::link::Link::new(120.0);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut last = None;
+        let mut started = false;
+        while Instant::now() < deadline {
+            let frame = handle.frames.recv().unwrap();
+            let Some(s) = frame.link else { continue };
+            if s.peers == 0 {
+                continue;
+            }
+            if !started {
+                peer.set_tempo(141.0);
+                peer.set_playing(true, 4.0);
+                started = true;
+            }
+            last = Some((s, frame.clock));
+            if s.playing && (s.tempo - 141.0).abs() < 0.01 && frame.clock.beat > 0.5 {
+                return;
+            }
+        }
+        match last {
+            None => eprintln!("link peers never met (multicast blocked?); skipping"),
+            Some(l) => panic!("render clock didn't follow the peer: {l:?}"),
+        }
     }
 }

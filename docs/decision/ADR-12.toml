@@ -1,0 +1,14 @@
+id = 12
+title = "With Link on, the session owns tempo and play state; only user edits are pushed"
+status = "accepted"
+date = "2026-10-31"
+phase = "1"
+context = """Two sources of truth (our transport, the Link session) can fight when a peer changes tempo while we're publishing ours."""
+decision = """The UI bumps an edit counter when the user types or taps a tempo or presses play/stop. The render thread pushes the change to Link only when a counter changes; otherwise it adopts the session's tempo and play state, and the UI follows. Restart requests beat 0 (alone this jumps; with peers Link keeps the shared phase)."""
+alternatives = [
+  "Push our tempo every frame (would override peers).",
+  "Make Link read-only (could never lead Live).",
+]
+consequences = """Start/stop sync is always on while Link is enabled."""
+overruled = false
+overrule_notes = ""

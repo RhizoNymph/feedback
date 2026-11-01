@@ -21,6 +21,7 @@ pub(super) fn fmt_bpm(bpm: f64) -> String {
 impl FeedbackApp {
     pub(super) fn toggle_pause(&mut self, _: &TogglePause, _: &mut Window, cx: &mut Context<Self>) {
         self.playing = !self.playing;
+        self.play_edit += 1;
         self.push_scene();
         cx.notify();
     }
@@ -48,6 +49,7 @@ impl FeedbackApp {
         let Ok(bpm) = text.trim().parse::<f64>() else { return };
         if (MIN_BPM..=MAX_BPM).contains(&bpm) && bpm != self.graph.tempo.bpm {
             self.graph.tempo.bpm = bpm;
+            self.tempo_edit += 1;
             self.push_scene();
             cx.notify();
         }
@@ -74,6 +76,7 @@ impl FeedbackApp {
             let interval = (last - first).as_secs_f64() / (self.taps.len() - 1) as f64;
             let bpm = (60.0 / interval).clamp(MIN_BPM, MAX_BPM);
             self.graph.tempo.bpm = (bpm * 10.0).round() / 10.0;
+            self.tempo_edit += 1;
             self.bpm_stale = true;
             self.push_scene();
         }
@@ -134,6 +137,24 @@ impl FeedbackApp {
                     .text_sm()
                     .text_color(rgb(if self.playing { colors::TEXT } else { colors::MUTED }))
                     .child(self.clock.position(per_bar)),
+            )
+            .child(
+                Button::new("link")
+                    .small()
+                    .when(self.graph.link, |b| b.primary())
+                    .label(match (&self.link_status, self.graph.link) {
+                        (Some(s), true) if s.peers > 0 => format!("LINK {}", s.peers),
+                        _ => "LINK".into(),
+                    })
+                    .tooltip("Ableton Link: share tempo, beat and play/stop with Live and other apps on this network")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.graph.link = !this.graph.link;
+                        if !this.graph.link {
+                            this.link_status = None;
+                        }
+                        this.push_scene();
+                        cx.notify();
+                    })),
             )
             .child(div().flex().gap(px(3.)).children((0..per_bar).map(|i| {
                 let on = i == beat_in_bar;

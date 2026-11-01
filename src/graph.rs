@@ -207,6 +207,9 @@ pub struct Graph {
     pub modulators: Vec<Modulator>,
     #[serde(default)]
     pub tempo: Tempo,
+    /// Follow and lead the Ableton Link session.
+    #[serde(default)]
+    pub link: bool,
 }
 
 impl Graph {

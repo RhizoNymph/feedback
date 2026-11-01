@@ -1,0 +1,14 @@
+id = 11
+title = "Vendor Ableton Link and compile its C wrapper with the cc crate"
+status = "accepted"
+date = "2026-10-31"
+phase = "1"
+context = """The usual Rust Link crates build Link through CMake (not installed here) and generate bindings with bindgen (needs libclang). Link itself is header-only C++ plus a one-file C wrapper."""
+decision = """third_party/link holds Link 3.1.3 (include/ plus extensions/abl_link) and the asio commit it pins. build.rs compiles abl_link.cpp with cc (MSVC on Windows), and src/link.rs declares the dozen C functions it needs by hand."""
+alternatives = [
+  "Depend on rusty_link and install CMake + LLVM.",
+  "Implement the Link protocol in Rust.",
+]
+consequences = """About 7 MB of vendored headers in the repo. Updating Link means replacing the folder."""
+overruled = false
+overrule_notes = ""

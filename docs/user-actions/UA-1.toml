@@ -1,0 +1,16 @@
+id = 1
+title = "Check Link against Live"
+phase = "1"
+blocking = false
+why = """Link is verified between two instances on this machine, not with Live itself."""
+steps = [
+  "Run the app (cargo run --release), click LINK in the toolbar.",
+  "If Windows Firewall asks, allow private networks.",
+  "In Live: Preferences > Link/Tempo/MIDI, show the Link toggle, enable it, and turn on Start Stop Sync.",
+  "The app's LINK button should show '1' peer; changing tempo in either app should change the other; pressing play in Live should start the app's counter on bar 1.",
+  "Note anything that feels late or early (visual offset is fixed at 33 ms for now, FU-4).",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

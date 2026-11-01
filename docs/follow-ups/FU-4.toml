@@ -1,0 +1,7 @@
+id = 4
+title = "User-adjustable visual latency offset with a calibration flash"
+phase = "1/4"
+priority = "medium"
+why = """33 ms is an estimate of this laptop's display path; projectors and capture chains add their own delay."""
+details = """A setting (ms) used for Link and, in Phase 4, for audio-to-visual compensation, plus a 'flash on every beat' calibration mode."""
+status = "open"

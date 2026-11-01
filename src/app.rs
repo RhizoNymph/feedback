@@ -119,6 +119,10 @@ pub struct FeedbackApp {
     clock: Clock,
     clock_at: Instant,
     taps: Vec<Instant>,
+    tempo_edit: u64,
+    play_edit: u64,
+    /// The Ableton Link session as of the last frame, when joined.
+    link_status: Option<crate::link::Snapshot>,
     bpm_input: Entity<InputState>,
     bpm_stale: bool,
 
@@ -250,6 +254,9 @@ impl FeedbackApp {
             clock: Clock::default(),
             clock_at: Instant::now(),
             taps: Vec::new(),
+            tempo_edit: 0,
+            play_edit: 0,
+            link_status: None,
             bpm_input,
             bpm_stale: false,
             modulated: HashMap::new(),
@@ -338,6 +345,16 @@ impl FeedbackApp {
         self.clock_at = Instant::now();
         self.modulated = frame.param_values;
         self.mod_outputs = frame.mod_outputs;
+        self.link_status = frame.link;
+        if let Some(link) = frame.link {
+            // The session wins unless the user just changed something (which the render
+            // thread has already pushed to it).
+            if (link.tempo - self.graph.tempo.bpm).abs() > 0.005 {
+                self.graph.tempo.bpm = (link.tempo * 100.0).round() / 100.0;
+                self.bpm_stale = true;
+            }
+            self.playing = link.playing;
+        }
         self.update_audio();
         // View sizes follow the layout, so refresh them every frame.
         self.push_scene();
@@ -412,6 +429,9 @@ impl FeedbackApp {
                 tempo: self.graph.tempo,
                 playing: self.playing,
                 restart: self.restart,
+                link: self.graph.link,
+                tempo_edit: self.tempo_edit,
+                play_edit: self.play_edit,
             },
             params: self.graph.params.clone().into(),
             modulators: self.graph.modulators.clone().into(),
