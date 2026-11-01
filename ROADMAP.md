@@ -296,6 +296,29 @@ test, and offline audio rendering by a determinism test.
 
 ## Output and export (parallel track)
 
+Status (2026-10-31): **complete** (branch `phase-6-output-export`). Formats that need ffmpeg
+are untested here (UA-11).
+
+- **Live output:**
+  - **OUT** on a node opens an output window, fullscreen on another display. Several can be
+    open at once, which also covers "multiple outputs" (ADR-41). Verified fullscreen on the
+    second monitor.
+  - **NDI** on a node starts an NDI source, using an installed NDI runtime (ADR-42).
+  - Spout is FU-14.
+- **Shader export:** **→ Shadertoy** bakes controls in as constants; **→ ISF** maps controls
+  to ISF inputs (float, bool, event, point2D, image). Unit-tested, including compiling the
+  Shadertoy output.
+- **Project export:** **Zip project** in the export dialog saves, then zips everything except
+  `exports/`.
+- **Formats:**
+  - Video: MP4/H.264, ProRes 422 HQ, ProRes 4444 with alpha, HAP and HAP Alpha.
+  - Image sequences: PNG, PNG with alpha, 16-bit PNG and EXR (half float, unclamped).
+  - Alpha and high bit depth read the node's RGBA16F texture directly (GPU-tested).
+  - **snap to bars** makes durations whole bars for loops.
+- **Still at any resolution:** re-rendered at the export size after two seconds of warm-up
+  ending at the live time, so feedback has history.
+
+
 These don't depend on the phases above and can slot in whenever they're needed.
 
 - **Live output:** Spout (Windows) and/or NDI for Resolume, OBS and similar, and a borderless

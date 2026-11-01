@@ -1,0 +1,7 @@
+id = 15
+title = "ISF persistent buffers for feedback nodes"
+phase = "out"
+priority = "low"
+why = """Self-feeding nodes need ISF PASSES with PERSISTENT targets."""
+details = """Detect self-wired channels and emit a two-pass ISF with a persistent float buffer."""
+status = "open"

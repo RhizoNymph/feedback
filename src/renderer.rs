@@ -16,7 +16,7 @@ use crate::modulation::{self, Clock, Modulator, Tempo};
 use crate::shaders::{self, Globals, ParamDecl};
 
 mod export;
-pub use export::{Command, ExportEvent, ExportJob, ExportOutput, ExportPerformance, find_ffmpeg};
+pub use export::{Command, ExportEvent, ExportJob, ExportOutput, ExportPerformance, ImageFormat, VideoCodec, find_ffmpeg};
 
 const NODE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// gpui's `RenderImage` is BGRA, so read back in that order and skip any swizzle.
@@ -539,7 +539,7 @@ impl Renderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: NODE_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             })
             .create_view(&Default::default())

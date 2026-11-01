@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gpui_kit::component::input::{Input, InputState};
 
 use crate::audio::Source;
-use crate::renderer::{Command, ExportEvent, ExportJob, ExportOutput, find_ffmpeg};
+use crate::renderer::{Command, ExportEvent, ExportJob, ExportOutput, ImageFormat, VideoCodec, find_ffmpeg};
 
 use super::*;
 
@@ -25,8 +25,8 @@ const DEFAULT_SECONDS: f32 = 10.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Format {
-    Mp4,
-    Png,
+    Video(VideoCodec),
+    Images(ImageFormat),
 }
 
 /// What an export replays.
@@ -114,7 +114,7 @@ impl FeedbackApp {
             node,
             resolution: 0,
             fps: 1,
-            format: if ffmpeg.is_some() { Format::Mp4 } else { Format::Png },
+            format: if ffmpeg.is_some() { Format::Video(VideoCodec::H264) } else { Format::Images(ImageFormat::Png8) },
             mux_audio: true,
             duration,
             ffmpeg,
@@ -126,8 +126,10 @@ impl FeedbackApp {
         let [w, h] = RESOLUTIONS[index].unwrap_or(self.graph.resolution);
         // yuv420p needs even dimensions.
         match format {
-            Format::Mp4 => [w & !1, h & !1],
-            Format::Png => [w, h],
+            // 4:2:0 / 4:2:2 video needs even dimensions (HAP wants multiples of 4).
+            Format::Video(VideoCodec::Hap | VideoCodec::HapAlpha) => [w & !3, h & !3],
+            Format::Video(_) => [w & !1, h & !1],
+            Format::Images(_) => [w, h],
         }
     }
 
@@ -147,12 +149,14 @@ impl FeedbackApp {
         let stem = self.output_stem(dialog.node);
         let dir = self.project_dir.join(EXPORTS_DIR);
         let output = match (dialog.format, &dialog.ffmpeg) {
-            (Format::Mp4, Some(ffmpeg)) => ExportOutput::Video {
-                path: dir.join(format!("{stem}.mp4")),
+            (Format::Video(codec), Some(ffmpeg)) => ExportOutput::Video {
+                path: dir.join(format!("{stem}.{}", codec.extension())),
                 ffmpeg: ffmpeg.clone(),
                 mux_audio: dialog.mux_audio,
+                codec,
             },
-            _ => ExportOutput::PngSequence { dir: dir.join(stem) },
+            (Format::Images(format), _) => ExportOutput::PngSequence { dir: dir.join(stem), format },
+            (Format::Video(_), None) => ExportOutput::PngSequence { dir: dir.join(stem), format: ImageFormat::Png8 },
         };
 
         self.push_scene();
@@ -163,6 +167,8 @@ impl FeedbackApp {
         let job = ExportJob {
             performance,
             offline_audio,
+            start_seconds: 0.0,
+            write_from: 0,
             scene,
             node: dialog.node,
             resolution: self.export_resolution(dialog.resolution, dialog.format),
@@ -247,6 +253,78 @@ impl FeedbackApp {
         }
     }
 
+    /// Writes a node's shader as a Shadertoy or ISF file into exports/.
+    pub(super) fn export_shader(&mut self, id: NodeId, isf: bool, cx: &mut Context<Self>) {
+        let Some(node) = self.graph.node(id) else { return };
+        let params: Vec<&crate::graph::Param> = self.graph.params_for(id).collect();
+        let tempo = self.graph.tempo;
+        let description = node.source.lines().next().unwrap_or("").trim_start_matches("//").trim().to_string();
+        let (text, ext) = if isf {
+            (crate::shader_export::isf(&node.name, &description, &node.source, &params, tempo.bpm, tempo.beats_per_bar), "fs")
+        } else {
+            (crate::shader_export::shadertoy(&node.name, &node.source, &params, tempo.bpm, tempo.beats_per_bar), "shadertoy.glsl")
+        };
+        let path = self.project_dir.join(EXPORTS_DIR).join(format!("{}.{ext}", node.name));
+        let result = std::fs::create_dir_all(path.parent().unwrap()).and_then(|()| std::fs::write(&path, text));
+        self.status = Some(match result {
+            Ok(()) => format!("wrote {}", path.display()).into(),
+            Err(e) => format!("couldn't write {}: {e}", path.display()).into(),
+        });
+        cx.notify();
+    }
+
+    /// Saves, then zips the project folder (shaders, library, takes, plugin states, audio
+    /// folder) into exports/. Exports themselves are left out.
+    fn zip_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(&Save, window, cx);
+        let dir = self.project_dir.clone();
+        let name = dir.file_name().map_or("project".to_string(), |n| n.to_string_lossy().into_owned());
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let out = dir.join(EXPORTS_DIR).join(format!("{name}_{stamp}.zip"));
+        self.status = Some(match zip_dir(&dir, &out) {
+            Ok(n) => format!("zipped {n} files to {}", out.display()).into(),
+            Err(e) => format!("zip failed: {e:#}").into(),
+        });
+        self.export_dialog = None;
+        cx.notify();
+    }
+
+    /// A still at the dialog's resolution and image format: re-rendered offline, with two
+    /// seconds of warm-up so feedback nodes have history, ending at the live transport time.
+    fn render_still(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.export_dialog.take() else { return };
+        let format = match dialog.format {
+            Format::Images(f) => f,
+            Format::Video(_) => ImageFormat::Png8,
+        };
+        let fps = 60u32;
+        let now = self.clock.seconds.max(0.0);
+        let warm = ((now * fps as f64) as u32).min(2 * fps);
+        self.push_scene();
+        let scene = self.renderer.scene.lock().unwrap().clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stem = format!("{}_still", self.output_stem(dialog.node));
+        let job = ExportJob {
+            scene,
+            node: dialog.node,
+            resolution: self.export_resolution(dialog.resolution, Format::Images(format)),
+            fps,
+            frames: warm + 1,
+            audio: self.audio.file(),
+            output: ExportOutput::PngSequence { dir: self.project_dir.join(EXPORTS_DIR).join(stem), format },
+            cancel: cancel.clone(),
+            performance: None,
+            offline_audio: None,
+            start_seconds: now - warm as f64 / fps as f64,
+            write_from: warm,
+        };
+        if self.renderer.commands.send(Command::Export(job)).is_ok() {
+            self.export_progress = Some(ExportProgress { frame: 0, total: warm + 1, cancel });
+            self.status = Some("rendering still…".into());
+        }
+        cx.notify();
+    }
+
     fn save_still(&mut self, node: NodeId, cx: &mut Context<Self>) {
         let path = self
             .project_dir
@@ -321,8 +399,9 @@ impl FeedbackApp {
         let seconds: f32 = d.duration.read(cx).value().trim().parse().unwrap_or(0.0);
         let file = self.audio.file();
         let out = match d.format {
-            Format::Mp4 => format!("{EXPORTS_DIR}/{}.mp4", self.output_stem(d.node)),
-            Format::Png => format!("{EXPORTS_DIR}/{}/frame_00000.png …", self.output_stem(d.node)),
+            Format::Video(c) => format!("{EXPORTS_DIR}/{}.{}", self.output_stem(d.node), c.extension()),
+            Format::Images(ImageFormat::Exr) => format!("{EXPORTS_DIR}/{}/frame_00000.exr …", self.output_stem(d.node)),
+            Format::Images(_) => format!("{EXPORTS_DIR}/{}/frame_00000.png …", self.output_stem(d.node)),
         };
         let audio_note: SharedString = match (&self.audio.source, &file) {
             (Source::File(name), Some(_)) => format!(
@@ -391,6 +470,17 @@ impl FeedbackApp {
                             .text_xs()
                             .text_color(rgb(colors::MUTED))
                             .child(format!("seconds · {} frames", (seconds.max(0.0) * fps as f32).round() as u32)),
+                    )
+                    .child(
+                        choice_chip("export-snap", "snap to bars".into(), false).on_click(cx.listener(|this, _, window, cx| {
+                            // Whole bars, so a beat-synced piece loops seamlessly.
+                            let bar = 60.0 / this.graph.tempo.bpm * this.graph.tempo.beats_per_bar as f64;
+                            let Some(d) = &mut this.export_dialog else { return };
+                            let s: f64 = d.duration.read(cx).value().trim().parse().unwrap_or(DEFAULT_SECONDS as f64);
+                            let snapped = (s / bar).round().max(1.0) * bar;
+                            d.duration.update(cx, |i, cx| i.set_value(format!("{snapped:.3}"), window, cx));
+                            cx.notify();
+                        })),
                     ),
             ))
             .child(row(
@@ -451,34 +541,39 @@ impl FeedbackApp {
                 "Format",
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_1()
-                    .child(
-                        choice_chip("export-mp4", "MP4".into(), d.format == Format::Mp4)
+                    .children(VideoCodec::ALL.iter().enumerate().map(|(i, codec)| {
+                        let f = Format::Video(*codec);
+                        choice_chip(("export-video", i), codec.label().into(), d.format == f)
                             .when(d.ffmpeg.is_some(), |c| {
-                                c.on_click(cx.listener(|this, _, _, cx| {
+                                c.on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(d) = &mut this.export_dialog {
-                                        d.format = Format::Mp4;
+                                        d.format = f;
                                     }
                                     cx.notify();
                                 }))
                             })
-                            .when(d.ffmpeg.is_none(), |c| c.opacity(0.4).cursor_default()),
-                    )
-                    .child(choice_chip("export-png", "PNG sequence".into(), d.format == Format::Png).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            if let Some(d) = &mut this.export_dialog {
-                                d.format = Format::Png;
-                            }
-                            cx.notify();
-                        }),
-                    )),
+                            .when(d.ffmpeg.is_none(), |c| c.opacity(0.4).cursor_default())
+                    }))
+                    .children(ImageFormat::ALL.iter().enumerate().map(|(i, format)| {
+                        let f = Format::Images(*format);
+                        choice_chip(("export-images", i), format!("{} sequence", format.label()), d.format == f).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if let Some(d) = &mut this.export_dialog {
+                                    d.format = f;
+                                }
+                                cx.notify();
+                            },
+                        ))
+                    })),
             ))
             .when(d.ffmpeg.is_none(), |p| {
                 p.child(note(
                     "MP4 needs ffmpeg. Install it with `winget install Gyan.FFmpeg` (or set FFMPEG to ffmpeg.exe), then reopen this dialog.",
                 ))
             })
-            .when(d.format == Format::Mp4 && file.is_some(), |p| {
+            .when(matches!(d.format, Format::Video(_)) && file.is_some(), |p| {
                 p.child(row(
                     "Audio track",
                     choice_chip("export-mux", if d.mux_audio { "include" } else { "leave out" }.into(), d.mux_audio)
@@ -506,6 +601,20 @@ impl FeedbackApp {
                             .label("Save still (live frame)")
                             .on_click(cx.listener(move |this, _, _, cx| this.save_still(node, cx))),
                     )
+                    .child(
+                        Button::new("still-res")
+                            .small()
+                            .ghost()
+                            .label("Still at export size")
+                            .on_click(cx.listener(|this, _, _, cx| this.render_still(cx))),
+                    )
+                    .child(
+                        Button::new("zip")
+                            .small()
+                            .ghost()
+                            .label("Zip project")
+                            .on_click(cx.listener(|this, _, window, cx| this.zip_project(window, cx))),
+                    )
                     .child(div().flex_1())
                     .child(Button::new("cancel").small().ghost().label("Cancel").on_click(cx.listener(
                         |this, _, _, cx| {
@@ -522,6 +631,35 @@ impl FeedbackApp {
                     ),
             )
     }
+}
+
+/// Zips `dir` (minus its exports folder) into `out`. Returns how many files went in.
+fn zip_dir(dir: &std::path::Path, out: &std::path::Path) -> anyhow::Result<usize> {
+    use std::io::Write as _;
+    std::fs::create_dir_all(out.parent().unwrap())?;
+    let file = std::fs::File::create(out)?;
+    let mut zip = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let mut count = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d)?.flatten() {
+            let path = e.path();
+            let rel = path.strip_prefix(dir)?;
+            if rel.starts_with(EXPORTS_DIR) {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                zip.start_file(rel.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"), options)?;
+                zip.write_all(&std::fs::read(&path)?)?;
+                count += 1;
+            }
+        }
+    }
+    zip.finish()?;
+    Ok(count)
 }
 
 fn panel() -> Div {
@@ -570,4 +708,23 @@ fn choice_chip(id: impl Into<ElementId>, label: String, on: bool) -> Stateful<Di
         .bg(rgb(if on { 0x22344d } else { colors::BG }))
         .hover(|s| s.border_color(rgb(colors::ACCENT)))
         .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn zip_skips_exports() {
+        let dir = std::env::temp_dir().join(format!("feedback-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("shaders")).unwrap();
+        std::fs::create_dir_all(dir.join(super::EXPORTS_DIR)).unwrap();
+        std::fs::write(dir.join("project.json"), "{}").unwrap();
+        std::fs::write(dir.join("shaders").join("a.glsl"), "x").unwrap();
+        std::fs::write(dir.join(super::EXPORTS_DIR).join("big.mp4"), "x").unwrap();
+        let out = dir.join(super::EXPORTS_DIR).join("p.zip");
+        assert_eq!(super::zip_dir(&dir, &out).unwrap(), 2);
+        let mut z = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
+        assert!(z.by_name("shaders/a.glsl").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1,0 +1,13 @@
+id = 43
+title = "Alpha and high bit depth exports read the node's RGBA16F texture directly"
+status = "accepted"
+date = "2026-10-31"
+phase = "out"
+context = """The live path blits to 8-bit BGRA and forces alpha to 1 for display."""
+decision = """Exports needing alpha or more than 8 bits (PNG+alpha, 16-bit PNG, EXR, ProRes 4444, HAP Alpha) copy the node texture into a staging buffer, flip rows (nodes are stored bottom-up) and convert per format. ProRes and HAP go to .mov via ffmpeg (prores_ks, hap)."""
+alternatives = [
+  "A second alpha-preserving blit pipeline.",
+]
+consequences = """Values above 1 survive only in EXR."""
+overruled = false
+overrule_notes = ""

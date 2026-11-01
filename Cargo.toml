@@ -11,9 +11,11 @@ clack-extensions = { version = "0.2", features = ["clack-host", "params", "state
 clack-host = "0.2"
 cpal = "0.18"
 crossbeam-queue = "0.3"
+exr = "1"
 flume = "0.12.0"
 font8x8 = "0.3"
 gpui-kit = { version = "0.8.1", features = ["tree-sitter-c"] }
+half = "2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 libloading = "0.8"
 midir = "0.11"
@@ -27,6 +29,7 @@ smallvec = "1"
 symphonia = { version = "0.6", features = ["all"] }
 vst3-host = "0.10"
 wgpu = { version = "30.0.1", features = ["glsl", "naga-ir"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 # wgpu, naga and gpui are painfully slow unoptimized; keep our own crate fast to rebuild.
 [profile.dev.package."*"]
@@ -45,3 +48,4 @@ wasapi = "0.19"
 clack-extensions = { version = "0.2", features = ["clack-plugin", "params"] }
 clack-host = { version = "0.2", features = ["clack-plugin"] }
 clack-plugin = "0.2"
+zip = { version = "2", default-features = false, features = ["deflate"] }

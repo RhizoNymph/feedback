@@ -12,6 +12,7 @@ mod ndi;
 mod modulation;
 mod renderer;
 mod settings;
+mod shader_export;
 mod shaders;
 
 use gpui_kit::component::{Theme, ThemeMode};

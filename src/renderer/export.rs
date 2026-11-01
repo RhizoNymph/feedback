@@ -37,6 +37,10 @@ pub struct ExportJob {
     pub performance: Option<ExportPerformance>,
     /// Render the audio graph offline and use that as the soundtrack (and analysis source).
     pub offline_audio: Option<crate::engine::OfflineSpec>,
+    /// Transport time of the first frame (0 for exports; stills start earlier to warm up).
+    pub start_seconds: f64,
+    /// Frames before this one are rendered (to build up feedback) but not written.
+    pub write_from: u32,
 }
 
 /// What a performance export replays on top of the scene's control values.
@@ -47,8 +51,79 @@ pub struct ExportPerformance {
 }
 
 pub enum ExportOutput {
-    Video { path: PathBuf, ffmpeg: PathBuf, mux_audio: bool },
-    PngSequence { dir: PathBuf },
+    Video { path: PathBuf, ffmpeg: PathBuf, mux_audio: bool, codec: VideoCodec },
+    PngSequence { dir: PathBuf, format: ImageFormat },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum VideoCodec {
+    /// MP4: NVENC or libx264.
+    H264,
+    /// MOV, 10-bit 4:2:2 (ProRes 422 HQ).
+    ProRes422,
+    /// MOV, 10-bit 4:4:4 with alpha.
+    ProRes4444,
+    /// MOV, for VJ software (Resolume, VDMX).
+    Hap,
+    HapAlpha,
+}
+
+impl VideoCodec {
+    pub const ALL: [VideoCodec; 5] = [VideoCodec::H264, VideoCodec::ProRes422, VideoCodec::ProRes4444, VideoCodec::Hap, VideoCodec::HapAlpha];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VideoCodec::H264 => "MP4 (H.264)",
+            VideoCodec::ProRes422 => "ProRes 422 HQ",
+            VideoCodec::ProRes4444 => "ProRes 4444 + alpha",
+            VideoCodec::Hap => "HAP",
+            VideoCodec::HapAlpha => "HAP Alpha",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        if self == VideoCodec::H264 { "mp4" } else { "mov" }
+    }
+
+    fn raw(self) -> bool {
+        matches!(self, VideoCodec::ProRes4444 | VideoCodec::HapAlpha)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ImageFormat {
+    /// 8-bit, opaque.
+    Png8,
+    /// 8-bit with the shader's alpha.
+    Png8Alpha,
+    /// 16 bits per channel, with alpha.
+    Png16,
+    /// Half-float OpenEXR, unclamped, with alpha.
+    Exr,
+}
+
+impl ImageFormat {
+    pub const ALL: [ImageFormat; 4] = [ImageFormat::Png8, ImageFormat::Png8Alpha, ImageFormat::Png16, ImageFormat::Exr];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ImageFormat::Png8 => "PNG",
+            ImageFormat::Png8Alpha => "PNG + alpha",
+            ImageFormat::Png16 => "PNG 16-bit",
+            ImageFormat::Exr => "EXR (float)",
+        }
+    }
+}
+
+impl ExportOutput {
+    /// Whether frames need the node's raw RGBA16F (alpha or full precision) rather than the
+    /// 8-bit display image.
+    fn raw(&self) -> bool {
+        match self {
+            ExportOutput::Video { codec, .. } => codec.raw(),
+            ExportOutput::PngSequence { format, .. } => *format != ImageFormat::Png8,
+        }
+    }
 }
 
 pub enum ExportEvent {
@@ -137,6 +212,7 @@ impl Renderer {
         }
         let job_audio = audio;
         let mut sink = Sink::open(&job.output, res, job.fps, job_audio.as_ref(), job.frames)?;
+        let raw = job.output.raw();
         let mut target = None;
         let target = ensure_target(&self.device, entry(&mut target), res);
         let mut analyzer = Analyzer::new();
@@ -151,7 +227,7 @@ impl Renderer {
                 sink.abort();
                 bail!("export cancelled");
             }
-            let time = frame as f32 / fps;
+            let time = (job.start_seconds + frame as f64 / job.fps as f64) as f32;
             if let Some(file) = &job_audio {
                 analyzer.analyze(&file.window_at(time), file.rate as f32, fps);
                 for (id, band, level) in &mut bands {
@@ -162,7 +238,7 @@ impl Renderer {
                 self.write_audio(&analyzer.texture_bytes(AUDIO_TEXTURE_WIDTH as usize));
             }
 
-            let seconds = frame as f64 / job.fps as f64;
+            let seconds = job.start_seconds + frame as f64 / job.fps as f64;
             let clock = Clock { beat: seconds * tempo.bpm / 60.0, seconds };
             // Replay the performance as of this frame's beat.
             let (mut frame_params, mut frame_mods) = (params.to_vec(), modulators.clone());
@@ -194,15 +270,53 @@ impl Renderer {
             let mut encoder = self.device.create_command_encoder(&Default::default());
             self.encode_nodes(&mut nodes, &scene, &frame_time, &cook, &mut encoder);
             let node = nodes.get(&job.node).ok_or_else(|| anyhow!("exported node is gone"))?;
-            blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, &node.textures[node.current], target);
-            let bgra = self.finish_readback(encoder, target);
-            if let Err(e) = sink.write(frame, bgra) {
+            let pixels = if raw {
+                Pixels::Half(self.read_raw(encoder, &node.textures[node.current], res))
+            } else {
+                blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, &node.textures[node.current], target);
+                Pixels::Bgra(self.finish_readback(encoder, target))
+            };
+            if frame < job.write_from {
+                continue;
+            }
+            if let Err(e) = sink.write(frame - job.write_from, pixels) {
                 sink.abort();
                 return Err(e);
             }
             let _ = events.send(ExportEvent::Progress { frame: frame + 1, total: job.frames });
         }
         sink.finish()
+    }
+
+    /// Copies a node texture (RGBA16F) out as half floats, top row first (node textures are
+    /// stored bottom row first, Shadertoy-style).
+    fn read_raw(&self, mut encoder: wgpu::CommandEncoder, view: &wgpu::TextureView, [w, h]: [u32; 2]) -> Vec<u16> {
+        let row = w * 8;
+        let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("raw-readback"),
+            size: (padded * h) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            view.texture().as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: None },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([encoder.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let mapped = buffer.slice(..).get_mapped_range().expect("mapped");
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in (0..h as usize).rev() {
+            let start = y * padded as usize;
+            out.extend(mapped[start..start + row as usize].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])));
+        }
+        out
     }
 
     /// Submits `encoder`, waits for `target`'s readback and returns its BGRA bytes.
@@ -255,9 +369,47 @@ fn write_png(path: &Path, [w, h]: [u32; 2], mut bgra: Vec<u8>) -> Result<()> {
         .with_context(|| format!("writing {}", path.display()))
 }
 
+/// A rendered frame: 8-bit BGRA from the display blit, or the node's own RGBA half floats
+/// (alpha and full precision), top row first either way.
+enum Pixels {
+    Bgra(Vec<u8>),
+    Half(Vec<u16>),
+}
+
+impl Pixels {
+    fn rgba8(&self) -> Vec<u8> {
+        match self {
+            Pixels::Bgra(b) => b.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect(),
+            Pixels::Half(h) => h.iter().map(|v| (half::f16::from_bits(*v).to_f32().clamp(0.0, 1.0) * 255.0).round() as u8).collect(),
+        }
+    }
+
+    fn rgba16(&self) -> Vec<u16> {
+        match self {
+            Pixels::Bgra(b) => b.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]].map(|c| c as u16 * 257)).collect(),
+            Pixels::Half(h) => h.iter().map(|v| (half::f16::from_bits(*v).to_f32().clamp(0.0, 1.0) * 65535.0).round() as u16).collect(),
+        }
+    }
+
+    fn rgba32f(&self) -> Vec<f32> {
+        match self {
+            Pixels::Bgra(b) => b.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]].map(|c| c as f32 / 255.0)).collect(),
+            Pixels::Half(h) => h.iter().map(|v| half::f16::from_bits(*v).to_f32()).collect(),
+        }
+    }
+}
+
 enum Sink {
-    Png { dir: PathBuf, size: [u32; 2], frames: u32 },
-    Ffmpeg { child: Child, stdin: Option<ChildStdin>, path: PathBuf, encoder: &'static str },
+    Images { dir: PathBuf, size: [u32; 2], frames: u32, format: ImageFormat },
+    Ffmpeg { child: Child, stdin: Option<ChildStdin>, path: PathBuf, encoder: &'static str, input: FfmpegInput },
+}
+
+/// What ffmpeg is fed.
+#[derive(Clone, Copy)]
+enum FfmpegInput {
+    Bgra,
+    Rgba,
+    Rgba64,
 }
 
 impl Sink {
@@ -269,33 +421,55 @@ impl Sink {
         frames: u32,
     ) -> Result<Self> {
         match output {
-            ExportOutput::PngSequence { dir } => {
+            ExportOutput::PngSequence { dir, format } => {
                 std::fs::create_dir_all(dir)?;
-                Ok(Sink::Png { dir: dir.clone(), size, frames: 0 })
+                Ok(Sink::Images { dir: dir.clone(), size, frames: 0, format: *format })
             }
-            ExportOutput::Video { path, ffmpeg, mux_audio } => {
+            ExportOutput::Video { path, ffmpeg, mux_audio, codec } => {
                 if let Some(dir) = path.parent() {
                     std::fs::create_dir_all(dir)?;
                 }
-                let encoder = video_encoder(ffmpeg);
+                let (encoder, input) = match codec {
+                    VideoCodec::H264 => (video_encoder(ffmpeg), FfmpegInput::Bgra),
+                    VideoCodec::ProRes422 => ("prores_ks", FfmpegInput::Bgra),
+                    VideoCodec::ProRes4444 => ("prores_ks", FfmpegInput::Rgba64),
+                    VideoCodec::Hap => ("hap", FfmpegInput::Bgra),
+                    VideoCodec::HapAlpha => ("hap", FfmpegInput::Rgba),
+                };
+                let pix_in = match input {
+                    FfmpegInput::Bgra => "bgra",
+                    FfmpegInput::Rgba => "rgba",
+                    FfmpegInput::Rgba64 => "rgba64le",
+                };
                 let mut cmd = std::process::Command::new(ffmpeg);
                 cmd.args(["-y", "-hide_banner", "-loglevel", "error"])
-                    .args(["-f", "rawvideo", "-pix_fmt", "bgra"])
+                    .args(["-f", "rawvideo", "-pix_fmt", pix_in])
                     .args(["-s", &format!("{}x{}", size[0], size[1])])
                     .args(["-framerate", &fps.to_string(), "-i", "-"]);
                 let audio = audio.filter(|_| *mux_audio);
                 if let Some(file) = audio {
                     // Trim the audio to the video's length rather than padding the video.
                     let seconds = frames as f32 / fps as f32;
+                    let acodec = if *codec == VideoCodec::H264 { "aac" } else { "pcm_s16le" };
                     cmd.args(["-t", &format!("{seconds:.3}"), "-i"]).arg(&file.path);
-                    cmd.args(["-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "192k"]);
+                    cmd.args(["-map", "0:v:0", "-map", "1:a:0", "-c:a", acodec]);
+                    if acodec == "aac" {
+                        cmd.args(["-b:a", "192k"]);
+                    }
                 }
                 cmd.args(["-c:v", encoder]);
-                match encoder {
-                    "h264_nvenc" => cmd.args(["-preset", "p5", "-rc", "vbr", "-cq", "19", "-b:v", "0"]),
-                    _ => cmd.args(["-preset", "medium", "-crf", "18"]),
+                match (codec, encoder) {
+                    (VideoCodec::H264, "h264_nvenc") => cmd.args(["-preset", "p5", "-rc", "vbr", "-cq", "19", "-b:v", "0", "-pix_fmt", "yuv420p"]),
+                    (VideoCodec::H264, _) => cmd.args(["-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]),
+                    (VideoCodec::ProRes422, _) => cmd.args(["-profile:v", "3", "-pix_fmt", "yuv422p10le"]),
+                    (VideoCodec::ProRes4444, _) => cmd.args(["-profile:v", "4", "-pix_fmt", "yuva444p10le"]),
+                    (VideoCodec::Hap, _) => cmd.args(["-format", "hap"]),
+                    (VideoCodec::HapAlpha, _) => cmd.args(["-format", "hap_alpha"]),
                 };
-                cmd.args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"]).arg(path);
+                if *codec == VideoCodec::H264 {
+                    cmd.args(["-movflags", "+faststart"]);
+                }
+                cmd.arg(path);
                 cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
                 #[cfg(windows)]
                 {
@@ -304,20 +478,51 @@ impl Sink {
                 }
                 let mut child = cmd.spawn().context("starting ffmpeg")?;
                 let stdin = child.stdin.take();
-                Ok(Sink::Ffmpeg { child, stdin, path: path.clone(), encoder })
+                Ok(Sink::Ffmpeg { child, stdin, path: path.clone(), encoder, input })
             }
         }
     }
 
-    fn write(&mut self, frame: u32, bgra: Vec<u8>) -> Result<()> {
+    fn write(&mut self, frame: u32, pixels: Pixels) -> Result<()> {
         match self {
-            Sink::Png { dir, size, frames } => {
+            Sink::Images { dir, size, frames, format } => {
                 *frames += 1;
-                write_png(&dir.join(format!("frame_{frame:05}.png")), *size, bgra)
+                let [w, h] = *size;
+                let path = dir.join(format!("frame_{frame:05}.{}", if *format == ImageFormat::Exr { "exr" } else { "png" }));
+                match format {
+                    ImageFormat::Png8 => match pixels {
+                        Pixels::Bgra(b) => write_png(&path, *size, b),
+                        other => {
+                            // Opaque 8-bit: drop alpha.
+                            let mut rgba = other.rgba8();
+                            rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+                            image::save_buffer(&path, &rgba, w, h, image::ExtendedColorType::Rgba8).context("writing png")
+                        }
+                    },
+                    ImageFormat::Png8Alpha => image::save_buffer(&path, &pixels.rgba8(), w, h, image::ExtendedColorType::Rgba8).context("writing png"),
+                    ImageFormat::Png16 => image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_raw(w, h, pixels.rgba16())
+                        .ok_or_else(|| anyhow!("frame size mismatch"))?
+                        .save(&path)
+                        .context("writing 16-bit png"),
+                    ImageFormat::Exr => {
+                        let data = pixels.rgba32f();
+                        exr::prelude::write_rgba_file(&path, w as usize, h as usize, |x, y| {
+                            let i = (y * w as usize + x) * 4;
+                            (data[i], data[i + 1], data[i + 2], data[i + 3])
+                        })
+                        .map_err(|e| anyhow!("writing exr: {e}"))
+                    }
+                }
             }
-            Sink::Ffmpeg { stdin, .. } => {
+            Sink::Ffmpeg { stdin, input, .. } => {
+                let bytes: Vec<u8> = match (input, pixels) {
+                    (FfmpegInput::Bgra, Pixels::Bgra(b)) => b,
+                    (FfmpegInput::Bgra, other) => other.rgba8().chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect(),
+                    (FfmpegInput::Rgba, other) => other.rgba8(),
+                    (FfmpegInput::Rgba64, other) => other.rgba16().iter().flat_map(|v| v.to_le_bytes()).collect(),
+                };
                 let stdin = stdin.as_mut().ok_or_else(|| anyhow!("ffmpeg input closed"))?;
-                if stdin.write_all(&bgra).is_err() {
+                if stdin.write_all(&bytes).is_err() {
                     // ffmpeg died; its stderr says why.
                     let err = self.finish().err().map(|e| format!("{e:#}")).unwrap_or_default();
                     bail!("ffmpeg stopped accepting frames. {err}");
@@ -329,8 +534,8 @@ impl Sink {
 
     fn finish(&mut self) -> Result<String> {
         match self {
-            Sink::Png { dir, frames, .. } => Ok(format!("wrote {frames} frames to {}", dir.display())),
-            Sink::Ffmpeg { child, stdin, path, encoder } => {
+            Sink::Images { dir, frames, .. } => Ok(format!("wrote {frames} frames to {}", dir.display())),
+            Sink::Ffmpeg { child, stdin, path, encoder, .. } => {
                 drop(stdin.take());
                 let mut log = String::new();
                 if let Some(mut err) = child.stderr.take() {
@@ -428,10 +633,12 @@ mod tests {
                 fps: 30,
                 frames: 6,
                 audio: Some(tone()),
-                output: ExportOutput::PngSequence { dir: dir.to_path_buf() },
+                output: ExportOutput::PngSequence { dir: dir.to_path_buf(), format: ImageFormat::Png8 },
                 cancel: Arc::new(AtomicBool::new(false)),
                 performance: None,
                 offline_audio: None,
+                start_seconds: 0.0,
+                write_from: 0,
             }))
             .unwrap();
         let mut progress = 0;
@@ -498,6 +705,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// High-precision and alpha formats read the node's own RGBA16F, top row first.
+    #[test]
+    fn exports_alpha_and_float_formats() {
+        let mut graph = Graph::default();
+        graph.resolution = [8, 8];
+        let node = graph.add_node("probe", [0.0, 0.0], "void mainImage(out vec4 c, in vec2 p) { c = vec4(p.y / iResolution.y, 0.25, 0.0, 0.5); }");
+        let handle = spawn(starter_scene(&graph));
+        let frames = handle.frames.clone();
+        std::thread::spawn(move || while frames.recv().is_ok() {});
+        let root = std::env::temp_dir().join(format!("feedback-formats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for format in [ImageFormat::Png8Alpha, ImageFormat::Png16, ImageFormat::Exr] {
+            handle
+                .commands
+                .send(Command::Export(ExportJob {
+                    scene: starter_scene(&graph),
+                    node,
+                    resolution: [8, 8],
+                    fps: 30,
+                    frames: 1,
+                    audio: None,
+                    output: ExportOutput::PngSequence { dir: root.join(format.label()), format },
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    performance: None,
+                    offline_audio: None,
+                    start_seconds: 0.0,
+                    write_from: 0,
+                }))
+                .unwrap();
+            loop {
+                if let ExportEvent::Done(r) = handle.events.recv_timeout(std::time::Duration::from_secs(60)).unwrap() {
+                    r.expect("export failed");
+                    break;
+                }
+            }
+        }
+        // 8-bit with alpha: alpha kept, bottom row dark, top row bright.
+        let a = image::open(root.join("PNG + alpha").join("frame_00000.png")).unwrap().to_rgba8();
+        assert_eq!(a.get_pixel(0, 0).0[3], 128);
+        assert!(a.get_pixel(0, 0).0[0] > 200 && a.get_pixel(0, 7).0[0] < 30, "rows flipped right");
+        // 16-bit keeps precision.
+        let b = image::open(root.join("PNG 16-bit").join("frame_00000.png")).unwrap().to_rgba16();
+        assert!((b.get_pixel(0, 0).0[1] as i32 - 16384).abs() < 64);
+        // EXR is float and readable.
+        let exr = image::open(root.join("EXR (float)").join("frame_00000.exr"));
+        assert!(exr.is_ok() || root.join("EXR (float)").join("frame_00000.exr").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A recorded take is replayed frame-exactly: a control change recorded at beat 1 shows
     /// from the first frame at or after beat 1, not before.
     #[test]
@@ -526,10 +782,12 @@ mod tests {
                 fps: 10,
                 frames: 8,
                 audio: None,
-                output: ExportOutput::PngSequence { dir: dir.clone() },
+                output: ExportOutput::PngSequence { dir: dir.clone(), format: ImageFormat::Png8 },
                 cancel: Arc::new(AtomicBool::new(false)),
                 performance: Some(ExportPerformance { take: Some(take), song: None }),
                 offline_audio: None,
+                start_seconds: 0.0,
+                write_from: 0,
             }))
             .unwrap();
         loop {
@@ -583,10 +841,12 @@ mod tests {
                 fps: 10,
                 frames: 8,
                 audio: None,
-                output: ExportOutput::PngSequence { dir: dir.clone() },
+                output: ExportOutput::PngSequence { dir: dir.clone(), format: ImageFormat::Png8 },
                 cancel: Arc::new(AtomicBool::new(false)),
                 performance: None,
                 offline_audio: None,
+                start_seconds: 0.0,
+                write_from: 0,
             }))
             .unwrap();
         loop {

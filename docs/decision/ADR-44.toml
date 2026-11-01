@@ -1,0 +1,13 @@
+id = 44
+title = "Shader export: Shadertoy bakes controls; ISF maps them to inputs"
+status = "accepted"
+date = "2026-10-31"
+phase = "out"
+context = """Shadertoy has no custom uniforms; ISF has typed inputs."""
+decision = """Shadertoy: controls become consts at current values, transport uniforms are derived from iTime, iAudio maps to iChannel3. ISF: float/bool/event/point2D inputs (bools and events wrapped back to floats with #define), iChannel0 -> inputImage, texture() -> IMG_NORM_PIXEL. Feedback loops (self-reading channels) aren't translated to ISF persistent buffers yet (FU-15)."""
+alternatives = [
+  "Export multi-pass ISF with persistent buffers for feedback.",
+]
+consequences = """Nodes that read their own previous frame export as single-pass and won't feed back."""
+overruled = false
+overrule_notes = ""

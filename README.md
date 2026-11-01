@@ -219,6 +219,26 @@ instruments and effects placed in the graph.
   sequence.
 - **Save still** writes a node's current live frame at full project resolution.
 
+- **Formats:** MP4 (H.264), ProRes 422 HQ, ProRes 4444 with alpha, HAP, HAP Alpha, or image
+  sequences (PNG, PNG with alpha, 16-bit PNG, EXR). Alpha and 16-bit/EXR come straight from
+  the node's float texture. **snap to bars** rounds the duration to whole bars for loops.
+- **Still at export size** re-renders a still at the chosen resolution, with two seconds of
+  warm-up so feedback nodes look as they do live.
+- **Zip project** packs the project folder (minus `exports/`) into a zip.
+
+## Live output and shader export
+
+- **OUT** on a node header opens an output window showing that node. It goes fullscreen on
+  another display when there is one, otherwise it opens as a window. Open as many as you like;
+  double-click one to close it.
+- **NDI** on a node header publishes it as an NDI source (`feedback · <node>`) for Resolume,
+  OBS and others. This needs an NDI runtime installed (NDI Tools, or apps like TouchDesigner
+  that include it).
+- **→ Shadertoy** / **→ ISF** in the editor write the node's shader to `exports/`.
+  - Shadertoy: controls become constants at their current values.
+  - ISF: controls become ISF inputs (sliders and knobs → float, toggles → bool, buttons →
+    event, XY → point2D), and `iChannel0` becomes `inputImage`.
+
 See [ROADMAP.md](ROADMAP.md) for what's planned next.
 
 ## Shader format

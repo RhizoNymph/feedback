@@ -1336,6 +1336,20 @@ impl FeedbackApp {
                             .on_click(cx.listener(move |this, _, _, cx| this.save_to_library(id, cx))),
                     )
                     .child(
+                        Button::new("to-shadertoy")
+                            .small()
+                            .ghost()
+                            .label("→ Shadertoy")
+                            .on_click(cx.listener(move |this, _, _, cx| this.export_shader(id, false, cx))),
+                    )
+                    .child(
+                        Button::new("to-isf")
+                            .small()
+                            .ghost()
+                            .label("→ ISF")
+                            .on_click(cx.listener(move |this, _, _, cx| this.export_shader(id, true, cx))),
+                    )
+                    .child(
                         Button::new("delete-node")
                             .small()
                             .ghost()

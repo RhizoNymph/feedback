@@ -1,0 +1,13 @@
+id = 11
+title = "Install ffmpeg to use MP4, ProRes and HAP exports"
+phase = "out"
+blocking = false
+why = """Video exports pipe to ffmpeg, which isn't installed here; MP4 muxing, NVENC detection and the ProRes/HAP flags are untested."""
+steps = [
+  "Run: winget install Gyan.FFmpeg",
+  "Export a short MP4 (with a soundtrack), a ProRes 4444 and a HAP; open them in Resolume or VLC.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""
