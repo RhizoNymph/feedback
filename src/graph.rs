@@ -143,8 +143,9 @@ pub struct Param {
     pub min: f32,
     pub max: f32,
     pub scope: Scope,
-    /// Set for `ControlKind::Audio`: the band whose level drives the value.
-    #[serde(default)]
+    /// Only read from older projects (and set briefly when adding an "Audio band" control):
+    /// converted into an audio-band modulator routed to this param.
+    #[serde(default, skip_serializing)]
     pub band: Option<crate::audio::Band>,
     /// Modulators added on top of `value`.
     #[serde(default)]
@@ -251,7 +252,7 @@ impl Graph {
         self.next_param_id += 1;
         // Audio bands are handed out bass, lowmid, mid, high, air, then around again.
         let band = (kind == ControlKind::Audio).then(|| {
-            let n = self.params.iter().filter(|p| p.kind == ControlKind::Audio).count();
+            let n = self.modulators.iter().filter(|m| matches!(m.kind, ModKind::AudioBand(_))).count();
             crate::audio::BAND_PRESETS[n % crate::audio::BAND_PRESETS.len()]
         });
         let base = match kind {
@@ -285,7 +286,27 @@ impl Graph {
             band: band.map(|(_, b)| b),
             mods: Vec::new(),
         });
+        self.migrate_audio_param(id);
         id
+    }
+
+    /// Audio band controls are a slider driven by an audio-band modulator at full depth, so
+    /// there's one mechanism for following audio. Converts a param still carrying a band
+    /// (new "Audio band" controls, and older projects) into that pair. Returns the modulator.
+    fn migrate_audio_param(&mut self, id: ParamId) -> Option<NodeId> {
+        let p = self.param_mut(id)?;
+        let band = p.band.take()?;
+        p.kind = ControlKind::Slider;
+        p.value = [p.min, 0.0];
+        p.default = p.value;
+        let name = p.name.clone();
+        let n = self.modulators.len();
+        let m = self.add_modulator(ModKind::AudioBand(band), [40.0, 420.0 + 40.0 * n as f32]);
+        if self.modulators.iter().all(|other| other.name != name) {
+            self.modulator_mut(m).unwrap().name = name;
+        }
+        self.param_mut(id).unwrap().mods.push(ModRoute { source: m, depth: 1.0, axis: 0 });
+        Some(m)
     }
 
     pub fn remove_param(&mut self, id: ParamId) {
@@ -395,6 +416,11 @@ impl Graph {
     pub fn load(dir: &Path) -> Result<Self> {
         let json = std::fs::read_to_string(dir.join(PROJECT_FILE))?;
         let mut graph: Graph = serde_json::from_str(&json).context("parsing project.json")?;
+        let audio_params: Vec<ParamId> =
+            graph.params.iter().filter(|p| p.band.is_some()).map(|p| p.id).collect();
+        for id in audio_params {
+            graph.migrate_audio_param(id);
+        }
         for node in &mut graph.nodes {
             let path = dir.join(&node.shader);
             node.source = Arc::new(
@@ -483,5 +509,47 @@ impl Graph {
             visit(node.id, &index, &mut state, &mut order);
         }
         order
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Projects saved before modulators existed stored audio bands on the param itself.
+    #[test]
+    fn old_audio_band_params_load_as_band_modulators() {
+        let dir = std::env::temp_dir().join(format!("feedback-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut g = Graph::starter();
+        g.modulators.clear();
+        for p in &mut g.params {
+            p.mods.clear();
+        }
+        g.save(&dir).unwrap();
+        let path = dir.join(PROJECT_FILE);
+        let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        json["modulators"] = serde_json::json!([]);
+        json["params"].as_array_mut().unwrap().push(serde_json::json!({
+            "id": 99, "name": "bass", "kind": "Audio", "value": [0.3, 0.0], "default": [0.0, 0.0],
+            "min": 0.0, "max": 2.0, "scope": "All",
+            "band": { "low_hz": 20.0, "high_hz": 150.0, "gain": 1.0, "smoothing": 0.85 }
+        }));
+        std::fs::write(&path, json.to_string()).unwrap();
+
+        let g = Graph::load(&dir).unwrap();
+        let p = g.param(99).unwrap();
+        assert_eq!(p.kind, ControlKind::Slider);
+        assert_eq!(p.value, [0.0, 0.0], "base sits at min; the band drives it up to max");
+        assert_eq!(p.mods.len(), 1);
+        assert_eq!(p.mods[0].depth, 1.0);
+        let m = g.modulator(p.mods[0].source).unwrap();
+        assert_eq!(m.name, "bass");
+        assert!(matches!(m.kind, ModKind::AudioBand(b) if b.high_hz == 150.0));
+        // Saving no longer writes the band onto the param.
+        let mut g = g;
+        g.save(&dir).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("\"band\""));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -85,20 +85,14 @@ impl Renderer {
                 m
             })
             .collect();
-        let mut params = scene.params.to_vec();
-        // (index into `params` or `modulators`, is a modulator, smoothed level)
-        let mut bands: Vec<(usize, bool, f32)> = params
+        let params = scene.params.clone();
+        // (modulator id, band, smoothed level) for every audio-band modulator.
+        let mut bands: Vec<(NodeId, audio::Band, f32)> = modulators
             .iter()
-            .enumerate()
-            .filter(|(_, p)| p.band.is_some())
-            .map(|(i, _)| (i, false, 0.0))
-            .chain(
-                modulators
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, m)| matches!(m.kind, ModKind::AudioBand(_)))
-                    .map(|(i, _)| (i, true, 0.0)),
-            )
+            .filter_map(|m| match m.kind {
+                ModKind::AudioBand(b) => Some((m.id, b, 0.0)),
+                _ => None,
+            })
             .collect();
 
         // Only the exported node and what feeds it: at export resolution every node costs two
@@ -120,7 +114,7 @@ impl Renderer {
         let target = ensure_target(&self.device, entry(&mut target), res);
         let mut analyzer = Analyzer::new();
         if job.audio.is_none() {
-            // Without a file, audio-driven controls and modulators keep their current values;
+            // Without a file, audio-band modulators keep their current levels;
             // `iAudio` stays as it was live (a mic snapshot) or silent.
             self.write_audio(scene.audio.as_deref().unwrap_or(&audio::silent_texture(AUDIO_TEXTURE_WIDTH as usize)));
         }
@@ -133,23 +127,10 @@ impl Renderer {
             let time = frame as f32 / fps;
             if let Some(file) = &job.audio {
                 analyzer.analyze(&file.window_at(time), file.rate as f32, fps);
-                for (i, is_mod, level) in &mut bands {
-                    let band = if *is_mod {
-                        match &modulators[*i].kind {
-                            ModKind::AudioBand(b) => *b,
-                            _ => continue,
-                        }
-                    } else {
-                        params[*i].band.unwrap()
-                    };
-                    let target = (analyzer.band_level(&band) * band.gain).clamp(0.0, 1.0);
-                    audio::follow(level, target, &band, fps);
-                    if *is_mod {
-                        scene.band_levels.insert(modulators[*i].id, *level);
-                    } else {
-                        let p = &mut params[*i];
-                        p.value = [p.min + (p.max - p.min) * *level, 0.0];
-                    }
+                for (id, band, level) in &mut bands {
+                    let target = (analyzer.band_level(band) * band.gain).clamp(0.0, 1.0);
+                    audio::follow(level, target, band, fps);
+                    scene.band_levels.insert(*id, *level);
                 }
                 self.write_audio(&analyzer.texture_bytes(AUDIO_TEXTURE_WIDTH as usize));
             }
@@ -397,8 +378,11 @@ mod tests {
         let band = graph.add_modulator(ModKind::new(4), [0.0, 0.0]);
         let speed = graph.params.iter().find(|p| p.name == "speed").unwrap().id;
         graph.add_route(band, speed, 0);
+        // An "Audio band" control: a slider driven by its own band modulator.
         let bass = graph.add_param(crate::graph::ControlKind::Audio, crate::graph::Scope::All);
-        assert!(graph.param(bass).unwrap().band.is_some());
+        let p = graph.param(bass).unwrap();
+        assert_eq!(p.kind, crate::graph::ControlKind::Slider);
+        assert!(matches!(graph.modulator(p.mods[0].source).unwrap().kind, ModKind::AudioBand(_)));
         let scene = starter_scene(&graph);
         let handle = spawn(scene.clone());
         // Keep the live loop moving; it blocks until its frames are taken.

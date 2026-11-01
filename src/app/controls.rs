@@ -8,7 +8,6 @@ use crate::graph::{Param, valid_param_name};
 
 const CARD_W: f32 = 168.0;
 const CARD_EDIT_W: f32 = 220.0;
-const CARD_BAND_EDIT_W: f32 = 340.0;
 const BAR_H: f32 = 144.0;
 const WIDGET_H: f32 = 56.0;
 /// Pixels of vertical drag for a knob's full range.
@@ -25,63 +24,15 @@ pub(super) enum ControlDrag {
     Knob { start_y: Pixels, start_t: f32 },
     /// Held at 1.0 until release (button).
     Momentary,
-    /// Sweeping a frequency range across the audio spectrum (audio band).
-    Band { start_hz: f32 },
 }
 
-/// Inline editing of a control's name, range and (for audio bands) band settings.
+/// Inline editing of a control's name and range.
 pub(super) struct ParamEdit {
     id: ParamId,
     name: Entity<InputState>,
     min: Entity<InputState>,
     max: Entity<InputState>,
-    band: Vec<(BandField, Entity<InputState>)>,
     _subscriptions: Vec<Subscription>,
-}
-
-impl ParamEdit {
-    pub(super) fn id(&self) -> ParamId {
-        self.id
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum BandField {
-    Low,
-    High,
-    Gain,
-    Smoothing,
-}
-
-impl BandField {
-    const ALL: [BandField; 4] = [BandField::Low, BandField::High, BandField::Gain, BandField::Smoothing];
-
-    fn label(self) -> &'static str {
-        match self {
-            BandField::Low => "low Hz",
-            BandField::High => "high Hz",
-            BandField::Gain => "gain",
-            BandField::Smoothing => "smooth",
-        }
-    }
-
-    fn get(self, b: &crate::audio::Band) -> f32 {
-        match self {
-            BandField::Low => b.low_hz,
-            BandField::High => b.high_hz,
-            BandField::Gain => b.gain,
-            BandField::Smoothing => b.smoothing,
-        }
-    }
-
-    fn set(self, b: &mut crate::audio::Band, v: f32) {
-        match self {
-            BandField::Low => b.low_hz = v.clamp(1.0, 24_000.0),
-            BandField::High => b.high_hz = v.clamp(1.0, 24_000.0),
-            BandField::Gain => b.gain = v.max(0.0),
-            BandField::Smoothing => b.smoothing = v.clamp(0.0, 0.995),
-        }
-    }
 }
 
 impl FeedbackApp {
@@ -94,9 +45,24 @@ impl FeedbackApp {
             Scope::All
         };
         let id = self.graph.add_param(kind, scope);
+        // An audio band control comes with its band modulator; put that where it's visible.
+        if let Some(source) = self.graph.param(id).and_then(|p| p.mods.first()).map(|r| r.source) {
+            let b = self.graph_bounds.get();
+            let pos = [
+                f32::from(b.size.width) / 2.0 - f32::from(self.pan.x) - NODE_W / 2.0,
+                f32::from(b.size.height) / 2.0 - f32::from(self.pan.y),
+            ];
+            if let Some(m) = self.graph.modulator_mut(source) {
+                m.pos = pos;
+            }
+        }
         let p = self.graph.param(id).unwrap();
-        let hint = if kind == ControlKind::Audio && !self.audio.active() {
-            "; pick Mic or File… in the audio card"
+        let hint = if kind == ControlKind::Audio {
+            if self.audio.active() {
+                "; it follows its band modulator (select it to drag its range on the spectrum)"
+            } else {
+                "; pick Mic or File… in the audio card"
+            }
         } else {
             ""
         };
@@ -139,16 +105,6 @@ impl FeedbackApp {
                 p.set_normalized(0, t);
             }
             ControlDrag::Momentary => {}
-            ControlDrag::Band { start_hz } => {
-                let b = self.spectrum_bounds.get();
-                let x = f32::from(position.x - b.origin.x) / f32::from(b.size.width).max(1.0);
-                let hz = audio_ui::x_to_hz(x);
-                if let Some(band) = p.band.as_mut() {
-                    band.low_hz = start_hz.min(hz);
-                    band.high_hz = start_hz.max(hz).max(band.low_hz + 1.0);
-                }
-                self.refresh_band_fields(param);
-            }
         }
     }
 
@@ -185,25 +141,6 @@ impl FeedbackApp {
         }
         self.push_scene();
         cx.notify();
-    }
-
-    /// Band text fields need a window to update, so they're refreshed on the next render.
-    fn refresh_band_fields(&mut self, param: ParamId) {
-        if self.param_edit.as_ref().is_some_and(|e| e.id == param) {
-            self.band_fields_stale = true;
-        }
-    }
-
-    pub(super) fn sync_band_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.band_fields_stale) {
-            return;
-        }
-        let Some(edit) = &self.param_edit else { return };
-        let Some(band) = self.graph.param(edit.id).and_then(|p| p.band) else { return };
-        for (f, input) in &edit.band {
-            let text = fmt_num(f.get(&band));
-            input.update(cx, |s, cx| s.set_value(text, window, cx));
-        }
     }
 
     fn toggle_scope(&mut self, param: ParamId, cx: &mut Context<Self>) {
@@ -272,26 +209,8 @@ impl FeedbackApp {
                 }
             })
         };
-        let mut subs = vec![rename, range(&min, true, cx), range(&max, false, cx)];
-
-        let mut band = Vec::new();
-        if let Some(b) = self.graph.param(param).and_then(|p| p.band) {
-            for f in BandField::ALL {
-                let input = field(fmt_num(f.get(&b)), window, cx);
-                subs.push(cx.subscribe(&input, move |this, input, ev: &InputEvent, cx| {
-                    if !matches!(ev, InputEvent::Change) {
-                        return;
-                    }
-                    let Ok(v) = input.read(cx).value().trim().parse::<f32>() else { return };
-                    if let Some(b) = this.graph.param_mut(param).and_then(|p| p.band.as_mut()) {
-                        f.set(b, v);
-                        cx.notify();
-                    }
-                }));
-                band.push((f, input));
-            }
-        }
-        self.param_edit = Some(ParamEdit { id: param, name, min, max, band, _subscriptions: subs });
+        let subs = vec![rename, range(&min, true, cx), range(&max, false, cx)];
+        self.param_edit = Some(ParamEdit { id: param, name, min, max, _subscriptions: subs });
         cx.notify();
     }
 
@@ -422,25 +341,8 @@ impl FeedbackApp {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .when(!edit.band.is_empty(), |d| {
-                    // Audio bands: name/min/max on one row, band settings in pairs below.
-                    d.child(
-                        div()
-                            .flex()
-                            .gap_1()
-                            .child(labeled("name", Input::new(&edit.name).xsmall()))
-                            .child(labeled("min", Input::new(&edit.min).xsmall()))
-                            .child(labeled("max", Input::new(&edit.max).xsmall())),
-                    )
-                    .children(edit.band.chunks(2).map(|pair| {
-                        div().flex().gap_1().children(
-                            pair.iter()
-                                .map(|(f, input)| labeled(f.label(), Input::new(input).xsmall())),
-                        )
-                    }))
-                })
-                .when(edit.band.is_empty(), |d| d.child(labeled("name", Input::new(&edit.name).xsmall())))
-                .when(p.kind.has_range() && edit.band.is_empty(), |d| {
+                .child(labeled("name", Input::new(&edit.name).xsmall()))
+                .when(p.kind.has_range(), |d| {
                     d.child(
                         div()
                             .flex()
@@ -491,7 +393,6 @@ impl FeedbackApp {
         div()
             .id(SharedString::from(format!("param-{id}")))
             .w(px(match editing {
-                Some(e) if !e.band.is_empty() => CARD_BAND_EDIT_W,
                 Some(_) => CARD_EDIT_W,
                 None => CARD_W,
             }))
@@ -552,7 +453,8 @@ impl FeedbackApp {
         });
 
         let widget = match p.kind {
-            ControlKind::Slider => {
+            // Audio band controls are sliders driven by a band modulator.
+            ControlKind::Slider | ControlKind::Audio => {
                 let t = p.normalized(0);
                 div()
                     .relative()
@@ -655,30 +557,6 @@ impl FeedbackApp {
                     .flex()
                     .when(on, |d| d.justify_end())
                     .child(div().size(px(18.)).rounded_full().bg(rgb(colors::TEXT)))
-                    .into_any_element()
-            }
-            ControlKind::Audio => {
-                let t = modded.map_or(p.normalized(0), |m| m[0]);
-                let band = p.band.unwrap_or(crate::audio::BAND_PRESETS[0].1);
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(14.))
-                            .rounded_sm()
-                            .bg(rgb(colors::BG))
-                            .child(div().h_full().w(relative(t)).rounded_sm().bg(rgb(colors::SCOPE))),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(colors::MUTED))
-                            .child(format!("{}–{} Hz · ✎ to tune", fmt_hz(band.low_hz), fmt_hz(band.high_hz))),
-                    )
                     .into_any_element()
             }
             ControlKind::Button => {
@@ -784,10 +662,6 @@ fn labeled(label: &'static str, input: Input) -> Div {
 fn fmt_num(v: f32) -> String {
     let s = format!("{v:.4}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
-}
-
-fn fmt_hz(hz: f32) -> String {
-    if hz >= 1000.0 { format!("{:.1}k", hz / 1000.0) } else { format!("{hz:.0}") }
 }
 
 fn fmt_value(p: &Param, value: [f32; 2]) -> String {

@@ -1,0 +1,14 @@
+id = 14
+title = "Audio band controls become a slider driven by an Audio band modulator"
+status = "accepted"
+date = "2026-10-31"
+phase = "1"
+context = """There were two ways to follow audio: Audio band controls (band settings on the param) and Audio band modulators. Two code paths for the same thing, in the UI, live analysis and export."""
+decision = """The 'Audio band' button now adds a slider plus an Audio band modulator routed to it at 100% depth. Older projects are converted on load (base at min, so min..max still maps to the band level). Band settings live on the modulator; select the modulator to drag its range on the spectrum."""
+alternatives = [
+  "Keep both mechanisms.",
+  "Drop the 'Audio band' button entirely and only offer the modulator.",
+]
+consequences = """One analysis path. The control can now also be moved by hand or by other modulators on top of the band. The param no longer stores a band (it is only read from old files)."""
+overruled = false
+overrule_notes = ""

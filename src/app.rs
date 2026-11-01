@@ -98,6 +98,8 @@ enum Drag {
     /// Route depth on a control card.
     Depth { param: ParamId, index: usize, start_x: Pixels, start: f32 },
     Steps { id: NodeId },
+    /// Sweeping an audio-band modulator's range across the spectrum.
+    Band { id: NodeId, start_hz: f32 },
 }
 
 pub struct FeedbackApp {
@@ -152,10 +154,8 @@ pub struct FeedbackApp {
 
     audio: AudioEngine,
     /// Smoothed 0..1 level per audio-band control.
-    audio_levels: HashMap<ParamId, f32>,
     audio_texture: Option<Arc<[u8]>>,
     audio_loading: bool,
-    band_fields_stale: bool,
 
     library: Vec<Preset>,
     show_library: bool,
@@ -276,10 +276,8 @@ impl FeedbackApp {
             hover_param: None,
             param_edit: None,
             audio: AudioEngine::new(),
-            audio_levels: HashMap::new(),
             audio_texture: None,
             audio_loading: false,
-            band_fields_stale: false,
             library,
             show_library: true,
             export_dialog: None,
@@ -614,6 +612,11 @@ impl FeedbackApp {
             Some(Drag::Steps { id }) => {
                 let id = *id;
                 self.edit_steps(id, position);
+                self.push_scene();
+            }
+            Some(Drag::Band { id, start_hz }) => {
+                let (id, start_hz) = (*id, *start_hz);
+                self.drag_band(id, start_hz, position);
                 self.push_scene();
             }
         }
@@ -1141,7 +1144,6 @@ impl FeedbackApp {
 impl Render for FeedbackApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window_width.set(f32::from(window.viewport_size().width));
-        self.sync_band_fields(window, cx);
         self.sync_bpm_field(window, cx);
         div()
             .track_focus(&self.focus)

@@ -2,6 +2,7 @@
 //! "Audio band" controls and the `iAudio` texture.
 
 use crate::audio::{self, AudioEngine, Source};
+use crate::modulation::ModKind;
 use crate::renderer::AUDIO_TEXTURE_WIDTH;
 
 use super::*;
@@ -24,29 +25,16 @@ impl FeedbackApp {
     /// Analyse the latest audio and drive every audio-band control. Called once per frame.
     pub(super) fn update_audio(&mut self) {
         if !self.audio.active() {
-            if self.audio_texture.is_some()
-                || self.audio_levels.values().chain(self.mod_band_levels.values()).any(|l| *l > 0.0)
-            {
-                // Silence: zero spectrum, flat waveform, controls back to their minimum.
+            if self.audio_texture.is_some() || self.mod_band_levels.values().any(|l| *l > 0.0) {
+                // Silence: zero spectrum, flat waveform, band modulators at zero.
                 self.audio_texture = Some(audio::silent_texture(AUDIO_TEXTURE_WIDTH as usize).into());
-                self.audio_levels.clear();
                 self.mod_band_levels.clear();
-                for p in self.graph.params.iter_mut().filter(|p| p.band.is_some()) {
-                    p.value = [p.min, 0.0];
-                }
             }
             return;
         }
         // The live loop runs at roughly 60 fps; use the measured rate so smoothing stays right.
         let fps = self.fps.clamp(1.0, 240.0);
         self.audio.analyze(fps);
-        for p in &mut self.graph.params {
-            let Some(band) = p.band else { continue };
-            let target = (self.audio.analyzer.band_level(&band) * band.gain).clamp(0.0, 1.0);
-            let level = self.audio_levels.entry(p.id).or_insert(0.0);
-            audio::follow(level, target, &band, fps);
-            p.value = [p.min + (p.max - p.min) * *level, 0.0];
-        }
         for m in &self.graph.modulators {
             let crate::modulation::ModKind::AudioBand(band) = m.kind else { continue };
             let target = (self.audio.analyzer.band_level(&band) * band.gain).clamp(0.0, 1.0);
@@ -55,6 +43,17 @@ impl FeedbackApp {
         }
         self.audio_texture =
             Some(self.audio.analyzer.texture_bytes(AUDIO_TEXTURE_WIDTH as usize).into());
+    }
+
+    /// Sets an audio-band modulator's range from a drag across the spectrum.
+    pub(super) fn drag_band(&mut self, id: NodeId, start_hz: f32, position: Point<Pixels>) {
+        let b = self.spectrum_bounds.get();
+        let x = f32::from(position.x - b.origin.x) / f32::from(b.size.width).max(1.0);
+        let hz = x_to_hz(x);
+        if let Some(ModKind::AudioBand(band)) = self.graph.modulator_mut(id).map(|m| &mut m.kind) {
+            band.low_hz = start_hz.min(hz);
+            band.high_hz = start_hz.max(hz).max(band.low_hz + 1.0);
+        }
     }
 
     fn use_mic(&mut self, cx: &mut Context<Self>) {
@@ -104,20 +103,31 @@ impl FeedbackApp {
                 self.audio.analyzer.spectrum_at(lo).max(self.audio.analyzer.spectrum_at(hi))
             })
             .collect();
-        let editing_band = self
-            .param_edit
-            .as_ref()
-            .and_then(|e| self.graph.param(e.id()))
-            .filter(|p| p.band.is_some())
-            .map(|p| p.id);
+        // A selected audio-band modulator's range can be dragged out on the spectrum.
+        let editing_band = match self.selection.iter().collect::<Vec<_>>()[..] {
+            [id] => self
+                .graph
+                .modulator(*id)
+                .filter(|m| matches!(m.kind, ModKind::AudioBand(_)))
+                .map(|m| m.id),
+            _ => None,
+        };
+        // Controls fed by the hovered control's band modulators light up too.
+        let hovered_sources: Vec<NodeId> = self
+            .hover_param
+            .and_then(|p| self.graph.param(p))
+            .map(|p| p.mods.iter().map(|r| r.source).collect())
+            .unwrap_or_default();
         // (start x, end x, emphasised) for every band.
         let bands: Vec<(f32, f32, bool)> = self
             .graph
-            .params
+            .modulators
             .iter()
-            .filter_map(|p| {
-                let b = p.band?;
-                let hot = self.hover_param == Some(p.id) || editing_band == Some(p.id);
+            .filter_map(|m| {
+                let ModKind::AudioBand(b) = m.kind else { return None };
+                let hot = self.hover_mod == Some(m.id)
+                    || editing_band == Some(m.id)
+                    || hovered_sources.contains(&m.id);
                 Some((hz_to_x(b.low_hz), hz_to_x(b.high_hz), hot))
             })
             .collect();
@@ -176,7 +186,7 @@ impl FeedbackApp {
                 .absolute()
                 .size_full(),
             )
-            .when_some(editing_band, |d, param| {
+            .when_some(editing_band, |d, id| {
                 d.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -184,8 +194,8 @@ impl FeedbackApp {
                         let b = this.spectrum_bounds.get();
                         let x = f32::from(ev.position.x - b.origin.x) / f32::from(b.size.width);
                         let start_hz = x_to_hz(x);
-                        this.drag = Some(Drag::Control { param, mode: ControlDrag::Band { start_hz } });
-                        this.drag_control(param, ControlDrag::Band { start_hz }, ev.position);
+                        this.drag = Some(Drag::Band { id, start_hz });
+                        this.drag_band(id, start_hz, ev.position);
                         cx.notify();
                     }),
                 )
@@ -254,7 +264,7 @@ impl FeedbackApp {
                 .child(if editing_band.is_some() {
                     "drag across the spectrum to set the band"
                 } else {
-                    "add an \"Audio band\" control to drive uniforms"
+                    "add an Audio band modulator to follow the sound"
                 })
                 .into_any_element(),
         };
