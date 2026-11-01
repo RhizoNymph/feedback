@@ -101,6 +101,12 @@ impl Renderer {
             )
             .collect();
 
+        // Only the exported node and what feeds it: at export resolution every node costs two
+        // large float textures, and the rest of the graph doesn't affect the result.
+        let cook = upstream(&scene, &[job.node]);
+        scene.nodes.retain(|n| cook.contains(&n.id));
+        scene.order.retain(|id| cook.contains(id));
+
         // A private node set: fresh textures (zeroed, so feedback starts empty), fresh compile.
         let mut nodes = HashMap::new();
         for (id, _, result) in self.sync_nodes_in(&mut nodes, &scene) {
@@ -154,7 +160,7 @@ impl Renderer {
                 modulation::evaluate(&params, &modulators, clock, &scene.band_levels).0;
             let frame_time = FrameTime { dt: 1.0 / fps, fps, clock, tempo };
             let mut encoder = self.device.create_command_encoder(&Default::default());
-            self.encode_nodes(&mut nodes, &scene, &frame_time, &mut encoder);
+            self.encode_nodes(&mut nodes, &scene, &frame_time, &cook, &mut encoder);
             let node = nodes.get(&job.node).ok_or_else(|| anyhow!("exported node is gone"))?;
             blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, &node.textures[node.current], target);
             let bgra = self.finish_readback(encoder, target);

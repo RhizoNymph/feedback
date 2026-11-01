@@ -68,6 +68,9 @@ pub struct Scene {
     pub order: Vec<NodeId>,
     pub resolution: [u32; 2],
     pub preview_width: u32,
+    /// Nodes whose preview is on screen. `None` previews every node. Only these nodes, the
+    /// viewed nodes and whatever feeds them are rendered.
+    pub preview_nodes: Option<HashSet<NodeId>>,
     pub views: HashMap<ViewSlot, ViewRequest>,
     pub transport: TransportState,
     /// Every user param with its base value and modulation routes.
@@ -94,6 +97,8 @@ pub struct Frame {
     /// Uniform values after modulation, by name.
     pub param_values: HashMap<String, [f32; 2]>,
     pub mod_outputs: HashMap<NodeId, f32>,
+    /// Render-thread time spent on this frame (encode, GPU wait, readback), in ms.
+    pub work_ms: f32,
 }
 
 /// Timing for one rendered frame.
@@ -144,13 +149,41 @@ struct NodeGpu {
     frame: i32,
 }
 
-/// A BGRA8 texture plus the staging buffer it is copied into for readback.
+/// A BGRA8 texture plus the staging buffer it is copied into for readback. Live targets
+/// alternate between two buffers so one can be read back while the next frame renders.
 struct Target {
     view: wgpu::TextureView,
     texture: wgpu::Texture,
     buffer: wgpu::Buffer,
+    spare: wgpu::Buffer,
     size: [u32; 2],
     padded_row: u32,
+}
+
+impl Target {
+    /// Swaps in the other staging buffer (the previous one may still await readback).
+    fn flip(&mut self) {
+        std::mem::swap(&mut self.buffer, &mut self.spare);
+    }
+
+    fn readback(&self) -> Readback {
+        Readback { buffer: self.buffer.clone(), size: self.size, padded_row: self.padded_row }
+    }
+}
+
+/// A staging buffer queued for mapping.
+struct Readback {
+    buffer: wgpu::Buffer,
+    size: [u32; 2],
+    padded_row: u32,
+}
+
+/// The previous frame's readbacks. Frames are pipelined: the GPU renders frame N while the
+/// CPU copies out frame N-1.
+struct InFlight {
+    submission: wgpu::SubmissionIndex,
+    previews: Vec<(NodeId, Readback)>,
+    views: Vec<(ViewSlot, Readback)>,
 }
 
 struct Renderer {
@@ -170,6 +203,7 @@ struct Renderer {
     nodes: HashMap<NodeId, NodeGpu>,
     previews: HashMap<NodeId, Target>,
     views: HashMap<ViewSlot, Target>,
+    in_flight: Option<InFlight>,
 }
 
 impl Renderer {
@@ -334,6 +368,7 @@ impl Renderer {
             nodes: HashMap::new(),
             previews: HashMap::new(),
             views: HashMap::new(),
+            in_flight: None,
         })
     }
 
@@ -350,12 +385,14 @@ impl Renderer {
         // Advances only while the transport plays.
         let mut clock = Clock::default();
         let mut restart = 0;
+        let mut deadline = Instant::now();
 
         loop {
             // Exports and stills run to completion here; live rendering pauses meanwhile.
             while let Ok(command) = commands.try_recv() {
                 self.handle(command, &events);
                 last = Instant::now();
+                deadline = last;
             }
             let frame_start = Instant::now();
             let mut scene = shared.lock().unwrap().clone();
@@ -381,13 +418,19 @@ impl Renderer {
             frame.clock = clock;
             frame.param_values = std::mem::take(&mut scene.param_values);
             frame.mod_outputs = mod_outputs;
+            frame.work_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
             if tx.send(frame).is_err() {
                 return; // UI is gone.
             }
 
-            let elapsed = frame_start.elapsed();
-            if elapsed < frame_budget {
-                std::thread::sleep(frame_budget - elapsed);
+            // Pace against absolute deadlines so sleep overshoot doesn't accumulate; if a
+            // frame ran long, start counting again from now instead of racing to catch up.
+            deadline += frame_budget;
+            let now = Instant::now();
+            if deadline > now {
+                std::thread::sleep(deadline - now);
+            } else {
+                deadline = now;
             }
         }
     }
@@ -538,7 +581,12 @@ impl Renderer {
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut nodes = std::mem::take(&mut self.nodes);
-        let rendered = self.encode_nodes(&mut nodes, scene, time, &mut encoder);
+        let roots: Vec<NodeId> = match &scene.preview_nodes {
+            Some(ids) => ids.iter().copied().chain(scene.views.values().map(|v| v.node)).collect(),
+            None => scene.nodes.iter().map(|n| n.id).collect(),
+        };
+        let cook = upstream(scene, &roots);
+        let rendered = self.encode_nodes(&mut nodes, scene, time, &cook, &mut encoder);
         self.nodes = nodes;
         self.render_views(scene, res, rendered, encoder, compiled, time.fps)
     }
@@ -549,6 +597,7 @@ impl Renderer {
         nodes: &mut HashMap<NodeId, NodeGpu>,
         scene: &Scene,
         time: &FrameTime,
+        cook: &HashSet<NodeId>,
         encoder: &mut wgpu::CommandEncoder,
     ) -> HashSet<NodeId> {
         let res = scene.resolution;
@@ -557,7 +606,7 @@ impl Renderer {
         // 1. Node passes. An input that has already rendered this frame is read fresh;
         //    anything else (a back-edge or self-loop) reads the producer's previous frame.
         let mut rendered: HashSet<NodeId> = HashSet::new();
-        for id in scene.order.iter().filter(|id| descs.contains_key(id)) {
+        for id in scene.order.iter().filter(|id| descs.contains_key(id) && cook.contains(id)) {
             let desc = descs[id];
             let Some(node) = nodes.get(id) else { continue };
             let Some(pipeline) = &node.pipeline else { continue };
@@ -689,17 +738,19 @@ impl Renderer {
         fps: f32,
     ) -> Frame {
 
-        // 2. Downsample into display targets and queue readback.
+        // 2. Downsample into display targets and queue their readback.
         let preview_size = fit(res, [scene.preview_width, scene.preview_width], false);
-        let mut preview_ids = Vec::new();
-        for id in &rendered {
+        let mut previews = Vec::new();
+        let wanted = |id: &NodeId| scene.preview_nodes.as_ref().is_none_or(|p| p.contains(id));
+        for id in rendered.iter().filter(|id| wanted(id)) {
             let target = ensure_target(&self.device, self.previews.entry(*id), preview_size);
+            target.flip();
             let source = &self.nodes[id].textures[self.nodes[id].current];
             blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, source, target);
-            preview_ids.push(*id);
+            previews.push((*id, target.readback()));
         }
         self.views.retain(|slot, _| scene.views.contains_key(slot));
-        let mut view_slots = Vec::new();
+        let mut views = Vec::new();
         for (slot, req) in &scene.views {
             let Some(node) = self.nodes.get(&req.node).filter(|_| rendered.contains(&req.node))
             else {
@@ -709,35 +760,61 @@ impl Renderer {
             let size = fit(res, req.max_size, req.cover);
             let size = if size[0] > res[0] { res } else { size };
             let target = ensure_target(&self.device, self.views.entry(*slot), size);
+            target.flip();
             blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, &node.textures[node.current], target);
-            view_slots.push(*slot);
+            views.push((*slot, target.readback()));
         }
 
-        self.queue.submit([encoder.finish()]);
-
-        // 3. Map everything and wait. This blocks only the render thread.
-        let targets: Vec<&Target> = preview_ids
-            .iter()
-            .map(|id| &self.previews[id])
-            .chain(view_slots.iter().map(|s| &self.views[s]))
-            .collect();
-        for t in &targets {
-            t.buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        let submission = self.queue.submit([encoder.finish()]);
+        for r in previews.iter().map(|(_, r)| r).chain(views.iter().map(|(_, r)| r)) {
+            r.buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         }
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        let mut images = targets.iter().map(|t| read_target(t)).collect::<Vec<_>>().into_iter();
+
+        // 3. Read back the previous frame. The GPU works through this frame meanwhile, so it
+        //    never idles waiting for the copy-out.
+        let previous = self.in_flight.replace(InFlight { submission, previews, views });
+        let (preview_images, view_images) = match previous {
+            Some(done) => {
+                let _ = self.device.poll(wgpu::PollType::Wait {
+                    submission_index: Some(done.submission),
+                    timeout: None,
+                });
+                (
+                    done.previews.into_iter().map(|(id, r)| (id, r.image())).collect(),
+                    done.views.into_iter().map(|(slot, r)| (slot, r.image())).collect(),
+                )
+            }
+            None => (HashMap::new(), HashMap::new()),
+        };
 
         Frame {
-            previews: preview_ids.iter().map(|id| (*id, images.next().unwrap())).collect(),
-            views: view_slots.iter().map(|s| (*s, images.next().unwrap())).collect(),
+            previews: preview_images,
+            views: view_images,
             compiled,
             fps,
             gpu_name: self.gpu_name.clone(),
             clock: Clock::default(),
             param_values: HashMap::new(),
             mod_outputs: HashMap::new(),
+            work_ms: 0.0,
         }
     }
+}
+
+/// `roots` and every node they read from, transitively (including feedback edges).
+fn upstream(scene: &Scene, roots: &[NodeId]) -> HashSet<NodeId> {
+    let inputs: HashMap<NodeId, &[Option<NodeId>; MAX_INPUTS]> =
+        scene.nodes.iter().map(|n| (n.id, &n.inputs)).collect();
+    let mut seen = HashSet::new();
+    let mut stack = roots.to_vec();
+    while let Some(id) = stack.pop() {
+        if seen.insert(id) {
+            if let Some(ins) = inputs.get(&id) {
+                stack.extend(ins.iter().flatten());
+            }
+        }
+    }
+    seen
 }
 
 /// Size with the aspect ratio of `res` that fits inside (or covers) `bounds`.
@@ -755,7 +832,7 @@ fn ensure_target<'a, K>(
     device: &wgpu::Device,
     entry: std::collections::hash_map::Entry<'a, K, Target>,
     size: [u32; 2],
-) -> &'a Target {
+) -> &'a mut Target {
     use std::collections::hash_map::Entry;
     let create = || {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -769,16 +846,19 @@ fn ensure_target<'a, K>(
             view_formats: &[],
         });
         let padded_row = (size[0] * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: (padded_row * size[1]) as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let staging = || {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("readback"),
+                size: (padded_row * size[1]) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
         Target {
             view: texture.create_view(&Default::default()),
             texture,
-            buffer,
+            buffer: staging(),
+            spare: staging(),
             size,
             padded_row,
         }
@@ -843,26 +923,37 @@ fn blit(
     );
 }
 
-fn read_target(target: &Target) -> Arc<RenderImage> {
-    let [w, h] = target.size;
-    let buffer = image::RgbaImage::from_raw(w, h, read_bytes(target)).expect("buffer size matches");
-    Arc::new(RenderImage::new(smallvec![image::Frame::new(buffer)]))
+impl Readback {
+    fn image(self) -> Arc<RenderImage> {
+        let [w, h] = self.size;
+        let buffer = image::RgbaImage::from_raw(w, h, self.bytes()).expect("buffer size matches");
+        Arc::new(RenderImage::new(smallvec![image::Frame::new(buffer)]))
+    }
+
+    /// Tightly packed BGRA rows of the mapped buffer, top row first; unmaps it.
+    fn bytes(&self) -> Vec<u8> {
+        let [w, h] = self.size;
+        let row = (w * 4) as usize;
+        let mut pixels = Vec::with_capacity(row * h as usize);
+        {
+            let mapped = self.buffer.slice(..).get_mapped_range().expect("buffer was mapped");
+            if row == self.padded_row as usize {
+                pixels.extend_from_slice(&mapped[..row * h as usize]);
+            } else {
+                for y in 0..h as usize {
+                    let start = y * self.padded_row as usize;
+                    pixels.extend_from_slice(&mapped[start..start + row]);
+                }
+            }
+        }
+        self.buffer.unmap();
+        pixels
+    }
 }
 
-/// Tightly packed BGRA rows of a mapped target, top row first; unmaps it.
+/// Bytes of a target whose current buffer has been mapped (one-off readbacks).
 fn read_bytes(target: &Target) -> Vec<u8> {
-    let [w, h] = target.size;
-    let row = (w * 4) as usize;
-    let mut pixels = Vec::with_capacity(row * h as usize);
-    {
-        let mapped = target.buffer.slice(..).get_mapped_range().expect("buffer was mapped");
-        for y in 0..h as usize {
-            let start = y * target.padded_row as usize;
-            pixels.extend_from_slice(&mapped[start..start + row]);
-        }
-    }
-    target.buffer.unmap();
-    pixels
+    target.readback().bytes()
 }
 
 /// One oversized triangle covering the viewport; `uv` has (0,0) at the top-left.
@@ -894,3 +985,133 @@ fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 "#;
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use crate::graph::Graph;
+
+    /// A heavy project: every built-in preset chained at 1080p, feedback presets wired into
+    /// themselves, previews for every node and a full-window background view.
+    /// Run with `cargo test --release bench_heavy -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_heavy_scene() {
+        let mut g = Graph { resolution: [1920, 1080], ..Default::default() };
+        let mut prev = None;
+        for (i, p) in crate::library::builtin().iter().enumerate() {
+            let id = g.add_node(&p.node_name(), [i as f32 * 10.0, 0.0], &p.source);
+            if let (Some(from), true) = (prev, p.uses_input0()) {
+                g.connect(from, id, 0);
+            }
+            if let Some(port) = p.self_input() {
+                g.connect(id, id, port);
+            }
+            prev = Some(id);
+        }
+        let last = prev.unwrap();
+        let scene = Scene {
+            nodes: g
+                .nodes
+                .iter()
+                .map(|n| NodeDesc { id: n.id, source: n.source.clone(), rev: 1, inputs: n.inputs, params: Arc::from([]) })
+                .collect(),
+            order: g.render_order(),
+            resolution: g.resolution,
+            preview_width: std::env::var("BENCH_PREVIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(312),
+            views: HashMap::from([(
+                ViewSlot::Background,
+                ViewRequest { node: last, max_size: [2400, 1300], cover: true },
+            )]),
+            transport: TransportState { playing: true, ..Default::default() },
+            ..Default::default()
+        };
+        let handle = spawn(scene);
+        let mut work = Vec::new();
+        let start = Instant::now();
+        let mut n = 0;
+        let mut steady: Option<Instant> = None;
+        let mut intervals = Vec::new();
+        let mut last = Instant::now();
+        while start.elapsed() < Duration::from_secs(7) {
+            let frame = handle.frames.recv().unwrap();
+            let now = Instant::now();
+            n += 1;
+            // Skip shader compilation and warm-up.
+            if n == 60 {
+                steady = Some(now);
+                n = 0;
+            } else if steady.is_some() {
+                work.push(frame.work_ms);
+                intervals.push((now - last).as_secs_f32() * 1000.0);
+            }
+            last = now;
+        }
+        intervals.sort_by(f32::total_cmp);
+        let slow = intervals.iter().filter(|i| **i > 1000.0 / 55.0).count();
+        work.sort_by(f32::total_cmp);
+        let avg = work.iter().sum::<f32>() / work.len() as f32;
+        let p95 = work[work.len() * 95 / 100];
+        println!(
+            "{} nodes @1080p: {:.1} fps steady, {slow}/{} frames over 18 ms, worst {:.1} ms; render-thread work avg {avg:.2} ms, p95 {p95:.2} ms",
+            g.nodes.len(),
+            n as f32 / steady.unwrap().elapsed().as_secs_f32(),
+            intervals.len(),
+            intervals.last().unwrap(),
+        );
+    }
+
+    /// GPU cost of each built-in preset alone at 1080p.
+    #[test]
+    #[ignore]
+    fn bench_presets() {
+        for p in crate::library::builtin() {
+            let mut g = Graph { resolution: [1920, 1080], ..Default::default() };
+            let id = g.add_node("n", [0.0, 0.0], &p.source);
+            if let Some(port) = p.self_input() {
+                g.connect(id, id, port);
+            }
+            let scene = Scene {
+                nodes: g.nodes.iter().map(|n| NodeDesc { id: n.id, source: n.source.clone(), rev: 1, inputs: n.inputs, params: Arc::from([]) }).collect(),
+                order: g.render_order(),
+                resolution: g.resolution,
+                preview_width: 8,
+                transport: TransportState { playing: true, ..Default::default() },
+                ..Default::default()
+            };
+            let handle = spawn(scene);
+            let mut work = Vec::new();
+            for i in 0..90 {
+                let f = handle.frames.recv().unwrap();
+                if i > 20 { work.push(f.work_ms); }
+            }
+            work.sort_by(f32::total_cmp);
+            println!("{:>8.2} ms  {}", work[work.len() / 2], p.name);
+        }
+    }
+}
+
+#[cfg(test)]
+mod heavy_project {
+    /// Writes the benchmark graph as a project for trying in the app:
+    /// `HEAVY_DIR=<dir> cargo test write_heavy_project -- --ignored`.
+    #[test]
+    #[ignore]
+    fn write_heavy_project() {
+        let dir = std::path::PathBuf::from(std::env::var("HEAVY_DIR").expect("set HEAVY_DIR"));
+        let mut g = crate::graph::Graph { resolution: [1920, 1080], ..Default::default() };
+        let mut prev = None;
+        for (i, p) in crate::library::builtin().iter().enumerate() {
+            let pos = [(i % 6) as f32 * 240.0, (i / 6) as f32 * 190.0];
+            let id = g.add_node(&p.node_name(), pos, &p.source);
+            if let (Some(from), true) = (prev, p.uses_input0()) {
+                g.connect(from, id, 0);
+            }
+            if let Some(port) = p.self_input() {
+                g.connect(id, id, port);
+            }
+            prev = Some(id);
+        }
+        g.save(&dir).unwrap();
+    }
+}

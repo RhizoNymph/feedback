@@ -1,0 +1,7 @@
+id = 3
+title = "Zero-copy display of node output"
+phase = "perf"
+priority = "low"
+why = """Every displayed frame goes GPU -> CPU -> gpui -> GPU. It works at 60 fps but costs CPU and PCIe bandwidth, mostly for the background view."""
+details = """Needs gpui to accept an external (shared) DX12/D3D11 texture. Revisit if gpui gains that, or render the background into a separate native child window/swapchain."""
+status = "open"

@@ -8,7 +8,7 @@ mod modulators_ui;
 mod transport_ui;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -129,6 +129,8 @@ pub struct FeedbackApp {
     mod_band_levels: HashMap<NodeId, f32>,
     hover_mod: Option<NodeId>,
     graph_view: GraphView,
+    /// Periodic fps and timing log, when `FEEDBACK_STATS` is set.
+    stats: Option<Stats>,
 
     /// The node open in the editor.
     selected: Option<NodeId>,
@@ -255,6 +257,7 @@ impl FeedbackApp {
             mod_band_levels: HashMap::new(),
             hover_mod: None,
             graph_view: GraphView::All,
+            stats: std::env::var_os("FEEDBACK_STATS").map(|_| Stats::new()),
             selected: None,
             selection: BTreeSet::new(),
             background: None,
@@ -326,6 +329,9 @@ impl FeedbackApp {
                 cx.drop_image(old, None);
             }
         }
+        if let Some(stats) = &mut self.stats {
+            stats.record(frame.work_ms, self.graph.nodes.len());
+        }
         self.fps = frame.fps;
         self.gpu_name = frame.gpu_name;
         self.clock = frame.clock;
@@ -336,6 +342,27 @@ impl FeedbackApp {
         // View sizes follow the layout, so refresh them every frame.
         self.push_scene();
         cx.notify();
+    }
+
+    /// Shader nodes whose preview is at least partly inside the graph area. Off-screen nodes
+    /// aren't rendered at all unless something visible depends on them.
+    fn visible_previews(&self) -> HashSet<NodeId> {
+        if self.graph_view == GraphView::Audio {
+            return HashSet::new();
+        }
+        let size = self.graph_bounds.get().size;
+        let (w, h) = (f32::from(size.width), f32::from(size.height));
+        let node_h = HEADER_H + self.preview_height();
+        let (px_, py_) = (f32::from(self.pan.x), f32::from(self.pan.y));
+        self.graph
+            .nodes
+            .iter()
+            .filter(|n| {
+                let (x, y) = (n.pos[0] + px_, n.pos[1] + py_);
+                x < w && x + NODE_W > 0.0 && y < h && y + node_h > 0.0
+            })
+            .map(|n| n.id)
+            .collect()
     }
 
     /// Publish the current graph and view requests to the render thread.
@@ -379,6 +406,7 @@ impl FeedbackApp {
             order: self.graph.render_order(),
             resolution: self.graph.resolution,
             preview_width: (NODE_W * scale) as u32,
+            preview_nodes: Some(self.visible_previews()),
             views,
             transport: TransportState {
                 tempo: self.graph.tempo,
@@ -1152,5 +1180,38 @@ fn paint_wire(window: &mut Window, a: Point<Pixels>, b: Point<Pixels>, color: Hs
     }
     if let Ok(path) = path.build() {
         window.paint_path(path, color);
+    }
+}
+
+/// Frame-rate and timing log for performance checks (`FEEDBACK_STATS=1`).
+struct Stats {
+    since: Instant,
+    last: Instant,
+    frames: u32,
+    work_ms: f32,
+    worst_interval_ms: f32,
+}
+
+impl Stats {
+    fn new() -> Self {
+        Self { since: Instant::now(), last: Instant::now(), frames: 0, work_ms: 0.0, worst_interval_ms: 0.0 }
+    }
+
+    fn record(&mut self, work_ms: f32, nodes: usize) {
+        let now = Instant::now();
+        self.worst_interval_ms = self.worst_interval_ms.max((now - self.last).as_secs_f32() * 1000.0);
+        self.last = now;
+        self.frames += 1;
+        self.work_ms += work_ms;
+        let elapsed = (now - self.since).as_secs_f32();
+        if elapsed >= 2.0 {
+            eprintln!(
+                "stats: {:.1} fps, render work {:.2} ms avg, worst frame interval {:.1} ms, {nodes} nodes",
+                self.frames as f32 / elapsed,
+                self.work_ms / self.frames as f32,
+                self.worst_interval_ms
+            );
+            *self = Self::new();
+        }
     }
 }

@@ -1,0 +1,13 @@
+id = 10
+title = "Only render nodes that something on screen depends on"
+status = "accepted"
+date = "2026-10-31"
+phase = "1"
+context = """Heavy graphs waste GPU time on nodes whose previews are scrolled off screen and that feed nothing visible."""
+decision = """The UI sends the set of on-screen previews; the renderer cooks those, the BG/pane nodes and everything upstream of them (TouchDesigner-style cook-on-demand). Exports cook only the exported node's upstream."""
+alternatives = [
+  "Always cook every node (simpler mental model; costs GPU for invisible work).",
+]
+consequences = """An off-screen node that feeds nothing visible pauses, including feedback loops, and resumes when scrolled back into view. Later, outputs (Spout/NDI/fullscreen) and MIDI-driven views will count as visible roots too."""
+overruled = false
+overrule_notes = ""

@@ -1,0 +1,7 @@
+id = 2
+title = "Investigate occasional 25-45 ms frame intervals in the app"
+phase = "perf"
+priority = "medium"
+why = """With the heavy benchmark project the app averages 59.9 fps but logs single frames of 24-44 ms every few seconds."""
+details = """Likely gpui atlas uploads of the full-window background image (about 12 MB per frame) or allocator churn from creating RenderImages each frame. Try reusing image buffers, or capping the background readback to a lower resolution while dragging."""
+status = "open"

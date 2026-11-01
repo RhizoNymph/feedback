@@ -1,0 +1,13 @@
+id = 9
+title = "Pipeline GPU frames: previews and views arrive one frame late"
+status = "accepted"
+date = "2026-10-31"
+phase = "1"
+context = """Benchmark: 38 built-in presets chained at 1080p ran at 30 fps because the render thread waited for the GPU and then copied images out, serially."""
+decision = """Each live target has two staging buffers. Frame N is submitted, then frame N-1's buffers are read. The GPU always has work queued."""
+alternatives = [
+  "Keep synchronous readback (simpler, 1 frame less latency, ~half the throughput on heavy scenes).",
+]
+consequences = """Display latency is one more frame (~16 ms). Exports and stills still read back synchronously. Same benchmark: 60 fps steady, 4.5 ms render-thread CPU per frame."""
+overruled = false
+overrule_notes = ""
