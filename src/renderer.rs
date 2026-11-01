@@ -42,6 +42,8 @@ pub struct NodeDesc {
 pub enum ViewSlot {
     Background,
     Pane,
+    /// An output window.
+    Output(u8),
 }
 
 #[derive(Clone, Copy)]

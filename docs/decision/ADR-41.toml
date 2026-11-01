@@ -1,0 +1,13 @@
+id = 41
+title = "Output windows: any node, fullscreen on another display, any number"
+status = "accepted"
+date = "2026-10-31"
+phase = "out"
+context = """Projectors and second screens need a borderless fullscreen output; the roadmap's 'multiple simultaneous outputs' is the same feature times N."""
+decision = """OUT on a node opens an output window, fullscreen on a display other than the main window's (cycling through them), or a normal window when there's only one display. Each output is another view the renderer reads back at the window's size (capped at project resolution). Double-click an output to close it. Closing output windows no longer quits the app; closing the main window does."""
+alternatives = [
+  "A dedicated output panel with display pickers.",
+]
+consequences = """Outputs go through the same GPU readback as previews (about 8 MB per 1080p frame per output); fine at 60 fps for a couple of outputs."""
+overruled = false
+overrule_notes = ""

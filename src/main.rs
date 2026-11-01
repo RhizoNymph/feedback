@@ -35,7 +35,6 @@ fn main() {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         app::bind_keys(cx);
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
 
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -49,10 +48,18 @@ fn main() {
             }),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| {
+        let (main, _) = gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| app::FeedbackApp::new(project_dir, window, cx))
         })
         .expect("failed to open window");
+        // Output windows can come and go; closing the main window quits.
+        let main_id = main.window_id();
+        cx.on_window_closed(move |cx, id| {
+            if id == main_id {
+                cx.quit();
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }

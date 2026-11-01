@@ -7,6 +7,7 @@ mod export_ui;
 mod library_ui;
 mod midi_ui;
 mod modulators_ui;
+mod output_ui;
 mod perform_ui;
 mod settings_ui;
 mod timeline_ui;
@@ -167,6 +168,8 @@ pub struct FeedbackApp {
     show_midi: bool,
     show_perform: bool,
     perform: perform_ui::PerformState,
+    /// Output windows (projectors, second screens).
+    outputs: Vec<output_ui::Output>,
     /// The take open in the timeline drawer.
     timeline: Option<usize>,
     timeline_bounds: Rc<RefCell<HashMap<ParamId, Bounds<Pixels>>>>,
@@ -304,6 +307,7 @@ impl FeedbackApp {
             show_perform: false,
             perform: Default::default(),
             timeline: None,
+            outputs: Vec::new(),
             timeline_bounds: Rc::default(),
             midi,
             audio_sync: Default::default(),
@@ -404,6 +408,7 @@ impl FeedbackApp {
                 self.playing = c.playing;
             }
         }
+        self.feed_outputs(cx);
         self.update_audio();
         self.sync_audio();
         self.service_plugins();
@@ -466,6 +471,9 @@ impl FeedbackApp {
                 ViewSlot::Pane,
                 ViewRequest { node, max_size: device_size(self.pane_bounds.get()), cover: false },
             );
+        }
+        for (i, o) in self.outputs.iter().enumerate() {
+            views.insert(ViewSlot::Output(i as u8), ViewRequest { node: o.node, max_size: o.size.get(), cover: false });
         }
         let scene = Scene {
             nodes: self
@@ -926,11 +934,15 @@ impl FeedbackApp {
                 .child(label)
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
+                    cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         let slot = match tooltip_slot {
                             ViewSlot::Background => &mut this.background,
                             ViewSlot::Pane => &mut this.pane,
+                            ViewSlot::Output(_) => {
+                                this.open_output(id, window, cx);
+                                return;
+                            }
                         };
                         *slot = if *slot == Some(id) { None } else { Some(id) };
                         this.push_scene();
@@ -972,7 +984,8 @@ impl FeedbackApp {
                                 if node.dirty { " •" } else { "" }
                             )))
                             .child(toggle("BG", self.background == Some(id), ViewSlot::Background))
-                            .child(toggle("PANE", self.pane == Some(id), ViewSlot::Pane)),
+                            .child(toggle("PANE", self.pane == Some(id), ViewSlot::Pane))
+                            .child(toggle("OUT", self.outputs.iter().any(|o| o.node == id), ViewSlot::Output(0))),
                     )
                     .child(preview),
             )
