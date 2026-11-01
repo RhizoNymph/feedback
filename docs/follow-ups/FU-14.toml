@@ -1,0 +1,7 @@
+id = 14
+title = "Spout output (zero-copy texture sharing)"
+phase = "out"
+priority = "low"
+why = """NDI goes GPU -> CPU -> compression -> network; Spout shares the DX11 texture directly with Resolume/TouchDesigner on the same machine."""
+details = """Vendor SpoutDX and build with cc, or a Rust port; needs a DX11 shared texture from the wgpu Vulkan/DX12 device (interop work)."""
+status = "open"

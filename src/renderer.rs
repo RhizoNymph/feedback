@@ -44,6 +44,8 @@ pub enum ViewSlot {
     Pane,
     /// An output window.
     Output(u8),
+    /// An NDI source.
+    Ndi(u8),
 }
 
 #[derive(Clone, Copy)]

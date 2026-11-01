@@ -1763,6 +1763,7 @@ dependencies = [
  "font8x8",
  "gpui-kit",
  "image",
+ "libloading 0.8.9",
  "midir",
  "nusb",
  "pollster 1.0.1",

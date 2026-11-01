@@ -1,0 +1,13 @@
+id = 10
+title = "Install the NDI runtime if NDI should work without TouchDesigner installed"
+phase = "out"
+blocking = false
+why = """The app found the NDI runtime inside TouchDesigner on this laptop; other machines need NDI Tools or the NDI runtime."""
+steps = [
+  "Install NDI Tools (ndi.video) on machines that should send NDI.",
+  "Click NDI on a node header; in Resolume/OBS add an NDI source 'feedback · <node>'.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

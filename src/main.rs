@@ -8,6 +8,7 @@ mod mapping;
 mod perform;
 mod push2;
 mod midi;
+mod ndi;
 mod modulation;
 mod renderer;
 mod settings;

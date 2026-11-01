@@ -170,6 +170,8 @@ pub struct FeedbackApp {
     perform: perform_ui::PerformState,
     /// Output windows (projectors, second screens).
     outputs: Vec<output_ui::Output>,
+    /// NDI sources: node and its sender.
+    ndi: Vec<(NodeId, crate::ndi::NdiSender)>,
     /// The take open in the timeline drawer.
     timeline: Option<usize>,
     timeline_bounds: Rc<RefCell<HashMap<ParamId, Bounds<Pixels>>>>,
@@ -308,6 +310,7 @@ impl FeedbackApp {
             perform: Default::default(),
             timeline: None,
             outputs: Vec::new(),
+            ndi: Vec::new(),
             timeline_bounds: Rc::default(),
             midi,
             audio_sync: Default::default(),
@@ -409,6 +412,11 @@ impl FeedbackApp {
             }
         }
         self.feed_outputs(cx);
+        for (i, (_, sender)) in self.ndi.iter().enumerate() {
+            if let Some(image) = self.views.get(&ViewSlot::Ndi(i as u8)) {
+                sender.send(image.clone());
+            }
+        }
         self.update_audio();
         self.sync_audio();
         self.service_plugins();
@@ -474,6 +482,10 @@ impl FeedbackApp {
         }
         for (i, o) in self.outputs.iter().enumerate() {
             views.insert(ViewSlot::Output(i as u8), ViewRequest { node: o.node, max_size: o.size.get(), cover: false });
+        }
+        for (i, (node, _)) in self.ndi.iter().enumerate() {
+            // NDI goes out at the project resolution.
+            views.insert(ViewSlot::Ndi(i as u8), ViewRequest { node: *node, max_size: self.graph.resolution, cover: false });
         }
         let scene = Scene {
             nodes: self
@@ -621,6 +633,25 @@ impl FeedbackApp {
             }
         }
         want
+    }
+
+    /// Starts or stops an NDI source for a node.
+    fn toggle_ndi(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        if let Some(i) = self.ndi.iter().position(|(n, _)| *n == id) {
+            let (_, s) = self.ndi.remove(i);
+            self.status = Some(format!("stopped NDI source '{}'", s.name).into());
+        } else {
+            let name = format!("feedback · {}", self.graph.node(id).map_or("node", |n| n.name.as_str()));
+            self.status = Some(match crate::ndi::NdiSender::start(&name) {
+                Ok(s) => {
+                    self.ndi.push((id, s));
+                    format!("NDI source '{name}' is live").into()
+                }
+                Err(e) => e.into(),
+            });
+        }
+        self.push_scene();
+        cx.notify();
     }
 
     /// Shader nodes in the multi-selection (which can also hold modulators).
@@ -943,6 +974,10 @@ impl FeedbackApp {
                                 this.open_output(id, window, cx);
                                 return;
                             }
+                            ViewSlot::Ndi(_) => {
+                                this.toggle_ndi(id, cx);
+                                return;
+                            }
                         };
                         *slot = if *slot == Some(id) { None } else { Some(id) };
                         this.push_scene();
@@ -985,7 +1020,8 @@ impl FeedbackApp {
                             )))
                             .child(toggle("BG", self.background == Some(id), ViewSlot::Background))
                             .child(toggle("PANE", self.pane == Some(id), ViewSlot::Pane))
-                            .child(toggle("OUT", self.outputs.iter().any(|o| o.node == id), ViewSlot::Output(0))),
+                            .child(toggle("OUT", self.outputs.iter().any(|o| o.node == id), ViewSlot::Output(0)))
+                            .child(toggle("NDI", self.ndi.iter().any(|(n, _)| *n == id), ViewSlot::Ndi(0))),
                     )
                     .child(preview),
             )

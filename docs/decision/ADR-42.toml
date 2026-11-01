@@ -1,0 +1,14 @@
+id = 42
+title = "NDI via the runtime already on the machine, loaded at run time"
+status = "accepted"
+date = "2026-10-31"
+phase = "out"
+context = """The roadmap asks for Spout and/or NDI. The NDI SDK is proprietary; its runtime is free to install and many apps (here: TouchDesigner) ship it."""
+decision = """The app looks for Processing.NDI.Lib.x64.dll (NDI_RUNTIME_DIR_V6/V5 env vars, NDI Tools, Resolume, TouchDesigner, OBS folders), loads it with libloading and declares the few C calls it needs. NDI on a node header starts a source named 'feedback · <node>' at project resolution, sent from its own thread. Verified sending with TouchDesigner's runtime."""
+alternatives = [
+  "Spout (zero-copy GPU sharing, Windows only, needs its C++ SDK built in).",
+  "Bundle the NDI SDK (license terms).",
+]
+consequences = """No NDI without a runtime installed (UA-10). Spout is FU-14."""
+overruled = false
+overrule_notes = ""
