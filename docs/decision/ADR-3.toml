@@ -1,0 +1,14 @@
+id = 3
+title = "Modulation is evaluated on the render thread, once per frame"
+status = "accepted"
+date = "2026-10-31"
+phase = "1"
+context = """Shaders need final uniform values; the UI also needs them to draw modulated markers."""
+decision = """The UI publishes base values, routes and modulators in the Scene; the render thread evaluates them at its frame clock and sends the results back in each Frame for display."""
+alternatives = [
+  "Evaluate in the UI thread and push final values (one frame of lag plus UI jank would show up in the picture).",
+]
+consequences = """The UI shows modulated values one frame late, which is invisible. Phase 4 adds a second evaluation per audio block on the audio thread from the same functions."""
+# Set to true (and say why) if you want this reversed.
+overruled = false
+overrule_notes = ""

@@ -4,6 +4,8 @@ mod audio_ui;
 mod controls;
 mod export_ui;
 mod library_ui;
+mod modulators_ui;
+mod transport_ui;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -11,9 +13,10 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState};
 use gpui_kit::component::Sizable;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -21,18 +24,21 @@ use gpui_kit::*;
 use crate::audio::AudioEngine;
 use crate::graph::{ControlKind, Graph, NodeId, ParamId, Scope};
 use crate::library::{self, Preset};
-use crate::renderer::{self, NodeDesc, RendererHandle, Scene, ViewRequest, ViewSlot};
+use crate::modulation::Clock;
+use crate::renderer::{self, NodeDesc, RendererHandle, Scene, TransportState, ViewRequest, ViewSlot};
 use crate::shaders::{self, ParamDecl};
 use controls::{ControlDrag, ParamEdit};
 use export_ui::{ExportDialog, ExportProgress};
+use modulators_ui::{MOD_COLOR, ModField};
 
-gpui_kit::actions!(feedback, [Save, TogglePause, AddNode, DeleteNode, CloseEditor]);
+gpui_kit::actions!(feedback, [Save, TogglePause, Restart, AddNode, DeleteNode, CloseEditor]);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-s", Save, None),
         KeyBinding::new("ctrl-n", AddNode, None),
         KeyBinding::new("ctrl-p", TogglePause, None),
+        KeyBinding::new("ctrl-shift-p", Restart, None),
         KeyBinding::new("ctrl-delete", DeleteNode, None),
         KeyBinding::new("escape", CloseEditor, None),
     ]);
@@ -64,6 +70,15 @@ mod colors {
     pub const SCOPE: u32 = 0xc77dff;
 }
 
+/// Which part of the graph is on screen. Control-domain nodes (modulators) show in every
+/// view; audio nodes arrive with the audio engine.
+#[derive(Clone, Copy, PartialEq)]
+enum GraphView {
+    All,
+    Visual,
+    Audio,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Panel {
     Pane,
@@ -76,6 +91,13 @@ enum Drag {
     Wire { from: NodeId, mouse: Point<Pixels> },
     Resize { panel: Panel, start_x: Pixels, start_w: f32 },
     Control { param: ParamId, mode: ControlDrag },
+    ModNode { id: NodeId, grab: Point<Pixels> },
+    /// Dragging a modulator's output toward a control card; `mouse` is in window coordinates.
+    ModWire { from: NodeId, mouse: Point<Pixels> },
+    ModField { id: NodeId, field: ModField, start_x: Pixels, start: f32 },
+    /// Route depth on a control card.
+    Depth { param: ParamId, index: usize, start_x: Pixels, start: f32 },
+    Steps { id: NodeId },
 }
 
 pub struct FeedbackApp {
@@ -89,7 +111,24 @@ pub struct FeedbackApp {
     fps: f32,
     gpu_name: Arc<str>,
     status: Option<SharedString>,
-    paused: bool,
+
+    // Transport. The render thread owns the running clock; `clock` is where the last frame
+    // was rendered.
+    playing: bool,
+    restart: u64,
+    clock: Clock,
+    clock_at: Instant,
+    taps: Vec<Instant>,
+    bpm_input: Entity<InputState>,
+    bpm_stale: bool,
+
+    /// Uniform values after modulation, from the last frame.
+    modulated: HashMap<String, [f32; 2]>,
+    mod_outputs: HashMap<NodeId, f32>,
+    /// Smoothed 0..1 level per audio-band modulator.
+    mod_band_levels: HashMap<NodeId, f32>,
+    hover_mod: Option<NodeId>,
+    graph_view: GraphView,
 
     /// The node open in the editor.
     selected: Option<NodeId>,
@@ -128,6 +167,7 @@ pub struct FeedbackApp {
     control_bounds: Rc<RefCell<HashMap<ParamId, Bounds<Pixels>>>>,
     spectrum_bounds: Rc<Cell<Bounds<Pixels>>>,
     seek_bounds: Rc<Cell<Bounds<Pixels>>>,
+    mod_plot_bounds: Rc<RefCell<HashMap<NodeId, Bounds<Pixels>>>>,
     window_width: Rc<Cell<f32>>,
     scale: Rc<Cell<f32>>,
 }
@@ -147,10 +187,7 @@ impl FeedbackApp {
             order: Vec::new(),
             resolution: graph.resolution,
             preview_width: NODE_W as u32,
-            views: HashMap::new(),
-            paused: false,
-            param_values: HashMap::new(),
-            audio: None,
+            ..Default::default()
         });
 
         let frames = renderer.frames.clone();
@@ -184,6 +221,17 @@ impl FeedbackApp {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
 
+        let bpm_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(transport_ui::fmt_bpm(graph.tempo.bpm))
+        });
+        cx.subscribe(&bpm_input, |this: &mut Self, input, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let text = input.read(cx).value().to_string();
+                this.set_bpm_text(&text, cx);
+            }
+        })
+        .detach();
+
         let library = library::load(&project_dir);
         let mut app = Self {
             graph,
@@ -195,7 +243,18 @@ impl FeedbackApp {
             fps: 0.0,
             gpu_name: "starting GPU…".into(),
             status,
-            paused: false,
+            playing: true,
+            restart: 0,
+            clock: Clock::default(),
+            clock_at: Instant::now(),
+            taps: Vec::new(),
+            bpm_input,
+            bpm_stale: false,
+            modulated: HashMap::new(),
+            mod_outputs: HashMap::new(),
+            mod_band_levels: HashMap::new(),
+            hover_mod: None,
+            graph_view: GraphView::All,
             selected: None,
             selection: BTreeSet::new(),
             background: None,
@@ -222,6 +281,7 @@ impl FeedbackApp {
             control_bounds: Rc::default(),
             spectrum_bounds: Rc::default(),
             seek_bounds: Rc::default(),
+            mod_plot_bounds: Rc::default(),
             window_width: Rc::new(Cell::new(1600.0)),
             scale: Rc::new(Cell::new(1.0)),
         };
@@ -268,6 +328,10 @@ impl FeedbackApp {
         }
         self.fps = frame.fps;
         self.gpu_name = frame.gpu_name;
+        self.clock = frame.clock;
+        self.clock_at = Instant::now();
+        self.modulated = frame.param_values;
+        self.mod_outputs = frame.mod_outputs;
         self.update_audio();
         // View sizes follow the layout, so refresh them every frame.
         self.push_scene();
@@ -316,13 +380,15 @@ impl FeedbackApp {
             resolution: self.graph.resolution,
             preview_width: (NODE_W * scale) as u32,
             views,
-            paused: self.paused,
-            param_values: self
-                .graph
-                .params
-                .iter()
-                .map(|p| (p.name.clone(), p.value))
-                .collect(),
+            transport: TransportState {
+                tempo: self.graph.tempo,
+                playing: self.playing,
+                restart: self.restart,
+            },
+            params: self.graph.params.clone().into(),
+            modulators: self.graph.modulators.clone().into(),
+            band_levels: self.mod_band_levels.clone(),
+            param_values: HashMap::new(),
             audio: self.audio_texture.clone(),
         };
         *self.renderer.scene.lock().unwrap() = scene;
@@ -379,6 +445,14 @@ impl FeedbackApp {
     }
 
     fn delete_node(&mut self, _: &DeleteNode, window: &mut Window, cx: &mut Context<Self>) {
+        let mods: Vec<NodeId> =
+            self.selection.iter().copied().filter(|id| self.graph.modulator(*id).is_some()).collect();
+        if !mods.is_empty() {
+            for id in mods {
+                self.delete_modulator(id, cx);
+            }
+            return;
+        }
         let Some(id) = self.selected else { return };
         self.graph.remove_node(id);
         self.selection.remove(&id);
@@ -396,10 +470,9 @@ impl FeedbackApp {
         cx.notify();
     }
 
-    fn toggle_pause(&mut self, _: &TogglePause, _: &mut Window, cx: &mut Context<Self>) {
-        self.paused = !self.paused;
-        self.push_scene();
-        cx.notify();
+    /// Shader nodes in the multi-selection (which can also hold modulators).
+    fn selected_shader_nodes(&self) -> Vec<NodeId> {
+        self.selection.iter().copied().filter(|id| self.graph.node(*id).is_some()).collect()
     }
 
     fn close_editor(&mut self, _: &CloseEditor, window: &mut Window, cx: &mut Context<Self>) {
@@ -467,6 +540,32 @@ impl FeedbackApp {
             Some(Drag::Control { param, mode }) => {
                 let (param, mode) = (*param, *mode);
                 self.drag_control(param, mode, position);
+                self.push_scene();
+            }
+            Some(Drag::ModNode { id, grab }) => {
+                let pos = local - *grab - self.pan;
+                let id = *id;
+                if let Some(m) = self.graph.modulator_mut(id) {
+                    m.pos = [f32::from(pos.x), f32::from(pos.y)];
+                }
+            }
+            Some(Drag::ModWire { mouse, .. }) => *mouse = position,
+            Some(Drag::ModField { id, field, start_x, start }) => {
+                let (id, field, dx, start) = (*id, *field, f32::from(position.x - *start_x), *start);
+                self.drag_mod_field(id, field, start, dx);
+                self.push_scene();
+            }
+            Some(Drag::Depth { param, index, start_x, start }) => {
+                let (param, index) = (*param, *index);
+                let depth = (*start + f32::from(position.x - *start_x) / 100.0).clamp(-1.0, 1.0);
+                if let Some(route) = self.graph.param_mut(param).and_then(|p| p.mods.get_mut(index)) {
+                    route.depth = depth;
+                }
+                self.push_scene();
+            }
+            Some(Drag::Steps { id }) => {
+                let id = *id;
+                self.edit_steps(id, position);
                 self.push_scene();
             }
         }
@@ -543,7 +642,7 @@ impl FeedbackApp {
             .child(
                 Button::new("save")
                     .small()
-                    .label("Save  Ctrl+S")
+                    .label("Save")
                     .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx))),
             )
             .child(
@@ -553,20 +652,14 @@ impl FeedbackApp {
                     .on_click(cx.listener(|this, _, window, cx| this.open_export(window, cx))),
             )
             .child(
-                Button::new("pause")
-                    .small()
-                    .label(if self.paused { "▶ Play" } else { "❚❚ Pause" })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_pause(&TogglePause, window, cx)
-                    })),
-            )
-            .child(
                 Button::new("res")
                     .small()
                     .ghost()
                     .label(format!("{w}×{h}"))
                     .on_click(cx.listener(|this, _, _, cx| this.cycle_resolution(cx))),
             )
+            .child(div().w(px(1.)).h(px(20.)).mx_1().bg(rgb(colors::BORDER)))
+            .child(self.render_transport(cx))
             .child(div().w(px(1.)).h(px(20.)).mx_1().bg(rgb(colors::BORDER)))
             .child(div().text_xs().text_color(rgb(colors::MUTED)).child("Add control:"))
             .children(ControlKind::ALL.map(|kind| {
@@ -586,7 +679,7 @@ impl FeedbackApp {
                 div()
                     .text_xs()
                     .text_color(rgb(colors::MUTED))
-                    .child(format!("{:.0} fps · {}", self.fps, self.gpu_name)),
+                    .child(format!("{:.0} fps", self.fps)),
             )
     }
 
@@ -756,7 +849,8 @@ impl FeedbackApp {
 
         // Wires as (from, to) in graph-local coordinates.
         let mut wires: Vec<(Point<Pixels>, Point<Pixels>)> = Vec::new();
-        for node in &self.graph.nodes {
+        let show_visual = self.graph_view != GraphView::Audio;
+        for node in self.graph.nodes.iter().filter(|_| show_visual) {
             for (i, input) in node.inputs.iter().enumerate() {
                 if let Some(from) = input {
                     if let (Some(a), Some(b)) = (self.port_pos(*from, None), self.port_pos(node.id, Some(i))) {
@@ -771,7 +865,9 @@ impl FeedbackApp {
         };
 
         let background = self.views.get(&ViewSlot::Background).cloned();
-        let node_ids: Vec<NodeId> = self.graph.nodes.iter().map(|n| n.id).collect();
+        let node_ids: Vec<NodeId> =
+            self.graph.nodes.iter().filter(|_| show_visual).map(|n| n.id).collect();
+        let mod_ids: Vec<NodeId> = self.graph.modulators.iter().map(|m| m.id).collect();
 
         div()
             .id("graph")
@@ -816,6 +912,8 @@ impl FeedbackApp {
                 .size_full(),
             )
             .children(node_ids.into_iter().map(|id| self.render_node(id, cx)))
+            .children(mod_ids.into_iter().map(|id| self.render_modulator(id, cx)))
+            .child(self.render_view_chips(cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -835,7 +933,11 @@ impl FeedbackApp {
                     .right_3()
                     .text_xs()
                     .text_color(rgb(colors::MUTED))
-                    .child("drag empty space to pan · ctrl-click to multi-select · drag ● output → ● input to wire · grab a wired input to move it · wiring a node into itself reads its last frame"),
+                    .child(if self.graph_view == GraphView::Audio {
+                        "Audio nodes arrive with the audio engine. Modulators are shared by every view."
+                    } else {
+                        "drag empty space to pan · ctrl-click to multi-select · drag ● output → ● input to wire · grab a wired input to move it · wiring a node into itself reads its last frame · drag a modulator's output onto a control"
+                    }),
             )
     }
 
@@ -992,12 +1094,14 @@ impl Render for FeedbackApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window_width.set(f32::from(window.viewport_size().width));
         self.sync_band_fields(window, cx);
+        self.sync_bpm_field(window, cx);
         div()
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::add_node))
             .on_action(cx.listener(Self::delete_node))
             .on_action(cx.listener(Self::toggle_pause))
+            .on_action(cx.listener(Self::restart))
             .on_action(cx.listener(Self::close_editor))
             .size_full()
             .relative()
@@ -1017,6 +1121,7 @@ impl Render for FeedbackApp {
                     .children(self.pane.map(|id| self.render_pane(id, cx)))
                     .children(self.selected.map(|id| self.render_editor(id, cx))),
             )
+            .children(self.render_mod_wire())
             .children(self.render_export_overlay(cx))
     }
 }

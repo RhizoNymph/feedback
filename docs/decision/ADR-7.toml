@@ -1,0 +1,14 @@
+id = 7
+title = "Stopping the transport also freezes iTime"
+status = "accepted"
+date = "2026-10-31"
+phase = "1"
+context = """There used to be a separate pause for iTime; with a transport there would be two notions of 'stopped'."""
+decision = """One play/stop. Stopped means iTime, iFrame, the beat and every modulator hold still. Restart sets beat and iTime to 0."""
+alternatives = [
+  "Keep visual time running while the musical transport is stopped.",
+]
+consequences = """Free-running visuals while the transport is stopped would need a separate clock (see follow-ups if wanted)."""
+# Set to true (and say why) if you want this reversed.
+overruled = false
+overrule_notes = ""

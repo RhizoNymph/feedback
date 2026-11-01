@@ -1,0 +1,15 @@
+id = 4
+title = "Envelope and step timings are in beats"
+status = "accepted"
+date = "2026-10-31"
+phase = "1"
+context = """Envelopes and sequencers should follow tempo changes like a DAW's synced modulators."""
+decision = """Attack, decay, hold, release and step length are stored in beats."""
+alternatives = [
+  "Milliseconds (closer to synth conventions; does not follow tempo).",
+  "A per-envelope sync/free switch like LFOs have.",
+]
+consequences = """A 10 ms attack is about 0.02 beats at 120 BPM; the chip shows beats. A free-time mode can be added if wanted."""
+# Set to true (and say why) if you want this reversed.
+overruled = false
+overrule_notes = ""

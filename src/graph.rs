@@ -7,6 +7,8 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::modulation::{ModKind, ModRoute, Modulator, Tempo};
+
 pub type NodeId = u64;
 
 /// Shadertoy-style `iChannel0..3`.
@@ -144,6 +146,9 @@ pub struct Param {
     /// Set for `ControlKind::Audio`: the band whose level drives the value.
     #[serde(default)]
     pub band: Option<crate::audio::Band>,
+    /// Modulators added on top of `value`.
+    #[serde(default)]
+    pub mods: Vec<ModRoute>,
 }
 
 impl Param {
@@ -181,7 +186,8 @@ pub fn valid_param_name(name: &str) -> bool {
 }
 
 const RESERVED: &[&str] = &[
-    "iResolution", "iTime", "iMouse", "iTimeDelta", "iFrame", "iFrameRate", "mainImage", "main",
+    "iResolution", "iTime", "iMouse", "iTimeDelta", "iFrame", "iFrameRate", "iBPM", "iBeat", "iBar",
+    "iAudio", "mainImage", "main",
     "float", "int", "bool", "vec2", "vec3", "vec4", "mat2", "mat3", "mat4", "uniform", "in", "out",
     "inout", "if", "else", "for", "while", "return", "const", "void", "true", "false", "texture",
 ];
@@ -196,6 +202,11 @@ pub struct Graph {
     pub params: Vec<Param>,
     #[serde(default)]
     pub next_param_id: ParamId,
+    /// Control-domain nodes. Ids come from the same counter as shader nodes.
+    #[serde(default)]
+    pub modulators: Vec<Modulator>,
+    #[serde(default)]
+    pub tempo: Tempo,
 }
 
 impl Graph {
@@ -269,6 +280,7 @@ impl Graph {
             max: 1.0,
             scope,
             band: band.map(|(_, b)| b),
+            mods: Vec::new(),
         });
         id
     }
@@ -300,6 +312,44 @@ impl Graph {
     /// Params visible to a node, in declaration order.
     pub fn params_for(&self, node: NodeId) -> impl Iterator<Item = &Param> {
         self.params.iter().filter(move |p| p.applies_to(node))
+    }
+
+    pub fn modulator(&self, id: NodeId) -> Option<&Modulator> {
+        self.modulators.iter().find(|m| m.id == id)
+    }
+
+    pub fn modulator_mut(&mut self, id: NodeId) -> Option<&mut Modulator> {
+        self.modulators.iter_mut().find(|m| m.id == id)
+    }
+
+    pub fn add_modulator(&mut self, kind: ModKind, pos: [f32; 2]) -> NodeId {
+        let id = self.next_id;
+        self.next_id += 1;
+        let base = kind.base_name();
+        let name = (1..)
+            .map(|i| format!("{base}{i}"))
+            .find(|n| self.modulators.iter().all(|m| &m.name != n))
+            .unwrap();
+        self.modulators.push(Modulator { id, name, pos, kind, fired_at: None });
+        id
+    }
+
+    /// Removes a modulator and every route from it.
+    pub fn remove_modulator(&mut self, id: NodeId) {
+        self.modulators.retain(|m| m.id != id);
+        for p in &mut self.params {
+            p.mods.retain(|r| r.source != id);
+        }
+    }
+
+    /// Routes `source` into `param`, or returns false if it already is (on that axis).
+    pub fn add_route(&mut self, source: NodeId, param: ParamId, axis: usize) -> bool {
+        let Some(p) = self.param_mut(param) else { return false };
+        if p.mods.iter().any(|r| r.source == source && r.axis == axis) {
+            return false;
+        }
+        p.mods.push(ModRoute { source, depth: 0.5, axis });
+        true
     }
 
     pub fn remove_node(&mut self, id: NodeId) {
@@ -393,6 +443,12 @@ impl Graph {
         param(ControlKind::Slider, "decay", [0.975, 0.0], [0.9, 1.0], Scope::Nodes(vec![fb]));
         param(ControlKind::XyPad, "drift", [0.0, 0.0], [-1.0, 1.0], Scope::Nodes(vec![fb]));
         param(ControlKind::Toggle, "freeze", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![fb]));
+
+        // A slow LFO breathing the aberration, to show modulation off from the start.
+        let lfo = g.add_modulator(ModKind::new(0), [320.0, 250.0]);
+        if let Some(id) = g.params.iter().find(|p| p.name == "aberration").map(|p| p.id) {
+            g.add_route(lfo, id, 0);
+        }
         g
     }
 

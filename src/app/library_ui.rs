@@ -1,8 +1,19 @@
 //! The node library panel on the left of the graph.
 
+use crate::modulation::ModKind;
+
 use super::*;
 
 const LIBRARY_W: f32 = 230.0;
+
+/// In `ModKind::NAMES` order.
+const MOD_DESCRIPTIONS: [&str; 5] = [
+    "Periodic wave, synced to the beat or free in Hz.",
+    "Attack/decay/sustain/release, fired by hand or every N beats.",
+    "A step sequencer; draw the steps in its plot.",
+    "Sample-and-hold noise with optional glide.",
+    "Follows the level of a frequency band of the audio input.",
+];
 
 impl FeedbackApp {
     /// Adds a node from a preset in the middle of the view, fed by the selected node and
@@ -66,6 +77,28 @@ impl FeedbackApp {
                     .text_color(rgb(colors::MUTED))
                     .child("Click to add. The selected node feeds iChannel0."),
             )
+            .child(
+                div()
+                    .px_3()
+                    .pt_3()
+                    .pb_1()
+                    .text_xs()
+                    .text_color(rgb(MOD_COLOR))
+                    .child("MODULATORS"),
+            )
+            .children(MOD_DESCRIPTIONS.iter().enumerate().map(|(i, description)| {
+                div()
+                    .id(("modulator", i))
+                    .mx_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(colors::NODE)))
+                    .child(div().text_sm().text_color(rgb(colors::TEXT)).child(ModKind::NAMES[i]))
+                    .child(div().text_xs().text_color(rgb(colors::MUTED)).child(*description))
+                    .on_click(cx.listener(move |this, _, _, cx| this.add_modulator(i, cx)))
+            }))
             .children(categories.into_iter().map(|category| {
                 div()
                     .child(

@@ -1,0 +1,15 @@
+id = 8
+title = "One git branch per roadmap phase, chained, with main fast-forwarded"
+status = "accepted"
+date = "2026-10-31"
+phase = "1"
+context = """The user asked for branches holding the final product of each phase."""
+decision = """Each phase is developed on `phase-N-<name>`, branched from the previous phase's branch. When a phase is finished, main is fast-forwarded to it. Commits are local only (no remote is configured)."""
+alternatives = [
+  "Merge commits into main.",
+  "Leave main untouched.",
+]
+consequences = """Every phase's end state stays checkout-able by branch name."""
+# Set to true (and say why) if you want this reversed.
+overruled = false
+overrule_notes = ""

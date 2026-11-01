@@ -9,7 +9,7 @@ use crate::graph::{Param, valid_param_name};
 const CARD_W: f32 = 168.0;
 const CARD_EDIT_W: f32 = 220.0;
 const CARD_BAND_EDIT_W: f32 = 340.0;
-const BAR_H: f32 = 124.0;
+const BAR_H: f32 = 144.0;
 const WIDGET_H: f32 = 56.0;
 /// Pixels of vertical drag for a knob's full range.
 const KNOB_TRAVEL: f32 = 200.0;
@@ -87,8 +87,9 @@ impl BandField {
 impl FeedbackApp {
     pub(super) fn add_control(&mut self, kind: ControlKind, _: &mut Window, cx: &mut Context<Self>) {
         // Several nodes highlighted means "share between these"; otherwise share with all.
-        let scope = if self.selection.len() > 1 {
-            Scope::Nodes(self.selection.iter().copied().collect())
+        let nodes = self.selected_shader_nodes();
+        let scope = if nodes.len() > 1 {
+            Scope::Nodes(nodes)
         } else {
             Scope::All
         };
@@ -206,7 +207,7 @@ impl FeedbackApp {
     }
 
     fn toggle_scope(&mut self, param: ParamId, cx: &mut Context<Self>) {
-        let selection: Vec<NodeId> = self.selection.iter().copied().collect();
+        let selection = self.selected_shader_nodes();
         let Some(p) = self.graph.param_mut(param) else { return };
         match p.scope {
             Scope::All if selection.is_empty() => {
@@ -363,6 +364,15 @@ impl FeedbackApp {
         let id = p.id;
         let editing = self.param_edit.as_ref().filter(|e| e.id == id);
         let hovered = self.hover_param == Some(id);
+        let wiring = matches!(self.drag, Some(Drag::ModWire { .. }));
+        let fed_by_hovered = self.hover_mod.is_some_and(|m| p.mods.iter().any(|r| r.source == m));
+        let border = if (wiring && hovered) || fed_by_hovered {
+            MOD_COLOR
+        } else if hovered {
+            colors::SCOPE
+        } else {
+            colors::BORDER
+        };
         let scope_label = match &p.scope {
             Scope::All => "ALL NODES".to_string(),
             Scope::Nodes(ids) if ids.len() == 1 => self
@@ -453,7 +463,10 @@ impl FeedbackApp {
                     .font_family("Consolas")
                     .text_xs()
                     .text_color(rgb(colors::MUTED))
-                    .child(fmt_value(p)),
+                    .child(match self.modulated_value(p) {
+                        Some(v) => format!("{} → {}", fmt_value(p, p.value), fmt_value(p, v)),
+                        None => fmt_value(p, p.value),
+                    }),
             )
             .child(
                 div()
@@ -491,8 +504,12 @@ impl FeedbackApp {
             .py_1()
             .rounded_md()
             .border_1()
-            .border_color(rgb(if hovered { colors::SCOPE } else { colors::BORDER }))
+            .border_color(rgb(border))
             .bg(rgb(colors::NODE))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| this.drop_mod_wire(id, cx)),
+            )
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 let next = if *hovered { Some(id) } else { None };
                 if *hovered || this.hover_param == Some(id) {
@@ -502,7 +519,16 @@ impl FeedbackApp {
             }))
             .child(header)
             .child(body)
+            .children(editing.is_none().then(|| self.render_routes(p, cx)).flatten())
             .child(footer)
+    }
+
+    /// The value after modulation, when the control is modulated.
+    pub(super) fn modulated_value(&self, p: &Param) -> Option<[f32; 2]> {
+        if p.mods.is_empty() {
+            return None;
+        }
+        self.modulated.get(&p.name).copied()
     }
 
     fn render_widget(&self, p: &Param, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -513,6 +539,13 @@ impl FeedbackApp {
         };
         let active = matches!(self.drag, Some(Drag::Control { param, .. }) if param == id);
         let accent = rgb(colors::ACCENT);
+        // Where modulation has moved the value, normalised like `p.normalized`.
+        let modded = self.modulated_value(p).map(|v| {
+            let norm = |x: f32| {
+                if p.max == p.min { 0.0 } else { ((x - p.min) / (p.max - p.min)).clamp(0.0, 1.0) }
+            };
+            [norm(v[0]), norm(v[1])]
+        });
         let press = cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
             this.press_control(id, ev, cx);
@@ -537,6 +570,17 @@ impl FeedbackApp {
                             .bg(rgb(colors::BG))
                             .child(div().h_full().w(relative(t)).rounded_full().bg(accent)),
                     )
+                    .children(modded.map(|m| {
+                        div()
+                            .absolute()
+                            .top(px(2.))
+                            .left(relative(m[0]))
+                            .ml(px(-1.5))
+                            .w(px(3.))
+                            .h(px(20.))
+                            .rounded_sm()
+                            .bg(rgb(MOD_COLOR))
+                    }))
                     .child(
                         div()
                             .absolute()
@@ -551,9 +595,10 @@ impl FeedbackApp {
             }
             ControlKind::Knob => {
                 let t = p.normalized(0);
+                let m = modded.map(|m| m[0]);
                 canvas(
                     move |b, _, _| track(b),
-                    move |b, (), window, _| paint_knob(window, b, t, active),
+                    move |b, (), window, _| paint_knob(window, b, t, m, active),
                 )
                 .size(px(WIDGET_H))
                 .cursor_ns_resize()
@@ -573,6 +618,18 @@ impl FeedbackApp {
                     .child(canvas(move |b, _, _| track(b), |_, _, _, _| {}).absolute().size_full())
                     .child(div().absolute().left(relative(x)).top_0().bottom_0().w(px(1.)).bg(rgb(0x3a4a66)))
                     .child(div().absolute().top(relative(1.0 - y)).left_0().right_0().h(px(1.)).bg(rgb(0x3a4a66)))
+                    .children(modded.map(|[mx, my]| {
+                        div()
+                            .absolute()
+                            .left(relative(mx))
+                            .top(relative(1.0 - my))
+                            .ml(px(-4.))
+                            .mt(px(-4.))
+                            .size(px(8.))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(rgb(MOD_COLOR))
+                    }))
                     .child(
                         div()
                             .absolute()
@@ -587,7 +644,7 @@ impl FeedbackApp {
                     .into_any_element()
             }
             ControlKind::Toggle => {
-                let on = p.value[0] > 0.5;
+                let on = modded.map_or(p.value[0], |m| m[0]) > 0.5;
                 div()
                     .w(px(44.))
                     .h(px(24.))
@@ -601,7 +658,7 @@ impl FeedbackApp {
                     .into_any_element()
             }
             ControlKind::Audio => {
-                let t = p.normalized(0);
+                let t = modded.map_or(p.normalized(0), |m| m[0]);
                 let band = p.band.unwrap_or(crate::audio::BAND_PRESETS[0].1);
                 div()
                     .w_full()
@@ -625,7 +682,7 @@ impl FeedbackApp {
                     .into_any_element()
             }
             ControlKind::Button => {
-                let down = p.value[0] > 0.5;
+                let down = modded.map_or(p.value[0], |m| m[0]) > 0.5;
                 div()
                     .w_full()
                     .h(px(WIDGET_H - 16.))
@@ -733,16 +790,16 @@ fn fmt_hz(hz: f32) -> String {
     if hz >= 1000.0 { format!("{:.1}k", hz / 1000.0) } else { format!("{hz:.0}") }
 }
 
-fn fmt_value(p: &Param) -> String {
+fn fmt_value(p: &Param, value: [f32; 2]) -> String {
     match p.kind {
-        ControlKind::Toggle => if p.value[0] > 0.5 { "1.0 on" } else { "0.0 off" }.into(),
-        ControlKind::Button => if p.value[0] > 0.5 { "1.0" } else { "0.0" }.into(),
-        ControlKind::XyPad => format!("{:.2}, {:.2}", p.value[0], p.value[1]),
-        ControlKind::Slider | ControlKind::Knob | ControlKind::Audio => format!("{:.3}", p.value[0]),
+        ControlKind::Toggle => if value[0] > 0.5 { "on" } else { "off" }.into(),
+        ControlKind::Button => if value[0] > 0.5 { "1" } else { "0" }.into(),
+        ControlKind::XyPad => format!("{:.2}, {:.2}", value[0], value[1]),
+        ControlKind::Slider | ControlKind::Knob | ControlKind::Audio => format!("{:.3}", value[0]),
     }
 }
 
-fn paint_knob(window: &mut Window, b: Bounds<Pixels>, t: f32, active: bool) {
+fn paint_knob(window: &mut Window, b: Bounds<Pixels>, t: f32, modded: Option<f32>, active: bool) {
     let center = b.center();
     let r = f32::from(b.size.width.min(b.size.height)) / 2.0 - 5.0;
     // 270° sweep starting bottom-left, clockwise (screen y points down).
@@ -762,6 +819,14 @@ fn paint_knob(window: &mut Window, b: Bounds<Pixels>, t: f32, active: bool) {
     arc(0.0, 1.0, colors::BG, window);
     if t > 0.001 {
         arc(0.0, t, colors::ACCENT, window);
+    }
+    if let Some(m) = modded {
+        // A dot on the ring where modulation has taken the value.
+        let p = at(angle(m), r);
+        window.paint_quad(
+            fill(Bounds::new(p - point(px(3.5), px(3.5)), size(px(7.0), px(7.0))), rgb(MOD_COLOR))
+                .corner_radii(px(3.5)),
+        );
     }
     let mut pointer = PathBuilder::stroke(px(2.5));
     pointer.move_to(at(angle(t), r * 0.25));

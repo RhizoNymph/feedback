@@ -1,0 +1,14 @@
+id = 2
+title = "Modulators are pure functions of the transport position"
+status = "accepted"
+date = "2026-10-31"
+phase = "1"
+context = """LFOs, envelopes, step sequencers and random sources must stay in sync between the render thread, the UI plot, offline export and (later) the audio thread."""
+decision = """Every modulator computes its value from (beat, seconds) only, plus the externally computed level for audio-band modulators. Random sources hash (modulator id, step index). Nothing is integrated over time."""
+alternatives = [
+  "Stateful modulators advanced per tick (simpler maths, but every consumer would drift or need message passing).",
+]
+consequences = """Exports reproduce modulation exactly. Event-triggered things (manual FIRE) need their events recorded to be reproducible; until Phase 5 they are dropped from exports."""
+# Set to true (and say why) if you want this reversed.
+overruled = false
+overrule_notes = ""

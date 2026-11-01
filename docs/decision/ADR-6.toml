@@ -1,0 +1,14 @@
+id = 6
+title = "Modulators live in Graph.modulators, sharing the node id space"
+status = "accepted"
+date = "2026-10-31"
+phase = "1"
+context = """The roadmap calls for control-domain nodes in a unified graph. Shader nodes have a lot of shader-specific code paths (render order, scopes, editor)."""
+decision = """Keep `Graph.nodes` for shader nodes and add `Graph.modulators` for control nodes, with ids from the same counter so a NodeId is unique across both. Future audio nodes get their own list the same way."""
+alternatives = [
+  "One Node struct with a kind enum (more refactoring of every shader code path now).",
+]
+consequences = """Code that iterates 'all nodes' must look at both lists. Revisit if a fourth domain appears."""
+# Set to true (and say why) if you want this reversed.
+overruled = false
+overrule_notes = ""

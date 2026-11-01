@@ -1,0 +1,15 @@
+id = 5
+title = "Route depth is a signed fraction of the control's range, added to the base and clamped"
+status = "accepted"
+date = "2026-10-31"
+phase = "1"
+context = """Needs to work for any control range and for several sources on one control."""
+decision = """value = clamp(normalized_base + sum(depth * source), 0, 1) mapped back to min..max. Bipolar sources output -1..1, unipolar 0..1."""
+alternatives = [
+  "Multiplicative modulation.",
+  "Depth in the control's own units.",
+]
+consequences = """Modulation never pushes a control outside its min/max."""
+# Set to true (and say why) if you want this reversed.
+overruled = false
+overrule_notes = ""

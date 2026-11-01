@@ -1,6 +1,6 @@
 //! GLSL wrapping and compilation. Node shaders are written Shadertoy-style:
 //! `void mainImage(out vec4 fragColor, in vec2 fragCoord)` with `iTime`, `iResolution`,
-//! `iChannel0..3` and friends predeclared.
+//! `iChannel0..3` and friends predeclared, plus the transport (`iBPM`, `iBeat`, `iBar`).
 
 use wgpu::naga;
 
@@ -15,7 +15,10 @@ layout(set = 0, binding = 0, std140) uniform Globals {
     float iTimeDelta;
     int iFrame;
     float iFrameRate;
-    float feedback_pad0;
+    float iBPM;
+    float iBeat;
+    float iBar;
+    vec2 feedback_pad0;
 };
 layout(set = 0, binding = 1) uniform sampler feedback_sampler;
 layout(set = 0, binding = 2) uniform texture2D feedback_ch0;
@@ -48,7 +51,12 @@ pub struct Globals {
     pub time_delta: f32,
     pub frame: i32,
     pub frame_rate: f32,
-    pub _pad: f32,
+    pub bpm: f32,
+    /// Beats since the transport restarted, fractional.
+    pub beat: f32,
+    /// Bars since the transport restarted, fractional.
+    pub bar: f32,
+    pub _pad: [f32; 2],
 }
 
 /// A user uniform as seen by one node's shader.

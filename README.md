@@ -17,8 +17,11 @@ cargo run --release -- [project-dir]   # defaults to the current directory
   remove its wire. Wiring a node into itself (or any cycle) reads the previous frame, so that
   is how you build feedback loops.
 - **Resizing:** drag the left edge of the editor or the pane.
-- **Ctrl+N** adds a node fed by the selected one, **Ctrl+P** pauses time, **Ctrl+Delete**
-  deletes the selected node, and **Esc** closes the editor. Click the resolution button in the
+- **Ctrl+N** adds a node fed by the selected one, **Ctrl+P** plays/stops the transport,
+  **Ctrl+Shift+P** restarts it, **Ctrl+Delete** deletes the selected node (or selected
+  modulators), and **Esc** closes the editor.
+- **ALL / VISUAL / AUDIO** (top-left of the graph) filter the view. Modulators show in every
+  view; audio nodes will arrive with the audio engine. Click the resolution button in the
   toolbar to cycle through resolutions.
 
 ## Controls (shared uniforms)
@@ -38,6 +41,43 @@ in its scope can read by name, e.g. `uniform float speed` or `uniform vec2 drift
 - **Editing:** ✎ edits the name and the min/max range. Renaming (on Enter) also rewrites the
   name in every shader that uses the control.
 - **Saving:** controls are saved in `project.json`.
+
+## Transport
+
+The toolbar's transport is the clock for everything: shaders, modulators and (later) audio.
+
+- **⇤** restarts at bar 1 (and `iTime` 0), **▶ / ❚❚** plays and stops. Stopping freezes
+  `iTime`, the beat and every modulator.
+- **BPM:** type a tempo, or click **TAP** in time (four or more taps average out).
+- **Meter:** the `4/4` button cycles beats per bar from 2 to 7.
+- The counter shows `bar.beat.sixteenth`, with a dot per beat.
+- Shaders get `iBPM`, `iBeat` (beats since restart, fractional) and `iBar` (bars, fractional).
+- Tempo and meter are saved in `project.json`.
+
+## Modulators
+
+Modulators are control nodes in the graph. Add them from **MODULATORS** at the top of the
+library, then drag a modulator's teal **●** output onto any control card to route it.
+
+- **Kinds:**
+  - **LFO:** sine, triangle, saw, ramp or square, synced to the beat (1/32 note to 32 bars)
+    or free in Hz, with phase offset.
+  - **Envelope:** ADSR plus a gate length (H), all in beats so it follows the tempo. It
+    retriggers every N beats, or on **FIRE** in manual mode.
+  - **Steps:** a step sequencer. Click or drag in its plot to draw the steps.
+  - **Random:** sample-and-hold noise, with glide between values.
+  - **Audio band:** follows a frequency band of the audio input, like the audio band
+    control, but can push any control.
+- **Settings:** click a chip to cycle it (shape, sync/free, trigger, ±1/0–1 range); drag a
+  numeric chip sideways to change it.
+- **Routing:** the control card gets a chip per route, such as `lfo1 +50%`. Drag the chip
+  sideways to set the depth (a fraction of the control's range), double-click it to flip
+  the direction, and × removes it. On XY pads, the `x`/`y` part picks the axis.
+- **What you see:** the control shows your value plus a teal marker where modulation has taken
+  it, and the footer reads `base → modulated`. Hovering a modulator outlines the controls it
+  drives, and hovering a control outlines the modulators feeding it.
+- **Export:** modulators are pure functions of the beat, so exports reproduce them exactly.
+  Hand-fired envelopes aren't recorded yet and stay silent in exports.
 
 ## Library
 
@@ -87,10 +127,11 @@ Shaders are Shadertoy-style. These are predeclared for you:
 ```glsl
 void mainImage(out vec4 fragColor, in vec2 fragCoord);   // you write this
 uniform vec3 iResolution; uniform float iTime, iTimeDelta, iFrameRate; uniform int iFrame;
+uniform float iBPM, iBeat, iBar;                          // transport: tempo, beats, bars
 uniform vec4 iMouse;                                      // reserved, currently zero
 sampler2D iChannel0..iChannel3;                           // the node's inputs
 sampler2D iAudio;                                         // spectrum (y=0.25) + waveform (y=0.75)
-// plus one uniform per control in scope for this node
+// plus one uniform per control in scope for this node (after modulation)
 ```
 
 ## How it renders

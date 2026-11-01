@@ -1,0 +1,15 @@
+id = 1
+title = "License the project GPL-3.0-or-later"
+status = "accepted"
+date = "2026-10-31"
+phase = "1"
+context = """The app will be distributed free, and Ableton Link (planned for Phase 1) is GPL-licensed. All current dependencies are MIT/Apache-2.0, which GPL-3 can include (Apache-2.0 is not compatible with GPL-2.0-only)."""
+decision = """Add a LICENSE file with GPL-3.0-or-later and treat it as the project license before Link is merged."""
+alternatives = [
+  "Keep the code closed and drop Link (tempo sync with Live would then need MIDI clock only).",
+  "MIT/Apache and buy a commercial Link license from Ableton.",
+]
+consequences = """Anyone redistributing the app must ship source under the GPL. Plugin SDKs (CLAP MIT, VST3 MIT since 3.8) are compatible."""
+# Set to true (and say why) if you want this reversed.
+overruled = false
+overrule_notes = ""

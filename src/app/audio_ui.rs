@@ -24,10 +24,13 @@ impl FeedbackApp {
     /// Analyse the latest audio and drive every audio-band control. Called once per frame.
     pub(super) fn update_audio(&mut self) {
         if !self.audio.active() {
-            if self.audio_texture.is_some() || self.audio_levels.values().any(|l| *l > 0.0) {
+            if self.audio_texture.is_some()
+                || self.audio_levels.values().chain(self.mod_band_levels.values()).any(|l| *l > 0.0)
+            {
                 // Silence: zero spectrum, flat waveform, controls back to their minimum.
                 self.audio_texture = Some(audio::silent_texture(AUDIO_TEXTURE_WIDTH as usize).into());
                 self.audio_levels.clear();
+                self.mod_band_levels.clear();
                 for p in self.graph.params.iter_mut().filter(|p| p.band.is_some()) {
                     p.value = [p.min, 0.0];
                 }
@@ -43,6 +46,12 @@ impl FeedbackApp {
             let level = self.audio_levels.entry(p.id).or_insert(0.0);
             audio::follow(level, target, &band, fps);
             p.value = [p.min + (p.max - p.min) * *level, 0.0];
+        }
+        for m in &self.graph.modulators {
+            let crate::modulation::ModKind::AudioBand(band) = m.kind else { continue };
+            let target = (self.audio.analyzer.band_level(&band) * band.gain).clamp(0.0, 1.0);
+            let level = self.mod_band_levels.entry(m.id).or_insert(0.0);
+            audio::follow(level, target, &band, fps);
         }
         self.audio_texture =
             Some(self.audio.analyzer.texture_bytes(AUDIO_TEXTURE_WIDTH as usize).into());

@@ -1,0 +1,558 @@
+//! The transport clock and modulators.
+//!
+//! Every modulator is a pure function of the transport position (plus, for audio bands, the
+//! current band level). The render thread evaluates them once per frame from its own clock,
+//! export evaluates them from the exact frame time, and the UI evaluates them to draw their
+//! plots, so all three agree without exchanging values.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::audio::Band;
+use crate::graph::{NodeId, Param};
+
+/// Tempo and meter, saved with the project.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Tempo {
+    pub bpm: f64,
+    pub beats_per_bar: u32,
+}
+
+impl Default for Tempo {
+    fn default() -> Self {
+        Self { bpm: 120.0, beats_per_bar: 4 }
+    }
+}
+
+pub const MIN_BPM: f64 = 20.0;
+pub const MAX_BPM: f64 = 400.0;
+
+/// Where the transport is.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Clock {
+    /// Beats since the last restart, fractional.
+    pub beat: f64,
+    /// Seconds of play time since the last restart (`iTime`).
+    pub seconds: f64,
+}
+
+impl Clock {
+    /// The clock at another beat position, assuming a steady tempo.
+    pub fn at_beat(self, beat: f64, bpm: f64) -> Clock {
+        Clock { beat, seconds: self.seconds + (beat - self.beat) * 60.0 / bpm.max(1.0) }
+    }
+
+    /// `bar.beat.sixteenth`, counted from 1 like a DAW.
+    pub fn position(self, beats_per_bar: u32) -> String {
+        let beat = self.beat.max(0.0);
+        let per_bar = beats_per_bar.max(1) as f64;
+        let bar = (beat / per_bar).floor() as u64 + 1;
+        let in_bar = (beat % per_bar).floor() as u64 + 1;
+        let sixteenth = (beat.fract() * 4.0).floor() as u64 + 1;
+        format!("{bar}.{in_bar}.{sixteenth}")
+    }
+}
+
+/// How fast a periodic modulator runs.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub enum Rate {
+    /// One cycle every N beats.
+    Beats(f32),
+    /// Free-running, in cycles per second.
+    Hz(f32),
+}
+
+/// Synced rates offered when dragging, in beats.
+pub const SYNC_RATES: [f32; 11] = [0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0];
+
+impl Rate {
+    pub fn cycles(self, clock: Clock) -> f64 {
+        match self {
+            Rate::Beats(b) => clock.beat / b.max(1e-3) as f64,
+            Rate::Hz(hz) => clock.seconds * hz as f64,
+        }
+    }
+
+    pub fn label(self, beats_per_bar: u32) -> String {
+        match self {
+            Rate::Beats(b) => beats_label(b, beats_per_bar),
+            Rate::Hz(hz) if hz < 1.0 => format!("{hz:.2} Hz"),
+            Rate::Hz(hz) => format!("{hz:.1} Hz"),
+        }
+    }
+
+    /// Switches between synced and free, keeping roughly the same speed.
+    pub fn toggled(self, bpm: f64) -> Rate {
+        match self {
+            Rate::Beats(b) => Rate::Hz((bpm as f32 / 60.0 / b).clamp(0.01, 40.0)),
+            Rate::Hz(hz) => Rate::Beats(nearest_sync(bpm as f32 / 60.0 / hz.max(0.01))),
+        }
+    }
+}
+
+/// A length in beats as a musician would say it: note values below a bar, bars above.
+pub fn beats_label(beats: f32, beats_per_bar: u32) -> String {
+    let per_bar = beats_per_bar.max(1) as f32;
+    if beats >= per_bar && (beats / per_bar).fract() == 0.0 {
+        let bars = beats / per_bar;
+        return if bars == 1.0 { "1 bar".into() } else { format!("{bars} bars") };
+    }
+    // A beat is a quarter note.
+    let denom = 4.0 / beats;
+    if denom >= 1.0 && denom.fract() == 0.0 {
+        format!("1/{denom}")
+    } else {
+        format!("{beats} beats")
+    }
+}
+
+pub fn nearest_sync(beats: f32) -> f32 {
+    *SYNC_RATES
+        .iter()
+        .min_by(|a, b| (a.ln() - beats.ln()).abs().total_cmp(&(b.ln() - beats.ln()).abs()))
+        .unwrap()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Shape {
+    Sine,
+    Triangle,
+    /// Ramp up.
+    Saw,
+    /// Ramp down.
+    Ramp,
+    Square,
+}
+
+impl Shape {
+    pub const ALL: [Shape; 5] = [Shape::Sine, Shape::Triangle, Shape::Saw, Shape::Ramp, Shape::Square];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Shape::Sine => "sine",
+            Shape::Triangle => "tri",
+            Shape::Saw => "saw",
+            Shape::Ramp => "ramp",
+            Shape::Square => "square",
+        }
+    }
+
+    /// 0..1 over one cycle; every shape starts its cycle at (or rising from) 0.
+    fn at(self, x: f64) -> f32 {
+        let x = x.rem_euclid(1.0) as f32;
+        match self {
+            Shape::Sine => 0.5 - 0.5 * (std::f32::consts::TAU * x).cos(),
+            Shape::Triangle => 1.0 - (2.0 * x - 1.0).abs(),
+            Shape::Saw => x,
+            Shape::Ramp => 1.0 - x,
+            Shape::Square => if x < 0.5 { 1.0 } else { 0.0 },
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Lfo {
+    pub shape: Shape,
+    pub rate: Rate,
+    /// Offset into the cycle, 0..1.
+    pub phase: f32,
+    pub bipolar: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub enum Trigger {
+    /// Fired by hand (the node's FIRE button; MIDI later).
+    Manual,
+    /// Retriggers every N beats.
+    Every(f32),
+}
+
+/// ADSR with a fixed gate length. All times are in beats, so envelopes follow the tempo.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Envelope {
+    pub trigger: Trigger,
+    pub attack: f32,
+    pub decay: f32,
+    pub sustain: f32,
+    /// How long the gate stays open after a trigger.
+    pub hold: f32,
+    pub release: f32,
+}
+
+impl Envelope {
+    /// Level `t` beats after a trigger.
+    pub fn level(&self, t: f64) -> f32 {
+        if t < 0.0 {
+            return 0.0;
+        }
+        let t = t as f32;
+        let gated = |t: f32| {
+            if t < self.attack {
+                t / self.attack.max(1e-6)
+            } else if t < self.attack + self.decay {
+                1.0 - (1.0 - self.sustain) * (t - self.attack) / self.decay.max(1e-6)
+            } else {
+                self.sustain
+            }
+        };
+        if t < self.hold {
+            gated(t)
+        } else {
+            // Release from wherever the gate closed, even mid-attack.
+            let from = gated(self.hold);
+            let r = (t - self.hold) / self.release.max(1e-6);
+            (from * (1.0 - r)).max(0.0)
+        }
+    }
+
+    /// Beats from trigger until the level is back at zero.
+    pub fn length(&self) -> f32 {
+        self.hold + self.release
+    }
+}
+
+/// A step sequencer: one value per step, `rate` beats per step.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Steps {
+    pub values: Vec<f32>,
+    pub rate: f32,
+    pub bipolar: bool,
+}
+
+/// Sample-and-hold noise, optionally glided between values.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Random {
+    pub rate: Rate,
+    /// 0 = hard steps, 1 = glide across the whole step.
+    pub smooth: f32,
+    pub bipolar: bool,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub enum ModKind {
+    Lfo(Lfo),
+    Envelope(Envelope),
+    Steps(Steps),
+    Random(Random),
+    /// Follows the level of a band of the audio input (computed outside, per frame).
+    AudioBand(Band),
+}
+
+impl ModKind {
+    pub const NAMES: [&str; 5] = ["LFO", "Envelope", "Steps", "Random", "Audio band"];
+
+    pub fn new(index: usize) -> ModKind {
+        match index {
+            0 => ModKind::Lfo(Lfo { shape: Shape::Sine, rate: Rate::Beats(4.0), phase: 0.0, bipolar: true }),
+            1 => ModKind::Envelope(Envelope {
+                trigger: Trigger::Every(4.0),
+                attack: 0.02,
+                decay: 0.5,
+                sustain: 0.4,
+                hold: 1.0,
+                release: 1.0,
+            }),
+            2 => ModKind::Steps(Steps {
+                values: vec![1.0, 0.0, 0.5, 0.0, 0.75, 0.0, 0.25, 0.5],
+                rate: 0.5,
+                bipolar: false,
+            }),
+            3 => ModKind::Random(Random { rate: Rate::Beats(1.0), smooth: 0.0, bipolar: false }),
+            _ => ModKind::AudioBand(crate::audio::BAND_PRESETS[0].1),
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            ModKind::Lfo(_) => "LFO",
+            ModKind::Envelope(_) => "Envelope",
+            ModKind::Steps(_) => "Steps",
+            ModKind::Random(_) => "Random",
+            ModKind::AudioBand(_) => "Audio band",
+        }
+    }
+
+    pub fn base_name(&self) -> &'static str {
+        match self {
+            ModKind::Lfo(_) => "lfo",
+            ModKind::Envelope(_) => "env",
+            ModKind::Steps(_) => "steps",
+            ModKind::Random(_) => "rand",
+            ModKind::AudioBand(_) => "band",
+        }
+    }
+
+    pub fn bipolar(&self) -> bool {
+        match self {
+            ModKind::Lfo(l) => l.bipolar,
+            ModKind::Steps(s) => s.bipolar,
+            ModKind::Random(r) => r.bipolar,
+            ModKind::Envelope(_) | ModKind::AudioBand(_) => false,
+        }
+    }
+}
+
+/// A modulation source. Lives in the graph as a control-domain node.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Modulator {
+    pub id: NodeId,
+    pub name: String,
+    pub pos: [f32; 2],
+    pub kind: ModKind,
+    /// Beat of the last manual trigger. Not saved: a performance event, not a setting.
+    #[serde(skip)]
+    pub fired_at: Option<f64>,
+}
+
+impl Modulator {
+    /// Output at `clock`: -1..1 when bipolar, otherwise 0..1. `band_levels` holds the current
+    /// 0..1 level of each audio-band modulator.
+    pub fn value(&self, clock: Clock, band_levels: &HashMap<NodeId, f32>) -> f32 {
+        let unipolar = match &self.kind {
+            ModKind::Lfo(l) => l.shape.at(l.rate.cycles(clock) + l.phase as f64),
+            ModKind::Envelope(e) => {
+                let since = match e.trigger {
+                    Trigger::Every(n) => clock.beat.rem_euclid(n.max(1e-3) as f64),
+                    Trigger::Manual => match self.fired_at {
+                        Some(at) => clock.beat - at,
+                        None => return 0.0,
+                    },
+                };
+                e.level(since)
+            }
+            ModKind::Steps(s) => {
+                if s.values.is_empty() {
+                    0.0
+                } else {
+                    let i = (clock.beat / s.rate.max(1e-3) as f64).floor() as i64;
+                    s.values[i.rem_euclid(s.values.len() as i64) as usize]
+                }
+            }
+            ModKind::Random(r) => {
+                let c = r.rate.cycles(clock);
+                let (i, f) = (c.floor() as i64, c.fract() as f32);
+                let t = if r.smooth <= 0.0 { 1.0 } else { smoothstep((f / r.smooth).min(1.0)) };
+                let (a, b) = (hash(self.id, i - 1), hash(self.id, i));
+                a + (b - a) * t
+            }
+            ModKind::AudioBand(_) => band_levels.get(&self.id).copied().unwrap_or(0.0),
+        };
+        if self.kind.bipolar() { unipolar * 2.0 - 1.0 } else { unipolar }
+    }
+
+    /// The span of beats the node's plot shows, and where in it `clock` is (0..1). Plots are
+    /// aligned to the modulator's own cycle so the shape stands still and a playhead moves.
+    pub fn plot_window(&self, clock: Clock, tempo: Tempo) -> Option<(f64, f64)> {
+        let span = match &self.kind {
+            ModKind::Lfo(l) => match l.rate {
+                Rate::Beats(b) => 2.0 * b as f64,
+                Rate::Hz(hz) => 2.0 / hz.max(0.01) as f64 * tempo.bpm / 60.0,
+            },
+            ModKind::Envelope(e) => match e.trigger {
+                Trigger::Every(n) => n as f64,
+                Trigger::Manual => {
+                    let len = (e.length() * 1.25).max(0.25) as f64;
+                    let start = self.fired_at.unwrap_or(clock.beat - len);
+                    return Some((start, len));
+                }
+            },
+            ModKind::Steps(s) => s.values.len().max(1) as f64 * s.rate as f64,
+            ModKind::Random(r) => match r.rate {
+                Rate::Beats(b) => 8.0 * b as f64,
+                Rate::Hz(hz) => 8.0 / hz.max(0.01) as f64 * tempo.bpm / 60.0,
+            },
+            ModKind::AudioBand(_) => return None,
+        };
+        let span = span.max(1e-3);
+        Some(((clock.beat / span).floor() * span, span))
+    }
+
+    /// `n` samples across the plot window (outputs mapped to 0..1) and the playhead (0..1).
+    pub fn plot(&self, clock: Clock, tempo: Tempo, n: usize) -> Option<(Vec<f32>, f32)> {
+        let (start, span) = self.plot_window(clock, tempo)?;
+        let bipolar = self.kind.bipolar();
+        let empty = HashMap::new();
+        let samples = (0..n)
+            .map(|i| {
+                let beat = start + span * i as f64 / (n - 1).max(1) as f64;
+                let v = self.value(clock.at_beat(beat, tempo.bpm), &empty);
+                if bipolar { v * 0.5 + 0.5 } else { v }
+            })
+            .collect();
+        Some((samples, ((clock.beat - start) / span).clamp(0.0, 1.0) as f32))
+    }
+}
+
+/// A modulator feeding a param. `depth` is a fraction of the param's range (-1..1).
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct ModRoute {
+    pub source: NodeId,
+    pub depth: f32,
+    /// Which component of a `vec2` param it moves.
+    #[serde(default)]
+    pub axis: usize,
+}
+
+/// A param's value after modulation, in its own units: the base value plus every route's
+/// contribution, clamped to the range.
+pub fn modulated(p: &Param, outputs: &HashMap<NodeId, f32>) -> [f32; 2] {
+    if p.mods.is_empty() {
+        return p.value;
+    }
+    let mut t = [p.normalized(0), p.normalized(1)];
+    for route in &p.mods {
+        if let Some(v) = outputs.get(&route.source) {
+            t[route.axis.min(1)] += route.depth * v;
+        }
+    }
+    t.map(|t| p.min + (p.max - p.min) * t.clamp(0.0, 1.0))
+}
+
+/// Evaluates every modulator, then every param. Returns the final uniform values by name and
+/// each modulator's output.
+pub fn evaluate(
+    params: &[Param],
+    modulators: &[Modulator],
+    clock: Clock,
+    band_levels: &HashMap<NodeId, f32>,
+) -> (HashMap<String, [f32; 2]>, HashMap<NodeId, f32>) {
+    let outputs: HashMap<NodeId, f32> =
+        modulators.iter().map(|m| (m.id, m.value(clock, band_levels))).collect();
+    let values = params.iter().map(|p| (p.name.clone(), modulated(p, &outputs))).collect();
+    (values, outputs)
+}
+
+fn smoothstep(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Deterministic 0..1 noise for step `i` of modulator `seed` (splitmix64).
+fn hash(seed: u64, i: i64) -> f32 {
+    let mut z = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (i as u64).wrapping_add(0x632B_E59B_D9B4_E019);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    (z >> 40) as f32 / (1u64 << 24) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::{ControlKind, Graph, Scope};
+
+    fn modulator(kind: ModKind) -> Modulator {
+        Modulator { id: 7, name: "m".into(), pos: [0.0; 2], kind, fired_at: None }
+    }
+
+    fn at(beat: f64) -> Clock {
+        Clock { beat, seconds: beat * 0.5 }
+    }
+
+    #[test]
+    fn synced_lfo_follows_beats() {
+        let m = modulator(ModKind::Lfo(Lfo { shape: Shape::Saw, rate: Rate::Beats(4.0), phase: 0.0, bipolar: false }));
+        let none = HashMap::new();
+        assert!((m.value(at(0.0), &none) - 0.0).abs() < 1e-6);
+        assert!((m.value(at(2.0), &none) - 0.5).abs() < 1e-6);
+        assert!((m.value(at(5.0), &none) - 0.25).abs() < 1e-6);
+        // Bipolar maps 0..1 to -1..1.
+        let mut bi = m.clone();
+        if let ModKind::Lfo(l) = &mut bi.kind {
+            l.bipolar = true;
+        }
+        assert!((bi.value(at(0.0), &none) + 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn free_lfo_follows_seconds() {
+        let m = modulator(ModKind::Lfo(Lfo { shape: Shape::Square, rate: Rate::Hz(1.0), phase: 0.0, bipolar: false }));
+        let none = HashMap::new();
+        assert_eq!(m.value(Clock { beat: 0.0, seconds: 0.25 }, &none), 1.0);
+        assert_eq!(m.value(Clock { beat: 0.0, seconds: 0.75 }, &none), 0.0);
+    }
+
+    #[test]
+    fn envelope_shape() {
+        let e = Envelope { trigger: Trigger::Every(4.0), attack: 1.0, decay: 1.0, sustain: 0.5, hold: 3.0, release: 1.0 };
+        assert_eq!(e.level(0.5), 0.5);
+        assert_eq!(e.level(1.5), 0.75);
+        assert_eq!(e.level(2.5), 0.5);
+        assert_eq!(e.level(3.5), 0.25);
+        assert_eq!(e.level(5.0), 0.0);
+        // A gate shorter than the attack releases from where it got to.
+        let short = Envelope { hold: 0.5, ..e.clone() };
+        assert_eq!(short.level(1.0), 0.25);
+        // Retriggers every 4 beats.
+        let m = modulator(ModKind::Envelope(e));
+        assert_eq!(m.value(at(4.5), &HashMap::new()), 0.5);
+    }
+
+    #[test]
+    fn manual_envelope_waits_for_fire() {
+        let mut m = modulator(ModKind::Envelope(Envelope {
+            trigger: Trigger::Manual, attack: 0.0, decay: 0.0, sustain: 1.0, hold: 1.0, release: 1.0,
+        }));
+        assert_eq!(m.value(at(3.0), &HashMap::new()), 0.0);
+        m.fired_at = Some(2.5);
+        assert_eq!(m.value(at(3.0), &HashMap::new()), 1.0);
+        assert_eq!(m.value(at(4.0), &HashMap::new()), 0.5);
+    }
+
+    #[test]
+    fn steps_and_random_are_deterministic() {
+        let s = modulator(ModKind::Steps(Steps { values: vec![0.1, 0.2, 0.3], rate: 0.5, bipolar: false }));
+        let none = HashMap::new();
+        assert_eq!(s.value(at(0.6), &none), 0.2);
+        assert_eq!(s.value(at(1.6), &none), 0.1); // step 3 wraps to 0
+        let r = modulator(ModKind::Random(Random { rate: Rate::Beats(1.0), smooth: 0.0, bipolar: false }));
+        let a = r.value(at(3.2), &none);
+        assert_eq!(a, r.value(at(3.9), &none), "holds within a step");
+        assert_eq!(a, r.clone().value(at(3.2), &none), "same every run");
+        assert!((0.0..=1.0).contains(&a));
+        let distinct: std::collections::HashSet<u32> =
+            (0..32).map(|i| r.value(at(i as f64), &none).to_bits()).collect();
+        assert!(distinct.len() > 28);
+    }
+
+    #[test]
+    fn routes_add_and_clamp() {
+        let mut g = Graph::default();
+        let id = g.add_param(ControlKind::Slider, Scope::All);
+        let p = g.param_mut(id).unwrap();
+        [p.min, p.max] = [0.0, 10.0];
+        p.value = [5.0, 0.0];
+        p.mods = vec![
+            ModRoute { source: 1, depth: 0.5, axis: 0 },
+            ModRoute { source: 2, depth: -0.25, axis: 0 },
+        ];
+        let p = g.param(id).unwrap().clone();
+        let out = |a: f32, b: f32| modulated(&p, &HashMap::from([(1, a), (2, b)]))[0];
+        assert!((out(0.0, 0.0) - 5.0).abs() < 1e-5);
+        assert!((out(0.5, 0.0) - 7.5).abs() < 1e-5);
+        assert!((out(0.5, 1.0) - 5.0).abs() < 1e-5);
+        assert_eq!(out(1.0, -1.0), 10.0);
+    }
+
+    #[test]
+    fn position_and_labels() {
+        assert_eq!(Clock { beat: 0.0, seconds: 0.0 }.position(4), "1.1.1");
+        assert_eq!(Clock { beat: 5.3, seconds: 0.0 }.position(4), "2.2.2");
+        assert_eq!(beats_label(0.25, 4), "1/16");
+        assert_eq!(beats_label(1.0, 4), "1/4");
+        assert_eq!(beats_label(4.0, 4), "1 bar");
+        assert_eq!(beats_label(8.0, 4), "2 bars");
+        assert_eq!(beats_label(3.0, 4), "3 beats");
+        assert_eq!(Rate::Beats(1.0).toggled(120.0), Rate::Hz(2.0));
+        assert_eq!(Rate::Hz(2.0).toggled(120.0), Rate::Beats(1.0));
+    }
+
+    #[test]
+    fn plot_is_aligned_to_the_cycle() {
+        let m = modulator(ModKind::Lfo(Lfo { shape: Shape::Saw, rate: Rate::Beats(2.0), phase: 0.0, bipolar: false }));
+        let (samples, head) = m.plot(at(5.0), Tempo::default(), 5).unwrap();
+        // Window is beats 4..8 (two cycles); beat 5 is a quarter of the way in.
+        assert!((head - 0.25).abs() < 1e-6);
+        assert!((samples[1] - 0.5).abs() < 1e-5);
+    }
+}

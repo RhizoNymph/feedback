@@ -1,0 +1,796 @@
+//! Modulator nodes in the graph: their live plots and settings, and routing their outputs
+//! onto controls (drag the output port onto a control card).
+
+use crate::audio::BAND_PRESETS;
+use crate::graph::Param;
+use crate::modulation::{
+    Clock, Lfo, ModKind, Modulator, Random, Rate, Shape, Trigger, beats_label, nearest_sync,
+};
+
+use super::*;
+
+/// Control-domain wires, ports and highlights.
+pub(super) const MOD_COLOR: u32 = 0x3dd6b5;
+const PLOT_H: f32 = 44.0;
+const PLOT_SAMPLES: usize = 96;
+/// Manual, then retrigger every N beats.
+const ENVELOPE_TRIGGERS: [Option<f32>; 7] =
+    [None, Some(0.5), Some(1.0), Some(2.0), Some(4.0), Some(8.0), Some(16.0)];
+
+/// A numeric modulator setting, changed by dragging its chip sideways.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum ModField {
+    Rate,
+    Phase,
+    Attack,
+    Decay,
+    Sustain,
+    Hold,
+    Release,
+    StepRate,
+    StepCount,
+    Smooth,
+    Low,
+    High,
+    Gain,
+    Smoothing,
+}
+
+fn rate_value(r: Rate) -> f32 {
+    match r {
+        Rate::Beats(b) => b,
+        Rate::Hz(hz) => hz,
+    }
+}
+
+fn rate_of(kind: &ModKind) -> Option<Rate> {
+    match kind {
+        ModKind::Lfo(l) => Some(l.rate),
+        ModKind::Random(r) => Some(r.rate),
+        _ => None,
+    }
+}
+
+impl ModField {
+    fn get(self, kind: &ModKind) -> Option<f32> {
+        use ModField as F;
+        Some(match (kind, self) {
+            (ModKind::Lfo(l), F::Rate) => rate_value(l.rate),
+            (ModKind::Lfo(l), F::Phase) => l.phase,
+            (ModKind::Random(r), F::Rate) => rate_value(r.rate),
+            (ModKind::Random(r), F::Smooth) => r.smooth,
+            (ModKind::Envelope(e), F::Attack) => e.attack,
+            (ModKind::Envelope(e), F::Decay) => e.decay,
+            (ModKind::Envelope(e), F::Sustain) => e.sustain,
+            (ModKind::Envelope(e), F::Hold) => e.hold,
+            (ModKind::Envelope(e), F::Release) => e.release,
+            (ModKind::Steps(s), F::StepRate) => s.rate,
+            (ModKind::Steps(s), F::StepCount) => s.values.len() as f32,
+            (ModKind::AudioBand(b), F::Low) => b.low_hz,
+            (ModKind::AudioBand(b), F::High) => b.high_hz,
+            (ModKind::AudioBand(b), F::Gain) => b.gain,
+            (ModKind::AudioBand(b), F::Smoothing) => b.smoothing,
+            _ => return None,
+        })
+    }
+
+    fn set(self, kind: &mut ModKind, v: f32) {
+        use ModField as F;
+        let set_rate = |r: &mut Rate| {
+            *r = match *r {
+                Rate::Beats(_) => Rate::Beats(v),
+                Rate::Hz(_) => Rate::Hz(v),
+            }
+        };
+        match (kind, self) {
+            (ModKind::Lfo(l), F::Rate) => set_rate(&mut l.rate),
+            (ModKind::Lfo(l), F::Phase) => l.phase = v,
+            (ModKind::Random(r), F::Rate) => set_rate(&mut r.rate),
+            (ModKind::Random(r), F::Smooth) => r.smooth = v,
+            (ModKind::Envelope(e), F::Attack) => e.attack = v,
+            (ModKind::Envelope(e), F::Decay) => e.decay = v,
+            (ModKind::Envelope(e), F::Sustain) => e.sustain = v,
+            (ModKind::Envelope(e), F::Hold) => e.hold = v,
+            (ModKind::Envelope(e), F::Release) => e.release = v,
+            (ModKind::Steps(s), F::StepRate) => s.rate = v,
+            (ModKind::Steps(s), F::StepCount) => s.values.resize(v as usize, 0.0),
+            (ModKind::AudioBand(b), F::Low) => b.low_hz = v.min(b.high_hz - 1.0),
+            (ModKind::AudioBand(b), F::High) => b.high_hz = v.max(b.low_hz + 1.0),
+            (ModKind::AudioBand(b), F::Gain) => b.gain = v,
+            (ModKind::AudioBand(b), F::Smoothing) => b.smoothing = v,
+            _ => {}
+        }
+    }
+
+    /// The value after dragging `dx` pixels right from `start`.
+    fn dragged(self, kind: &ModKind, start: f32, dx: f32) -> f32 {
+        use ModField as F;
+        // Exponential: `per_double` pixels doubles the value.
+        let log = |per_double: f32, lo: f32, hi: f32| {
+            (start.max(lo) * 2f32.powf(dx / per_double)).clamp(lo, hi)
+        };
+        let free = matches!(rate_of(kind), Some(Rate::Hz(_)));
+        match self {
+            F::Rate if free => log(60.0, 0.01, 40.0),
+            F::Rate | F::StepRate => nearest_sync(log(30.0, 0.125, 128.0)),
+            F::Phase | F::Sustain | F::Smooth => (start + dx / 150.0).clamp(0.0, 1.0),
+            F::Smoothing => (start + dx / 150.0).clamp(0.0, 0.995),
+            F::Attack | F::Decay => {
+                let v = log(40.0, 0.01, 32.0);
+                // Dragging all the way down reaches a true zero (an instant attack).
+                if v <= 0.0101 { 0.0 } else { v }
+            }
+            F::Hold | F::Release => log(40.0, 0.01, 32.0),
+            F::StepCount => (start + dx / 12.0).round().clamp(2.0, 32.0),
+            F::Low | F::High => log(40.0, 20.0, 20_000.0),
+            F::Gain => (start + dx / 50.0).clamp(0.0, 8.0),
+        }
+    }
+
+    fn label(self, kind: &ModKind, beats_per_bar: u32) -> String {
+        use ModField as F;
+        let v = self.get(kind).unwrap_or(0.0);
+        let num = |v: f32| {
+            let s = format!("{v:.2}");
+            s.trim_end_matches('0').trim_end_matches('.').to_string()
+        };
+        let hz = |v: f32| if v >= 1000.0 { format!("{:.1}k", v / 1000.0) } else { format!("{v:.0}") };
+        match self {
+            F::Rate => rate_of(kind).map_or_else(String::new, |r| r.label(beats_per_bar)),
+            F::StepRate => format!("{} each", beats_label(v, beats_per_bar)),
+            F::Phase => format!("phase {:.0}°", v * 360.0),
+            F::Attack => format!("A {}", num(v)),
+            F::Decay => format!("D {}", num(v)),
+            F::Sustain => format!("S {}", num(v)),
+            F::Hold => format!("H {}", num(v)),
+            F::Release => format!("R {}", num(v)),
+            F::StepCount => format!("{v} steps"),
+            F::Smooth => format!("glide {:.0}%", v * 100.0),
+            F::Low => format!("{} Hz", hz(v)),
+            F::High => format!("{} Hz", hz(v)),
+            F::Gain => format!("gain {v:.1}"),
+            F::Smoothing => format!("smooth {v:.2}"),
+        }
+    }
+}
+
+/// What a modulator node's plot shows.
+enum Plot {
+    /// The output over the node's cycle (0..1, already mapped from bipolar), with a playhead.
+    Curve { samples: Vec<f32>, head: f32, bipolar: bool },
+    /// Step values, current step highlighted.
+    Bars { values: Vec<f32>, current: usize },
+    /// A live level (audio band).
+    Level(f32),
+}
+
+impl FeedbackApp {
+    /// The transport right now, between frames.
+    fn clock_now(&self) -> Clock {
+        let seconds = if self.playing { self.clock_at.elapsed().as_secs_f64() } else { 0.0 };
+        Clock { beat: self.beat_now(), seconds: self.clock.seconds + seconds }
+    }
+
+    pub(super) fn add_modulator(&mut self, index: usize, cx: &mut Context<Self>) {
+        let bounds = self.graph_bounds.get();
+        let pos = [
+            f32::from(bounds.size.width) / 2.0 - f32::from(self.pan.x) - NODE_W / 2.0,
+            f32::from(bounds.size.height) / 2.0 - f32::from(self.pan.y),
+        ];
+        let id = self.graph.add_modulator(ModKind::new(index), pos);
+        self.selection = BTreeSet::from([id]);
+        let name = self.graph.modulator(id).map(|m| m.name.clone()).unwrap_or_default();
+        self.status = Some(format!("added {name}; drag its ● output onto a control to route it").into());
+        self.push_scene();
+        cx.notify();
+    }
+
+    pub(super) fn delete_modulator(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        self.graph.remove_modulator(id);
+        self.selection.remove(&id);
+        self.mod_band_levels.remove(&id);
+        if self.hover_mod == Some(id) {
+            self.hover_mod = None;
+        }
+        self.push_scene();
+        cx.notify();
+    }
+
+    fn edit_mod(&mut self, id: NodeId, cx: &mut Context<Self>, f: impl FnOnce(&mut Modulator)) {
+        if let Some(m) = self.graph.modulator_mut(id) {
+            f(m);
+            self.push_scene();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn drag_mod_field(&mut self, id: NodeId, field: ModField, start: f32, dx: f32) {
+        if let Some(m) = self.graph.modulator_mut(id) {
+            let v = field.dragged(&m.kind, start, dx);
+            field.set(&mut m.kind, v);
+        }
+    }
+
+    /// Sets the step under the pointer to the pointer's height.
+    pub(super) fn edit_steps(&mut self, id: NodeId, position: Point<Pixels>) {
+        let Some(b) = self.mod_plot_bounds.borrow().get(&id).copied() else { return };
+        let x = f32::from(position.x - b.origin.x) / f32::from(b.size.width).max(1.0);
+        let y = f32::from(position.y - b.origin.y) / f32::from(b.size.height).max(1.0);
+        if let Some(ModKind::Steps(s)) = self.graph.modulator_mut(id).map(|m| &mut m.kind) {
+            let n = s.values.len();
+            if n > 0 {
+                let i = ((x * n as f32).floor() as isize).clamp(0, n as isize - 1) as usize;
+                s.values[i] = (1.0 - y).clamp(0.0, 1.0);
+            }
+        }
+    }
+
+    /// Port centre in graph-local coordinates.
+    fn mod_port_pos(&self, id: NodeId) -> Option<Point<Pixels>> {
+        let m = self.graph.modulator(id)?;
+        Some(point(px(m.pos[0] + NODE_W), px(m.pos[1] + HEADER_H + PLOT_H / 2.0)) + self.pan)
+    }
+
+    /// Finishes a modulation wire dropped on a control card.
+    pub(super) fn drop_mod_wire(&mut self, param: ParamId, cx: &mut Context<Self>) {
+        let Some(Drag::ModWire { from, .. }) = self.drag else { return };
+        self.drag = None;
+        let source = self.graph.modulator(from).map(|m| m.name.clone()).unwrap_or_default();
+        let target = self.graph.param(param).map(|p| p.name.clone()).unwrap_or_default();
+        self.status = Some(if self.graph.add_route(from, param, 0) {
+            format!("{source} → {target}; drag the chip on the control sideways to set depth").into()
+        } else {
+            format!("{source} already modulates {target}").into()
+        });
+        self.push_scene();
+        cx.notify();
+    }
+
+    fn plot_for(&self, m: &Modulator) -> Plot {
+        let clock = self.clock_now();
+        match &m.kind {
+            ModKind::AudioBand(_) => Plot::Level(self.mod_band_levels.get(&m.id).copied().unwrap_or(0.0)),
+            ModKind::Steps(s) => Plot::Bars {
+                values: s.values.clone(),
+                current: (clock.beat / s.rate.max(1e-3) as f64).floor().rem_euclid(s.values.len().max(1) as f64)
+                    as usize,
+            },
+            _ => match m.plot(clock, self.graph.tempo, PLOT_SAMPLES) {
+                Some((samples, head)) => Plot::Curve { samples, head, bipolar: m.kind.bipolar() },
+                None => Plot::Level(0.0),
+            },
+        }
+    }
+
+    pub(super) fn render_modulator(&self, id: NodeId, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let m = self.graph.modulator(id).unwrap();
+        let selected = self.selection.contains(&id);
+        let feeds_hovered = self
+            .hover_param
+            .and_then(|p| self.graph.param(p))
+            .is_some_and(|p| p.mods.iter().any(|r| r.source == id));
+        let border = if feeds_hovered || self.hover_mod == Some(id) {
+            MOD_COLOR
+        } else if selected {
+            colors::ACCENT
+        } else {
+            colors::BORDER
+        };
+        let pos = point(px(m.pos[0]), px(m.pos[1])) + self.pan;
+        let targets = self.graph.params.iter().filter(|p| p.mods.iter().any(|r| r.source == id)).count();
+        let plot = self.plot_for(m);
+        let editing_steps = matches!(m.kind, ModKind::Steps(_));
+        let plot_bounds = self.mod_plot_bounds.clone();
+
+        let header = div()
+            .h(px(HEADER_H))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_sm()
+            .child(div().size(px(8.)).rounded_full().bg(rgb(MOD_COLOR)))
+            .child(div().child(m.name.clone()))
+            .child(div().flex_1().text_xs().text_color(rgb(colors::MUTED)).child(m.kind.label()))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(if targets > 0 { MOD_COLOR } else { colors::MUTED }))
+                    .child(if targets > 0 { format!("→ {targets}") } else { "unrouted".into() }),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("mod-del-{id}")))
+                    .px_1()
+                    .rounded_sm()
+                    .text_xs()
+                    .cursor_pointer()
+                    .text_color(rgb(colors::MUTED))
+                    .hover(|s| s.text_color(rgb(colors::TEXT)).bg(rgb(colors::BORDER)))
+                    .child("×")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.delete_modulator(id, cx);
+                        }),
+                    ),
+            );
+
+        let plot_el = div()
+            .relative()
+            .h(px(PLOT_H))
+            .mx_2()
+            .rounded_sm()
+            .bg(rgb(colors::BG))
+            .when(editing_steps, |d| {
+                d.cursor_pointer().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.drag = Some(Drag::Steps { id });
+                        this.edit_steps(id, ev.position);
+                        this.push_scene();
+                        cx.notify();
+                    }),
+                )
+            })
+            .child(
+                canvas(
+                    move |b, _, _| {
+                        plot_bounds.borrow_mut().insert(id, b);
+                    },
+                    move |b, (), window, _| paint_plot(window, b, &plot),
+                )
+                .absolute()
+                .size_full(),
+            );
+
+        div()
+            .id(SharedString::from(format!("mod-{id}")))
+            .absolute()
+            .left(pos.x)
+            .top(pos.y)
+            .w(px(NODE_W))
+            .child(
+                div()
+                    .rounded_md()
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(rgb(border))
+                    .bg(rgb(0x232a2b))
+                    .shadow_md()
+                    .pb_1()
+                    .child(header)
+                    .child(plot_el)
+                    .child(
+                        div()
+                            .px_2()
+                            .pt_1()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .children(self.mod_settings(m, cx)),
+                    ),
+            )
+            .child(
+                port_dot(MOD_COLOR, targets > 0)
+                    .left(px(NODE_W - PORT / 2.0))
+                    .top(px(HEADER_H + PLOT_H / 2.0 - PORT / 2.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.drag = Some(Drag::ModWire { from: id, mouse: ev.position });
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.hover_mod = Some(id);
+                } else if this.hover_mod == Some(id) {
+                    this.hover_mod = None;
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if ev.modifiers.control || ev.modifiers.shift {
+                        if !this.selection.remove(&id) {
+                            this.selection.insert(id);
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    this.selection = BTreeSet::from([id]);
+                    let local = this.local(ev.position);
+                    let node_pos = this
+                        .graph
+                        .modulator(id)
+                        .map(|m| point(px(m.pos[0]), px(m.pos[1])) + this.pan)
+                        .unwrap_or_default();
+                    this.drag = Some(Drag::ModNode { id, grab: local - node_pos });
+                    cx.notify();
+                }),
+            )
+    }
+
+    /// The setting chips for one modulator.
+    fn mod_settings(&self, m: &Modulator, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let id = m.id;
+        let bpb = self.graph.tempo.beats_per_bar;
+        let bpm = self.graph.tempo.bpm;
+        let field = |f: ModField, cx: &mut Context<Self>| {
+            let start = f.get(&m.kind).unwrap_or(0.0);
+            let dragging = matches!(self.drag, Some(Drag::ModField { id: d, field, .. }) if d == id && field == f);
+            chip(format!("mod-{id}-{}", f as u8), f.label(&m.kind, bpb), dragging)
+                .cursor_ew_resize()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.drag = Some(Drag::ModField { id, field: f, start_x: ev.position.x, start });
+                        cx.notify();
+                    }),
+                )
+                .into_any_element()
+        };
+        let toggle = |key: &str, label: String, on: bool, cx: &mut Context<Self>, f: Box<dyn Fn(&mut Modulator)>| {
+            chip(format!("mod-{id}-{key}"), label, on)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.edit_mod(id, cx, |m| f(m));
+                    }),
+                )
+                .into_any_element()
+        };
+        let polarity = |bipolar: bool, cx: &mut Context<Self>| {
+            toggle(
+                "pol",
+                if bipolar { "±1".into() } else { "0–1".into() },
+                false,
+                cx,
+                Box::new(|m| match &mut m.kind {
+                    ModKind::Lfo(l) => l.bipolar = !l.bipolar,
+                    ModKind::Steps(s) => s.bipolar = !s.bipolar,
+                    ModKind::Random(r) => r.bipolar = !r.bipolar,
+                    _ => {}
+                }),
+            )
+        };
+        let sync = |rate: Rate, cx: &mut Context<Self>| {
+            toggle(
+                "sync",
+                if matches!(rate, Rate::Beats(_)) { "sync".into() } else { "free".into() },
+                matches!(rate, Rate::Beats(_)),
+                cx,
+                Box::new(move |m| match &mut m.kind {
+                    ModKind::Lfo(Lfo { rate, .. }) | ModKind::Random(Random { rate, .. }) => {
+                        *rate = rate.toggled(bpm)
+                    }
+                    _ => {}
+                }),
+            )
+        };
+
+        match &m.kind {
+            ModKind::Lfo(l) => vec![
+                toggle(
+                    "shape",
+                    l.shape.label().into(),
+                    false,
+                    cx,
+                    Box::new(|m| {
+                        if let ModKind::Lfo(l) = &mut m.kind {
+                            let i = Shape::ALL.iter().position(|s| *s == l.shape).unwrap_or(0);
+                            l.shape = Shape::ALL[(i + 1) % Shape::ALL.len()];
+                        }
+                    }),
+                ),
+                field(ModField::Rate, cx),
+                sync(l.rate, cx),
+                field(ModField::Phase, cx),
+                polarity(l.bipolar, cx),
+            ],
+            ModKind::Envelope(e) => {
+                let trigger = match e.trigger {
+                    Trigger::Manual => "manual".to_string(),
+                    Trigger::Every(n) => format!("every {}", beats_label(n, bpb)),
+                };
+                let mut chips = vec![toggle(
+                    "trig",
+                    trigger,
+                    false,
+                    cx,
+                    Box::new(|m| {
+                        if let ModKind::Envelope(e) = &mut m.kind {
+                            let current = match e.trigger {
+                                Trigger::Manual => None,
+                                Trigger::Every(n) => Some(n),
+                            };
+                            let i = ENVELOPE_TRIGGERS.iter().position(|t| *t == current).unwrap_or(0);
+                            e.trigger = match ENVELOPE_TRIGGERS[(i + 1) % ENVELOPE_TRIGGERS.len()] {
+                                None => Trigger::Manual,
+                                Some(n) => Trigger::Every(n),
+                            };
+                        }
+                    }),
+                )];
+                if e.trigger == Trigger::Manual {
+                    chips.push(
+                        chip(format!("mod-{id}-fire"), "FIRE".into(), true)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let beat = this.beat_now();
+                                    this.edit_mod(id, cx, |m| m.fired_at = Some(beat));
+                                }),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                chips.extend(
+                    [ModField::Attack, ModField::Decay, ModField::Sustain, ModField::Hold, ModField::Release]
+                        .map(|f| field(f, cx)),
+                );
+                chips
+            }
+            ModKind::Steps(s) => vec![
+                field(ModField::StepCount, cx),
+                field(ModField::StepRate, cx),
+                polarity(s.bipolar, cx),
+            ],
+            ModKind::Random(r) => vec![
+                field(ModField::Rate, cx),
+                sync(r.rate, cx),
+                field(ModField::Smooth, cx),
+                polarity(r.bipolar, cx),
+            ],
+            ModKind::AudioBand(b) => {
+                let preset = BAND_PRESETS
+                    .iter()
+                    .position(|(_, p)| p.low_hz == b.low_hz && p.high_hz == b.high_hz);
+                vec![
+                    toggle(
+                        "preset",
+                        preset.map_or("custom", |i| BAND_PRESETS[i].0).into(),
+                        false,
+                        cx,
+                        Box::new(move |m| {
+                            if let ModKind::AudioBand(b) = &mut m.kind {
+                                let next = BAND_PRESETS[preset.map_or(0, |i| (i + 1) % BAND_PRESETS.len())].1;
+                                *b = next;
+                            }
+                        }),
+                    ),
+                    field(ModField::Low, cx),
+                    field(ModField::High, cx),
+                    field(ModField::Gain, cx),
+                    field(ModField::Smoothing, cx),
+                ]
+            }
+        }
+    }
+
+    pub(super) fn render_view_chips(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let views = [(GraphView::All, "ALL"), (GraphView::Visual, "VISUAL"), (GraphView::Audio, "AUDIO")];
+        div()
+            .absolute()
+            .top_2()
+            .left_3()
+            .flex()
+            .gap_1()
+            .children(views.map(|(view, label)| {
+                chip(format!("view-{label}"), label.into(), self.graph_view == view).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.graph_view = view;
+                        cx.notify();
+                    }),
+                )
+            }))
+    }
+
+    /// The modulation wire being dragged, drawn over everything so it can reach the
+    /// control bar.
+    pub(super) fn render_mod_wire(&self) -> Option<AnyElement> {
+        let Some(Drag::ModWire { from, mouse }) = self.drag else { return None };
+        let start = self.graph_bounds.get().origin + self.mod_port_pos(from)?;
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |_, (), window, _| {
+                    let mut path = PathBuilder::stroke(px(2.0));
+                    path.move_to(start);
+                    let reach = px((f32::from(mouse.y - start.y).abs() * 0.5).max(40.0));
+                    path.cubic_bezier_to(
+                        mouse,
+                        point(start.x + reach, start.y),
+                        point(mouse.x, mouse.y + reach),
+                    );
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, rgb(MOD_COLOR));
+                    }
+                },
+            )
+            .absolute()
+            .size_full()
+            .into_any_element(),
+        )
+    }
+
+    /// One chip per modulation route on a control card: drag sideways for depth, × removes.
+    pub(super) fn render_routes(&self, p: &Param, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if p.mods.is_empty() {
+            return None;
+        }
+        let param = p.id;
+        let xy = p.kind == ControlKind::XyPad;
+        let chips = p.mods.iter().enumerate().map(|(index, route)| {
+            let name = self.graph.modulator(route.source).map_or("?".into(), |m| m.name.clone());
+            let depth = route.depth;
+            let hot = self.hover_mod == Some(route.source);
+            div()
+                .flex()
+                .items_center()
+                .rounded_sm()
+                .bg(rgb(if hot { 0x1d4a42 } else { 0x1b3532 }))
+                .text_xs()
+                .text_color(rgb(MOD_COLOR))
+                .when(xy, |d| {
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("axis-{param}-{index}")))
+                            .px_1()
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(rgb(colors::TEXT)))
+                            .child(if route.axis == 0 { "x" } else { "y" })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(r) = this.graph.param_mut(param).and_then(|p| p.mods.get_mut(index)) {
+                                        r.axis = 1 - r.axis.min(1);
+                                    }
+                                    this.push_scene();
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                })
+                .child(
+                    div()
+                        .id(SharedString::from(format!("depth-{param}-{index}")))
+                        .px_1()
+                        .cursor_ew_resize()
+                        .whitespace_nowrap()
+                        .child(format!("{name} {:+.0}%", depth * 100.0))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                if ev.click_count >= 2 {
+                                    // Double-click flips the direction.
+                                    if let Some(r) = this.graph.param_mut(param).and_then(|p| p.mods.get_mut(index)) {
+                                        r.depth = -r.depth;
+                                    }
+                                    this.push_scene();
+                                } else {
+                                    this.drag = Some(Drag::Depth { param, index, start_x: ev.position.x, start: depth });
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("unroute-{param}-{index}")))
+                        .px_1()
+                        .cursor_pointer()
+                        .text_color(rgb(colors::MUTED))
+                        .hover(|s| s.text_color(rgb(colors::TEXT)))
+                        .child("×")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(p) = this.graph.param_mut(param) {
+                                    if index < p.mods.len() {
+                                        p.mods.remove(index);
+                                    }
+                                }
+                                this.push_scene();
+                                cx.notify();
+                            }),
+                        ),
+                )
+        });
+        Some(
+            div()
+                .h(px(18.))
+                .flex()
+                .gap_1()
+                .overflow_hidden()
+                .children(chips)
+                .into_any_element(),
+        )
+    }
+}
+
+fn chip(id: String, label: String, on: bool) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(id))
+        .px_1()
+        .rounded_sm()
+        .text_xs()
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .text_color(rgb(if on { MOD_COLOR } else { colors::TEXT }))
+        .bg(rgb(if on { 0x1b3532 } else { colors::BG }))
+        .hover(|s| s.bg(rgb(colors::BORDER)))
+        .child(label)
+}
+
+fn paint_plot(window: &mut Window, b: Bounds<Pixels>, plot: &Plot) {
+    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+    let at = |x: f32, y: f32| point(b.origin.x + px(x * w), b.origin.y + px((1.0 - y) * (h - 4.0) + 2.0));
+    match plot {
+        Plot::Curve { samples, head, bipolar } => {
+            if *bipolar {
+                window.paint_quad(fill(
+                    Bounds::new(at(0.0, 0.5), size(b.size.width, px(1.0))),
+                    rgb(colors::BORDER),
+                ));
+            }
+            let mut path = PathBuilder::stroke(px(1.5));
+            let n = samples.len().max(2) - 1;
+            for (i, v) in samples.iter().enumerate() {
+                let p = at(i as f32 / n as f32, *v);
+                if i == 0 { path.move_to(p) } else { path.line_to(p) }
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgb(MOD_COLOR));
+            }
+            window.paint_quad(fill(
+                Bounds::new(point(b.origin.x + px(head * w), b.origin.y), size(px(1.0), b.size.height)),
+                rgb(colors::TEXT),
+            ));
+            let i = ((head * n as f32).round() as usize).min(n);
+            let dot = at(*head, samples.get(i).copied().unwrap_or(0.0));
+            window.paint_quad(
+                fill(Bounds::new(dot - point(px(3.0), px(3.0)), size(px(6.0), px(6.0))), rgb(colors::TEXT))
+                    .corner_radii(px(3.0)),
+            );
+        }
+        Plot::Bars { values, current } => {
+            let n = values.len().max(1) as f32;
+            for (i, v) in values.iter().enumerate() {
+                let x0 = b.origin.x + px(i as f32 / n * w + 1.0);
+                let bar_h = (v * (h - 4.0)).max(1.0);
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(x0, b.origin.y + px(h - 2.0 - bar_h)),
+                        size(px((w / n - 2.0).max(1.0)), px(bar_h)),
+                    ),
+                    rgb(if i == *current { colors::TEXT } else { MOD_COLOR }),
+                ));
+            }
+        }
+        Plot::Level(level) => {
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(b.origin.x, b.origin.y + px(h * 0.3)),
+                    size(px(level.clamp(0.0, 1.0) * w), px(h * 0.4)),
+                ),
+                rgb(MOD_COLOR),
+            ));
+        }
+    }
+}

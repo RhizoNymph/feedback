@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use gpui_kit::RenderImage;
 use smallvec::smallvec;
 
-use crate::graph::{MAX_INPUTS, NodeId};
-use crate::graph::ParamType;
+use crate::graph::{MAX_INPUTS, NodeId, Param, ParamType};
+use crate::modulation::{self, Clock, Modulator, Tempo};
 use crate::shaders::{self, Globals, ParamDecl};
 
 mod export;
@@ -53,16 +53,30 @@ pub struct ViewRequest {
     pub cover: bool,
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct TransportState {
+    pub tempo: Tempo,
+    pub playing: bool,
+    /// Bumped by the UI to send the clock back to zero.
+    pub restart: u64,
+}
+
 /// What the UI wants rendered. Written by the UI, snapshotted by the render thread.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Scene {
     pub nodes: Vec<NodeDesc>,
     pub order: Vec<NodeId>,
     pub resolution: [u32; 2],
     pub preview_width: u32,
     pub views: HashMap<ViewSlot, ViewRequest>,
-    pub paused: bool,
-    /// Current value of every user param, by uniform name.
+    pub transport: TransportState,
+    /// Every user param with its base value and modulation routes.
+    pub params: Arc<[Param]>,
+    pub modulators: Arc<[Modulator]>,
+    /// Current 0..1 level of each audio-band modulator.
+    pub band_levels: HashMap<NodeId, f32>,
+    /// Final uniform values by name. Filled in by the renderer each frame (base value plus
+    /// modulation at that frame's clock); anything the UI puts here is overwritten.
     pub param_values: HashMap<String, [f32; 2]>,
     /// `AUDIO_TEXTURE_WIDTH` spectrum bytes followed by as many waveform bytes.
     pub audio: Option<Arc<[u8]>>,
@@ -75,6 +89,19 @@ pub struct Frame {
     pub compiled: Vec<(NodeId, u64, Result<(), String>)>,
     pub fps: f32,
     pub gpu_name: Arc<str>,
+    /// The transport position this frame was rendered at.
+    pub clock: Clock,
+    /// Uniform values after modulation, by name.
+    pub param_values: HashMap<String, [f32; 2]>,
+    pub mod_outputs: HashMap<NodeId, f32>,
+}
+
+/// Timing for one rendered frame.
+pub(crate) struct FrameTime {
+    pub dt: f32,
+    pub fps: f32,
+    pub clock: Clock,
+    pub tempo: Tempo,
 }
 
 pub struct RendererHandle {
@@ -320,8 +347,9 @@ impl Renderer {
         let frame_budget = Duration::from_secs_f64(1.0 / TARGET_FPS);
         let mut last = Instant::now();
         let mut fps = TARGET_FPS as f32;
-        // Time only advances while unpaused.
-        let mut time = 0.0f64;
+        // Advances only while the transport plays.
+        let mut clock = Clock::default();
+        let mut restart = 0;
 
         loop {
             // Exports and stills run to completion here; live rendering pauses meanwhile.
@@ -330,16 +358,29 @@ impl Renderer {
                 last = Instant::now();
             }
             let frame_start = Instant::now();
-            let scene = shared.lock().unwrap().clone();
+            let mut scene = shared.lock().unwrap().clone();
             let dt = (frame_start - last).as_secs_f64();
             last = frame_start;
-            if !scene.paused {
-                time += dt;
+            let transport = scene.transport;
+            if transport.restart != restart {
+                restart = transport.restart;
+                clock = Clock::default();
+            }
+            if transport.playing {
+                clock.seconds += dt;
+                clock.beat += dt * transport.tempo.bpm / 60.0;
             }
             fps = fps * 0.9 + (1.0 / dt.max(1e-4)) as f32 * 0.1;
 
+            let (values, mod_outputs) =
+                modulation::evaluate(&scene.params, &scene.modulators, clock, &scene.band_levels);
+            scene.param_values = values;
             let compiled = self.sync_nodes(&scene);
-            let frame = self.render(&scene, time as f32, dt as f32, fps, compiled);
+            let time = FrameTime { dt: dt as f32, fps, clock, tempo: transport.tempo };
+            let mut frame = self.render(&scene, &time, compiled);
+            frame.clock = clock;
+            frame.param_values = std::mem::take(&mut scene.param_values);
+            frame.mod_outputs = mod_outputs;
             if tx.send(frame).is_err() {
                 return; // UI is gone.
             }
@@ -488,9 +529,7 @@ impl Renderer {
     fn render(
         &mut self,
         scene: &Scene,
-        time: f32,
-        dt: f32,
-        fps: f32,
+        time: &FrameTime,
         compiled: Vec<(NodeId, u64, Result<(), String>)>,
     ) -> Frame {
         let res = scene.resolution;
@@ -499,9 +538,9 @@ impl Renderer {
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut nodes = std::mem::take(&mut self.nodes);
-        let rendered = self.encode_nodes(&mut nodes, scene, time, dt, fps, &mut encoder);
+        let rendered = self.encode_nodes(&mut nodes, scene, time, &mut encoder);
         self.nodes = nodes;
-        self.render_views(scene, res, rendered, encoder, compiled, fps)
+        self.render_views(scene, res, rendered, encoder, compiled, time.fps)
     }
 
     /// Encodes one pass per node, in `scene.order`, into `encoder`. Returns the nodes drawn.
@@ -509,9 +548,7 @@ impl Renderer {
         &self,
         nodes: &mut HashMap<NodeId, NodeGpu>,
         scene: &Scene,
-        time: f32,
-        dt: f32,
-        fps: f32,
+        time: &FrameTime,
         encoder: &mut wgpu::CommandEncoder,
     ) -> HashSet<NodeId> {
         let res = scene.resolution;
@@ -525,14 +562,18 @@ impl Renderer {
             let Some(node) = nodes.get(id) else { continue };
             let Some(pipeline) = &node.pipeline else { continue };
 
+            let beat = time.clock.beat as f32;
             let globals = Globals {
                 resolution: [res[0] as f32, res[1] as f32, 1.0],
-                time,
+                time: time.clock.seconds as f32,
                 mouse: [0.0; 4],
-                time_delta: dt,
+                time_delta: time.dt,
                 frame: node.frame,
-                frame_rate: fps,
-                _pad: 0.0,
+                frame_rate: time.fps,
+                bpm: time.tempo.bpm as f32,
+                beat,
+                bar: beat / time.tempo.beats_per_bar.max(1) as f32,
+                _pad: [0.0; 2],
             };
             self.queue.write_buffer(&node.uniforms, 0, bytemuck::bytes_of(&globals));
             if !node.params.is_empty() {
@@ -613,7 +654,7 @@ impl Renderer {
 
             let node = nodes.get_mut(id).unwrap();
             node.current = write_index;
-            if !scene.paused {
+            if scene.transport.playing {
                 node.frame += 1;
             }
             rendered.insert(*id);
@@ -692,6 +733,9 @@ impl Renderer {
             compiled,
             fps,
             gpu_name: self.gpu_name.clone(),
+            clock: Clock::default(),
+            param_values: HashMap::new(),
+            mod_outputs: HashMap::new(),
         }
     }
 }

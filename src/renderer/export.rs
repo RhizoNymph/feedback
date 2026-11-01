@@ -1,6 +1,7 @@
 //! Offline, deterministic export. Runs on the render thread with its own set of node textures,
 //! so the live graph is untouched. Time advances exactly `1/fps` per frame from zero, feedback
-//! history starts empty, and audio bands are re-analysed from the file at each frame's
+//! history starts empty, the transport starts at beat 0, modulators are evaluated at each
+//! frame's exact time, and audio bands are re-analysed from the file at each frame's
 //! timestamp, so the same project always exports the same frames.
 
 use std::io::{Read as _, Write as _};
@@ -12,7 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context as _, Result, anyhow, bail};
 
 use super::*;
-use crate::audio::{self, Analyzer, Band, FileAudio};
+use crate::audio::{self, Analyzer, FileAudio};
+use crate::modulation::ModKind;
 
 pub enum Command {
     Export(ExportJob),
@@ -27,10 +29,8 @@ pub struct ExportJob {
     pub resolution: [u32; 2],
     pub fps: u32,
     pub frames: u32,
-    /// Drives `iAudio` and the audio band controls, analysed per frame.
+    /// Drives `iAudio`, audio band controls and audio-band modulators, analysed per frame.
     pub audio: Option<FileAudio>,
-    /// Audio band controls: (uniform name, band, output min, output max).
-    pub bands: Vec<(String, Band, f32, f32)>,
     pub output: ExportOutput,
     pub cancel: Arc<AtomicBool>,
 }
@@ -72,7 +72,34 @@ impl Renderer {
         let fps = job.fps as f32;
         let mut scene = job.scene;
         scene.resolution = res;
-        scene.paused = false;
+        scene.transport.playing = true;
+        let tempo = scene.transport.tempo;
+        // Hand-fired envelopes were performance events; they aren't recorded yet, so an
+        // export starts with none.
+        let modulators: Vec<_> = scene
+            .modulators
+            .iter()
+            .cloned()
+            .map(|mut m| {
+                m.fired_at = None;
+                m
+            })
+            .collect();
+        let mut params = scene.params.to_vec();
+        // (index into `params` or `modulators`, is a modulator, smoothed level)
+        let mut bands: Vec<(usize, bool, f32)> = params
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.band.is_some())
+            .map(|(i, _)| (i, false, 0.0))
+            .chain(
+                modulators
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| matches!(m.kind, ModKind::AudioBand(_)))
+                    .map(|(i, _)| (i, true, 0.0)),
+            )
+            .collect();
 
         // A private node set: fresh textures (zeroed, so feedback starts empty), fresh compile.
         let mut nodes = HashMap::new();
@@ -86,10 +113,9 @@ impl Renderer {
         let mut target = None;
         let target = ensure_target(&self.device, entry(&mut target), res);
         let mut analyzer = Analyzer::new();
-        let mut levels = vec![0.0f32; job.bands.len()];
         if job.audio.is_none() {
-            // Without a file the controls keep their current values; `iAudio` stays as it
-            // was live (a mic snapshot) or silent.
+            // Without a file, audio-driven controls and modulators keep their current values;
+            // `iAudio` stays as it was live (a mic snapshot) or silent.
             self.write_audio(scene.audio.as_deref().unwrap_or(&audio::silent_texture(AUDIO_TEXTURE_WIDTH as usize)));
         }
 
@@ -101,16 +127,34 @@ impl Renderer {
             let time = frame as f32 / fps;
             if let Some(file) = &job.audio {
                 analyzer.analyze(&file.window_at(time), file.rate as f32, fps);
-                for ((name, band, min, max), level) in job.bands.iter().zip(&mut levels) {
-                    let target = (analyzer.band_level(band) * band.gain).clamp(0.0, 1.0);
-                    audio::follow(level, target, band, fps);
-                    scene.param_values.insert(name.clone(), [min + (max - min) * *level, 0.0]);
+                for (i, is_mod, level) in &mut bands {
+                    let band = if *is_mod {
+                        match &modulators[*i].kind {
+                            ModKind::AudioBand(b) => *b,
+                            _ => continue,
+                        }
+                    } else {
+                        params[*i].band.unwrap()
+                    };
+                    let target = (analyzer.band_level(&band) * band.gain).clamp(0.0, 1.0);
+                    audio::follow(level, target, &band, fps);
+                    if *is_mod {
+                        scene.band_levels.insert(modulators[*i].id, *level);
+                    } else {
+                        let p = &mut params[*i];
+                        p.value = [p.min + (p.max - p.min) * *level, 0.0];
+                    }
                 }
                 self.write_audio(&analyzer.texture_bytes(AUDIO_TEXTURE_WIDTH as usize));
             }
 
+            let seconds = frame as f64 / job.fps as f64;
+            let clock = Clock { beat: seconds * tempo.bpm / 60.0, seconds };
+            scene.param_values =
+                modulation::evaluate(&params, &modulators, clock, &scene.band_levels).0;
+            let frame_time = FrameTime { dt: 1.0 / fps, fps, clock, tempo };
             let mut encoder = self.device.create_command_encoder(&Default::default());
-            self.encode_nodes(&mut nodes, &scene, time, 1.0 / fps, fps, &mut encoder);
+            self.encode_nodes(&mut nodes, &scene, &frame_time, &mut encoder);
             let node = nodes.get(&job.node).ok_or_else(|| anyhow!("exported node is gone"))?;
             blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, &node.textures[node.current], target);
             let bgra = self.finish_readback(encoder, target);
@@ -292,10 +336,10 @@ mod tests {
             order: graph.render_order(),
             resolution: graph.resolution,
             preview_width: 64,
-            views: HashMap::new(),
-            paused: false,
-            param_values: graph.params.iter().map(|p| (p.name.clone(), p.value)).collect(),
-            audio: None,
+            transport: TransportState { tempo: graph.tempo, playing: true, restart: 0 },
+            params: graph.params.clone().into(),
+            modulators: graph.modulators.clone().into(),
+            ..Default::default()
         }
     }
 
@@ -321,7 +365,6 @@ mod tests {
                 fps: 30,
                 frames: 6,
                 audio: Some(tone()),
-                bands: vec![("speed".into(), audio::BAND_PRESETS[0].1, 0.0, 3.0)],
                 output: ExportOutput::PngSequence { dir: dir.to_path_buf() },
                 cancel: Arc::new(AtomicBool::new(false)),
             }))
@@ -339,11 +382,17 @@ mod tests {
         }
     }
 
-    /// Renders on the real GPU: the starter graph (with a self-feedback node and an audio
-    /// band driving `speed`) exported twice must produce identical, non-black frames.
+    /// Renders on the real GPU: the starter graph (with a self-feedback node, an LFO on
+    /// `aberration`, and an audio-band modulator plus an audio band control driving `speed`)
+    /// exported twice must produce identical, non-black frames.
     #[test]
     fn png_export_is_deterministic() {
-        let graph = Graph::starter();
+        let mut graph = Graph::starter();
+        let band = graph.add_modulator(ModKind::new(4), [0.0, 0.0]);
+        let speed = graph.params.iter().find(|p| p.name == "speed").unwrap().id;
+        graph.add_route(band, speed, 0);
+        let bass = graph.add_param(crate::graph::ControlKind::Audio, crate::graph::Scope::All);
+        assert!(graph.param(bass).unwrap().band.is_some());
         let scene = starter_scene(&graph);
         let handle = spawn(scene.clone());
         // Keep the live loop moving; it blocks until its frames are taken.
@@ -379,6 +428,67 @@ mod tests {
         let size = image::image_dimensions(&still).unwrap();
         assert_eq!([size.0, size.1], graph.resolution);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The transport uniforms and a modulated control reach the shader with the right values
+    /// (guards the std140 layout of `Globals` and the modulation path).
+    #[test]
+    fn transport_and_modulation_reach_the_shader() {
+        use crate::modulation::{Lfo, Rate, Shape};
+        let mut graph = Graph::default();
+        graph.resolution = [8, 8];
+        graph.tempo.bpm = 90.0;
+        graph.tempo.beats_per_bar = 3;
+        let node = graph.add_node(
+            "probe",
+            [0.0, 0.0],
+            "void mainImage(out vec4 c, in vec2 p) { c = vec4(fract(iBeat), wobble, iBar / 4.0, iBPM / 255.0); }",
+        );
+        let id = graph.add_param(crate::graph::ControlKind::Slider, crate::graph::Scope::All);
+        graph.param_mut(id).unwrap().name = "wobble".into();
+        graph.param_mut(id).unwrap().value = [0.0, 0.0];
+        let lfo = graph.add_modulator(
+            ModKind::Lfo(Lfo { shape: Shape::Saw, rate: Rate::Beats(2.0), phase: 0.0, bipolar: false }),
+            [0.0, 0.0],
+        );
+        graph.add_route(lfo, id, 0);
+        graph.param_mut(id).unwrap().mods[0].depth = 1.0;
+
+        let handle = spawn(starter_scene(&graph));
+        let frames = handle.frames.clone();
+        std::thread::spawn(move || while frames.recv().is_ok() {});
+        let dir = std::env::temp_dir().join(format!("feedback-transport-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        handle
+            .commands
+            .send(Command::Export(ExportJob {
+                scene: starter_scene(&graph),
+                node,
+                resolution: [8, 8],
+                fps: 10,
+                frames: 8,
+                audio: None,
+                output: ExportOutput::PngSequence { dir: dir.clone() },
+                cancel: Arc::new(AtomicBool::new(false)),
+            }))
+            .unwrap();
+        loop {
+            if let ExportEvent::Done(r) = handle.events.recv_timeout(std::time::Duration::from_secs(60)).unwrap() {
+                r.expect("export failed");
+                break;
+            }
+        }
+        // PNGs are opaque, so alpha (iBPM) isn't checked here; frame 7 is 0.7 s = 1.05 beats.
+        let px = image::open(dir.join("frame_00007.png")).unwrap().to_rgba8().get_pixel(4, 4).0;
+        let beat = 0.7 * 90.0 / 60.0;
+        let expect = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as i32;
+        let close = |got: u8, want: f64, what: &str| {
+            assert!((got as i32 - expect(want)).abs() <= 2, "{what}: got {got}, want {}", expect(want));
+        };
+        close(px[0], f64::fract(beat), "fract(iBeat)");
+        close(px[1], (beat / 2.0).fract(), "modulated wobble (saw over 2 beats)");
+        close(px[2], beat / 3.0 / 4.0, "iBar / 4");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

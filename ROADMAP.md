@@ -39,6 +39,19 @@ Three principles follow from that:
 
 ## Phase 1: Transport and modulation
 
+Status (2026-10-31): first pass implemented.
+
+- **Done:** transport (play/stop, restart, typed and tapped BPM, meter, counter),
+  `iBPM`/`iBeat`/`iBar`, and modulator nodes (LFO, envelope, steps, random, audio band) routed
+  onto any control with per-route depth.
+  - The UI shows base and modulated values.
+  - Export evaluates modulators at exact frame times.
+  - The ALL/VISUAL/AUDIO view filter is in.
+  - GPU tests check the uniforms and the modulated value reach the shader.
+- **Not yet:** Ableton Link, per-view node positions, modulators modulating modulators,
+  migrating audio band controls onto the audio-band modulator, and envelopes triggered by a
+  control or note (manual FIRE and every-N-beats only).
+
 The base everything else builds on. MIDI mappings, plugin automation and recording all target
 what this phase creates, so it comes first.
 

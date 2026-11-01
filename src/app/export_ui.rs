@@ -145,12 +145,6 @@ impl FeedbackApp {
             fps,
             frames,
             audio: self.audio.file(),
-            bands: self
-                .graph
-                .params
-                .iter()
-                .filter_map(|p| Some((p.name.clone(), p.band?, p.min, p.max)))
-                .collect(),
             output,
             cancel: cancel.clone(),
         };
@@ -240,7 +234,7 @@ impl FeedbackApp {
         };
         let audio_note: SharedString = match (&self.audio.source, &file) {
             (Source::File(name), Some(_)) => format!(
-                "Audio bands and iAudio are re-analysed from {name} for every frame."
+                "Audio bands (controls and modulators) and iAudio are re-analysed from {name} for every frame."
             )
             .into(),
             (Source::Mic(_), _) => {
@@ -352,7 +346,7 @@ impl FeedbackApp {
             })
             .child(note(audio_note))
             .child(note(format!(
-                "Renders offline from a clean start (iTime and iFrame at 0, empty feedback) → {out}"
+                "Renders offline from a clean start (iTime, iFrame and the transport at 0, empty feedback; modulators follow the tempo exactly; hand-fired envelopes aren't recorded yet) → {out}"
             )))
             .child(
                 div()
