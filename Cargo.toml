@@ -33,3 +33,6 @@ opt-level = 1
 
 [build-dependencies]
 cc = "1"
+
+[target."cfg(windows)".dependencies]
+wasapi = "0.19"

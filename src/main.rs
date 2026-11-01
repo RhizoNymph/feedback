@@ -9,6 +9,7 @@ mod push2;
 mod midi;
 mod modulation;
 mod renderer;
+mod settings;
 mod shaders;
 
 use gpui_kit::component::{Theme, ThemeMode};

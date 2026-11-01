@@ -1,0 +1,13 @@
+id = 32
+title = "Exclusive mode uses twice the device's minimum period"
+status = "accepted"
+date = "2026-10-31"
+phase = "4"
+context = """Measured: minimum period 3 ms; total latency at 2x is about 12 ms on the Focusrite, versus about 49 ms shared."""
+decision = """Period = 2 x minimum (128-byte aligned), event-driven, 24-bit integer preferred."""
+alternatives = [
+  "The minimum period (lower latency, more risk of dropouts with heavy plugins).",
+]
+consequences = """If dropouts appear with heavy plugins, raise it (FU-9)."""
+overruled = false
+overrule_notes = ""

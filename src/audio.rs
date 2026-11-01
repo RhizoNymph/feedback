@@ -195,6 +195,8 @@ pub enum Source {
     File(String),
     /// Whatever the engine plays (synths, plugins, the file).
     Output,
+    /// Whatever Windows plays (WASAPI loopback), e.g. Live running alongside.
+    System(String),
 }
 
 /// The audio card's playback and analysis, on top of the real-time engine: the file plays as
@@ -211,17 +213,20 @@ pub struct AudioEngine {
     graph_routing: crate::engine::Routing,
     pub source: Source,
     pub analyzer: Analyzer,
+    /// Instrument MIDI; outlives engine restarts.
+    pub midi_queue: crate::engine::MidiQueue,
+    pub settings: crate::settings::Settings,
 }
 
 impl AudioEngine {
-    pub fn new() -> Self {
-        let (engine, engine_error) = match crate::engine::Engine::start(None) {
-            Ok(e) => (Some(e), None),
-            Err(e) => (None, Some(format!("{e:#}"))),
-        };
+    pub fn new(settings: crate::settings::Settings) -> Self {
+        let midi_queue = crate::engine::Engine::new_midi_queue();
+        let (engine, engine_error) = Self::open(&settings, &midi_queue);
         Self {
             engine,
             engine_error,
+            midi_queue,
+            settings,
             file: None,
             mic: None,
             window: VecDeque::with_capacity(FFT_SIZE),
@@ -229,6 +234,44 @@ impl AudioEngine {
             source: Source::None,
             analyzer: Analyzer::new(),
         }
+    }
+
+    /// Opens the configured device; exclusive mode falls back to shared if it can't start.
+    fn open(
+        settings: &crate::settings::Settings,
+        midi: &crate::engine::MidiQueue,
+    ) -> (Option<crate::engine::Engine>, Option<String>) {
+        let device = settings.output_device.as_deref();
+        match crate::engine::Engine::start(device, settings.exclusive, midi.clone()) {
+            Ok(e) => (Some(e), None),
+            Err(e) if settings.exclusive => match crate::engine::Engine::start(device, false, midi.clone()) {
+                Ok(shared) => (Some(shared), Some(format!("exclusive mode failed ({e:#}); using shared mode"))),
+                Err(e2) => (None, Some(format!("{e2:#}"))),
+            },
+            Err(e) => (None, Some(format!("{e:#}"))),
+        }
+    }
+
+    /// Reopens the output with new settings. Everything on the audio thread is lost: the
+    /// caller must re-add its nodes and resend the transport. The loaded file carries over.
+    pub fn restart(&mut self, settings: crate::settings::Settings) {
+        self.engine = None;
+        self.settings = settings;
+        let (engine, error) = Self::open(&self.settings, &self.midi_queue);
+        self.engine = engine;
+        self.engine_error = error;
+        self.graph_routing = Default::default();
+        if let Some((file, status, _)) = self.file.take() {
+            use std::sync::atomic::Ordering::Relaxed;
+            status.seek.store(status.pos.load(Relaxed), Relaxed);
+            if let Some(e) = &mut self.engine {
+                let player = crate::engine::nodes::FilePlayer::new(file.clone(), status.clone());
+                if let Some(slot) = e.add(Box::new(player)) {
+                    self.file = Some((file, status, slot));
+                }
+            }
+        }
+        self.push_routing();
     }
 
     /// Sets the audio graph's routing; the file player is mixed in too.
@@ -262,14 +305,37 @@ impl AudioEngine {
 
     pub fn start_mic(&mut self) -> Result<()> {
         self.stop();
-        let device = cpal::default_host()
-            .default_input_device()
-            .ok_or_else(|| anyhow!("no microphone found"))?;
+        let host = cpal::default_host();
+        let device = match &self.settings.input_device {
+            Some(name) => host
+                .input_devices()?
+                .find(|d| d.description().ok().is_some_and(|n| n.name() == name))
+                .ok_or_else(|| anyhow!("microphone {name} not found"))?,
+            None => host.default_input_device().ok_or_else(|| anyhow!("no microphone found"))?,
+        };
+        self.capture(device, false)
+    }
+
+    /// Captures whatever Windows plays on the output device (WASAPI loopback).
+    pub fn start_loopback(&mut self) -> Result<()> {
+        self.stop();
+        let host = cpal::default_host();
+        let device = match &self.settings.output_device {
+            Some(name) => host
+                .output_devices()?
+                .find(|d| d.description().ok().is_some_and(|n| n.name() == name))
+                .ok_or_else(|| anyhow!("output {name} not found"))?,
+            None => host.default_output_device().ok_or_else(|| anyhow!("no output device"))?,
+        };
+        self.capture(device, true)
+    }
+
+    fn capture(&mut self, device: cpal::Device, loopback: bool) -> Result<()> {
         let name = device
             .description()
             .map(|d| d.to_string())
             .unwrap_or_else(|_| "microphone".into());
-        let config = device.default_input_config()?;
+        let config = if loopback { device.default_output_config()? } else { device.default_input_config()? };
         let channels = config.channels() as usize;
         let rate = config.sample_rate();
         let (mut tx, rx) = rtrb::RingBuffer::new(1 << 15);
@@ -293,7 +359,7 @@ impl AudioEngine {
         };
         stream.play()?;
         self.mic = Some((stream, rx, rate));
-        self.source = Source::Mic(name);
+        self.source = if loopback { Source::System(name) } else { Source::Mic(name) };
         Ok(())
     }
 
@@ -419,7 +485,7 @@ impl AudioEngine {
             e.collect_garbage();
         }
         let samples = match (&self.source, &mut self.mic) {
-            (Source::Mic(_), Some((_, rx, mic_rate))) => {
+            (Source::Mic(_) | Source::System(_), Some((_, rx, mic_rate))) => {
                 rate = *mic_rate;
                 let mut v = Vec::with_capacity(rx.slots());
                 while let Ok(s) = rx.pop() {
@@ -517,7 +583,7 @@ mod device_tests {
             .map(|i| (std::f32::consts::TAU * 80.0 * i as f32 / rate as f32).sin() * 0.05)
             .collect();
         let file = FileAudio { path: "t.wav".into(), name: "t".into(), samples: samples.into(), channels: 1, rate: rate as u32 };
-        let mut a = AudioEngine::new();
+        let mut a = AudioEngine::new(Default::default());
         let e = a.engine.as_ref().expect("audio engine started");
         println!("device {} @ {} Hz, latency {:?}", e.device_name, e.sample_rate, e.latency);
         a.play_file(file).unwrap();
@@ -530,5 +596,34 @@ mod device_tests {
         assert!(playing && pos > 0.2);
         assert!(bass > 0.3 && high < 0.2);
         a.stop();
+    }
+}
+
+#[cfg(test)]
+mod exclusive_tests {
+    use super::*;
+
+    /// Exclusive mode opens, plays and reports low latency. Hardware-dependent:
+    /// `cargo test exclusive_mode -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn exclusive_mode_plays_with_low_latency() {
+        let rate = 48_000;
+        let samples: Vec<f32> = (0..rate)
+            .map(|i| (std::f32::consts::TAU * 80.0 * i as f32 / rate as f32).sin() * 0.05)
+            .collect();
+        let file = FileAudio { path: "t.wav".into(), name: "t".into(), samples: samples.into(), channels: 1, rate: rate as u32 };
+        let settings = crate::settings::Settings { exclusive: true, ..Default::default() };
+        let mut a = AudioEngine::new(settings);
+        let e = a.engine.as_ref().expect("engine");
+        println!("exclusive={} {} @ {} Hz, latency {:?}, error {:?}", e.exclusive, e.device_name, e.sample_rate, e.latency, a.engine_error);
+        assert!(e.exclusive, "{:?}", a.engine_error);
+        a.play_file(file).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        a.analyze(60.0);
+        let bass = a.analyzer.band_level(&BAND_PRESETS[0].1);
+        println!("bass {bass:.2}");
+        assert!(bass > 0.3);
+        assert!(a.engine.as_ref().unwrap().latency < std::time::Duration::from_millis(20));
     }
 }

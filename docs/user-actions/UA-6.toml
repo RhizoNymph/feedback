@@ -1,0 +1,14 @@
+id = 6
+title = "Try exclusive mode and the System source"
+phase = "4"
+blocking = false
+why = """Exclusive mode is verified to play (about 12 ms latency); loopback capture is untested."""
+steps = [
+  "Audio card > gear: pick exclusive mode, Apply. Play a synth from the KeyLab and compare feel with shared mode.",
+  "With Live playing (and this app in shared mode), click 'System' in the audio card: the spectrum should follow Live.",
+  "Note anything that crackles or fails.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

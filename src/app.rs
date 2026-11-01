@@ -7,6 +7,7 @@ mod export_ui;
 mod library_ui;
 mod midi_ui;
 mod modulators_ui;
+mod settings_ui;
 mod transport_ui;
 
 use std::cell::{Cell, RefCell};
@@ -162,6 +163,7 @@ pub struct FeedbackApp {
     show_midi: bool,
     midi: midi_ui::MidiState,
     audio_sync: audio_nodes_ui::AudioSync,
+    audio_settings: Option<settings_ui::AudioSettingsDialog>,
     push2: crate::push2::Push2Display,
     /// The node the Push 2 display shows: the last one a MIDI control was turned for.
     push_focus: Option<NodeId>,
@@ -245,8 +247,8 @@ impl FeedbackApp {
         .detach();
 
         let library = library::load(&project_dir);
-        let audio = AudioEngine::new();
-        let (midi, midi_rx) = midi_ui::MidiState::new(audio.engine.as_ref().map(|e| e.midi.clone()));
+        let audio = AudioEngine::new(crate::settings::Settings::load());
+        let (midi, midi_rx) = midi_ui::MidiState::new(Some(audio.midi_queue.clone()));
         let mut app = Self {
             graph,
             project_dir,
@@ -289,6 +291,7 @@ impl FeedbackApp {
             show_midi: false,
             midi,
             audio_sync: Default::default(),
+            audio_settings: None,
             push2: crate::push2::Push2Display::spawn(),
             push_focus: None,
             export_dialog: None,
@@ -1303,6 +1306,7 @@ impl Render for FeedbackApp {
             )
             .children(self.render_mod_wire())
             .children(self.render_export_overlay(cx))
+            .children(self.render_audio_settings(cx))
     }
 }
 

@@ -1,0 +1,7 @@
+id = 9
+title = "User-selectable exclusive-mode buffer size and ASIO"
+phase = "4"
+priority = "low"
+why = """Exclusive mode is fixed at 2x the minimum period; ASIO would give the Focusrite's native low-latency driver."""
+details = """Add a buffer size choice; add cpal's asio feature behind a cargo feature (needs LLVM + ASIO SDK at build time, see UA-6 if wanted)."""
+status = "open"

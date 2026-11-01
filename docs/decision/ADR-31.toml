@@ -1,0 +1,13 @@
+id = 31
+title = "Audio device settings are per machine, not per project"
+status = "accepted"
+date = "2026-10-31"
+phase = "4"
+context = """Device names and exclusive mode depend on the computer, not the piece."""
+decision = """%APPDATA%/feedback/settings.json holds the output device, shared/exclusive mode and microphone. The audio card's gear button edits them; applying restarts the engine (nodes, transport and Link are re-sent; a loaded file carries over). If exclusive mode can't start, the app falls back to shared mode and says so."""
+alternatives = [
+  "Store devices in project.json.",
+]
+consequences = """Opening a project on another machine uses that machine's devices."""
+overruled = false
+overrule_notes = ""

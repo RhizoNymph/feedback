@@ -6,6 +6,8 @@
 //! back over a second ring so it's freed on the UI thread. The callback never locks, never
 //! allocates and never frees.
 
+#[cfg(windows)]
+mod exclusive;
 pub mod modprog;
 pub mod nodes;
 pub mod synth;
@@ -279,22 +281,66 @@ pub struct Engine {
     pub device_name: String,
     /// Device buffer plus the output latency the device reports.
     pub latency: Duration,
+    /// Running in WASAPI exclusive mode.
+    pub exclusive: bool,
     free_slots: Vec<usize>,
-    _stream: cpal::Stream,
+    _output: Output,
+}
+
+/// Keeps the device stream alive.
+enum Output {
+    Shared(#[allow(dead_code)] cpal::Stream),
+    #[cfg(windows)]
+    Exclusive(#[allow(dead_code)] exclusive::Exclusive),
 }
 
 impl Engine {
-    /// Opens the default output device (or the named one).
-    pub fn start(device_name: Option<&str>) -> Result<Engine> {
+    /// Opens the named output device (default when `None`), in WASAPI shared mode through
+    /// cpal, or exclusively for low latency. `midi` outlives engine restarts so MIDI inputs
+    /// don't need reopening.
+    pub fn start(device_name: Option<&str>, exclusive: bool, midi: MidiQueue) -> Result<Engine> {
+        let (commands, command_rx) = RingBuffer::new(COMMANDS);
+        let (garbage_tx, garbage) = RingBuffer::new(COMMANDS);
+        let (tap_tx, tap) = RingBuffer::new(TAP);
+        let clock = Arc::new(SharedClock::new());
+        let stats = Arc::new(Stats::default());
+        stats.link_peers.store(u64::MAX, Ordering::Relaxed);
+        let (rt_clock, rt_stats, rt_midi) = (clock.clone(), stats.clone(), midi.clone());
+        let make_rt = move |rate: f32| {
+            let mut rt = Rt::new(command_rx, garbage_tx, tap_tx, rt_clock, rt_stats, rate);
+            rt.midi = Some(rt_midi);
+            rt
+        };
+        let engine = |sample_rate, device_name, latency, output| Engine {
+            midi: midi.clone(),
+            commands,
+            garbage,
+            tap,
+            clock: clock.clone(),
+            stats: stats.clone(),
+            sample_rate,
+            device_name,
+            latency,
+            exclusive,
+            free_slots: (0..MAX_NODES).rev().collect(),
+            _output: output,
+        };
+
+        #[cfg(windows)]
+        if exclusive {
+            let (stream, opened) = exclusive::start(device_name.map(str::to_string), make_rt)?;
+            return Ok(engine(opened.sample_rate, opened.name, opened.latency, Output::Exclusive(stream)));
+        }
+
         let host = cpal::default_host();
         let device = match device_name {
             Some(name) => host
                 .output_devices()?
-                .find(|d| d.description().map(|n| n.to_string()).ok().as_deref() == Some(name))
+                .find(|d| d.description().ok().is_some_and(|n| n.name() == name))
                 .ok_or_else(|| anyhow!("output device {name} not found"))?,
             None => host.default_output_device().ok_or_else(|| anyhow!("no audio output device"))?,
         };
-        let name = device.description().map(|d| d.to_string()).unwrap_or_else(|_| "output".into());
+        let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "output".into());
         let supported = device.default_output_config()?;
         if supported.sample_format() != cpal::SampleFormat::F32 {
             return Err(anyhow!("unsupported output sample format {}", supported.sample_format()));
@@ -307,19 +353,9 @@ impl Engine {
         }
         let channels = config.channels as usize;
         let sample_rate = config.sample_rate;
-
-        let (commands, command_rx) = RingBuffer::new(COMMANDS);
-        let (garbage_tx, garbage) = RingBuffer::new(COMMANDS);
-        let (tap_tx, tap) = RingBuffer::new(TAP);
-        let clock = Arc::new(SharedClock::new());
-        let stats = Arc::new(Stats::default());
-        stats.link_peers.store(u64::MAX, Ordering::Relaxed);
         let latency = Arc::new(AtomicU64::new(0));
-
-        let midi: MidiQueue = Arc::new(crossbeam_queue::ArrayQueue::new(4096));
-        let mut rt = Rt::new(command_rx, garbage_tx, tap_tx, clock.clone(), stats.clone(), sample_rate as f32);
-        rt.midi = Some(midi.clone());
         let latency_out = latency.clone();
+        let mut rt = make_rt(sample_rate as f32);
         let stream = device.build_output_stream(
             config,
             move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
@@ -334,19 +370,28 @@ impl Engine {
         stream.play()?;
         // Let one callback run so the reported latency is real.
         std::thread::sleep(Duration::from_millis(60));
-        Ok(Engine {
-            midi,
-            commands,
-            garbage,
-            tap,
-            clock,
-            stats,
-            sample_rate,
-            device_name: name,
-            latency: Duration::from_nanos(latency.load(Ordering::Relaxed)),
-            free_slots: (0..MAX_NODES).rev().collect(),
-            _stream: stream,
-        })
+        let latency = Duration::from_nanos(latency.load(Ordering::Relaxed));
+        Ok(engine(sample_rate, name, latency, Output::Shared(stream)))
+    }
+
+    /// Output device names (for settings).
+    pub fn output_devices() -> Vec<String> {
+        cpal::default_host()
+            .output_devices()
+            .map(|it| it.filter_map(|d| d.description().ok().map(|n| n.name().to_string())).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn input_devices() -> Vec<String> {
+        cpal::default_host()
+            .input_devices()
+            .map(|it| it.filter_map(|d| d.description().ok().map(|n| n.name().to_string())).collect())
+            .unwrap_or_default()
+    }
+
+    /// A MIDI queue for instruments; create once and pass to every `start`.
+    pub fn new_midi_queue() -> MidiQueue {
+        Arc::new(crossbeam_queue::ArrayQueue::new(4096))
     }
 
     pub fn send(&mut self, command: Command) {

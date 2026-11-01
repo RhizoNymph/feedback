@@ -147,6 +147,7 @@ impl FeedbackApp {
             (Source::Mic(name), _) => format!("mic · {name}").into(),
             (Source::File(name), _) => name.clone().into(),
             (Source::Output, _) => "engine output (synths, plugins)".into(),
+            (Source::System(name), _) => format!("system · {name}").into(),
         };
 
         let header = div()
@@ -171,6 +172,16 @@ impl FeedbackApp {
             .child(chip("file", "File…", matches!(self.audio.source, Source::File(_))).on_click(
                 cx.listener(|this, _, _, cx| this.open_audio_file(cx)),
             ))
+            .child(chip("system", "System", matches!(self.audio.source, Source::System(_))).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.status = Some(match this.audio.start_loopback() {
+                        Ok(()) => "listening to everything Windows plays (loopback)".into(),
+                        Err(e) => format!("loopback: {e:#}").into(),
+                    });
+                    cx.notify();
+                }),
+            ))
+            .child(chip("settings", "⚙", false).on_click(cx.listener(|this, _, _, cx| this.open_audio_settings(cx))))
             .child(chip("out", "Out", self.audio.source == Source::Output).on_click(cx.listener(
                 |this, _, _, cx| {
                     // Analyse the engine's own output (keeps a loaded file playing).
