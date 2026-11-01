@@ -1,0 +1,14 @@
+id = 8
+title = "Try a CLAP plugin"
+phase = "4"
+blocking = false
+why = """CLAP hosting is tested only against an in-process test plugin."""
+steps = [
+  "Install a free CLAP plugin (e.g. Surge XT, which ships a .clap).",
+  "Restart the app: it should appear in Library > VST3 PLUGINS as 'inst · CLAP'.",
+  "Add it, play it, click Edit (floating window), use the ↑ chips to expose parameters.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

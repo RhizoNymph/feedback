@@ -12,6 +12,7 @@ pub mod modprog;
 pub mod nodes;
 pub mod synth;
 pub mod vst;
+pub mod clap;
 pub mod fx;
 
 use std::sync::Arc;
@@ -122,6 +123,9 @@ pub trait Processor: Send {
     fn set_param(&mut self, _index: u32, _value: f32) {}
     /// A raw MIDI channel message at `offset` frames into the next block.
     fn midi(&mut self, _msg: [u8; 3], _offset: usize) {}
+    /// Called on the audio thread just before the processor is handed back to the UI thread
+    /// (plugins must stop processing on the audio thread).
+    fn stop(&mut self) {}
 }
 
 /// Processing order: each entry renders one slot from the sum of its input slots.
@@ -487,12 +491,14 @@ impl Rt {
             let Ok(cmd) = self.commands.pop() else { break };
             match cmd {
                 Command::Add { slot, processor } => {
-                    if let Some(old) = self.slots[slot].replace(processor) {
+                    if let Some(mut old) = self.slots[slot].replace(processor) {
+                        old.stop();
                         let _ = self.garbage.push(Garbage::Processor(old));
                     }
                 }
                 Command::Remove { slot } => {
-                    if let Some(old) = self.slots[slot].take() {
+                    if let Some(mut old) = self.slots[slot].take() {
+                        old.stop();
                         let _ = self.garbage.push(Garbage::Processor(old));
                     }
                 }

@@ -1,0 +1,7 @@
+id = 12
+title = "Embedded CLAP editors"
+phase = "4"
+priority = "low"
+why = """Floating editors only; many CLAP plugins prefer embedding in a host window."""
+details = """Create a Win32 child window per plugin (as vst3-host does) and call gui.set_parent."""
+status = "open"

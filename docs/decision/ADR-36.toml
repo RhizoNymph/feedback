@@ -1,0 +1,13 @@
+id = 36
+title = "CLAP hosting via clack-host; instance on the UI thread, processor on the audio thread"
+status = "accepted"
+date = "2026-10-31"
+phase = "4"
+context = """CLAP splits plugins by thread, which maps directly onto the engine. No CLAP plugins are installed here, and building outside example plugins was not allowed, so the host is tested against a small CLAP synth written in the test code and hosted in-process."""
+decision = """LoadedClap (instance, parameter list, GUI) stays on the UI thread; ClapProcessor moves to the audio thread. Notes are sent as CLAP note events, other MIDI as raw MIDI events, bound controls as parameter-value events scaled to each parameter's plain range. Removal: the audio thread stops processing, the UI thread drops the processor and then deactivates the instance. Editors open as floating windows owned by the plugin; plugins that only offer embedded editors aren't supported yet (FU-12). The library lists .clap files by loading each library in the background scan."""
+alternatives = [
+  "Host CLAP through a wrapper like the VST3 path (unnecessary: CLAP's threading is explicit).",
+]
+consequences = """Untested with a real CLAP plugin (UA-8)."""
+overruled = false
+overrule_notes = ""

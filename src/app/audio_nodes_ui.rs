@@ -15,6 +15,8 @@ pub(super) struct PluginEntry {
     pub vendor: String,
     pub path: String,
     pub instrument: bool,
+    /// Set for CLAP plugins: the plugin's id within its .clap file.
+    pub clap_id: Option<String>,
 }
 
 /// Lists installed VST3 plugins without loading any: walks the standard folders for
@@ -58,12 +60,50 @@ pub(super) fn scan_plugins() -> Vec<PluginEntry> {
                 }
                 None => (!looks_like_effect(&name), String::new()),
             };
-            PluginEntry { name, vendor, path: path.to_string_lossy().into_owned(), instrument }
+            PluginEntry { name, vendor, path: path.to_string_lossy().into_owned(), instrument, clap_id: None }
         })
         .collect();
+    list.extend(scan_clap());
     list.sort_by(|a, b| (!a.instrument, a.name.to_lowercase()).cmp(&(!b.instrument, b.name.to_lowercase())));
-    list.dedup_by(|a, b| a.path == b.path);
+    list.dedup_by(|a, b| a.path == b.path && a.clap_id == b.clap_id);
     list
+}
+
+/// CLAP plugins: `.clap` files in the standard folders. CLAP has no metadata files, so each
+/// library is loaded to list its plugins (cheap by design; runs off the UI thread).
+fn scan_clap() -> Vec<PluginEntry> {
+    let mut roots = vec![std::path::PathBuf::from(r"C:\Program Files\Common Files\CLAP")];
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        roots.push(std::path::PathBuf::from(local).join("Programs").join("Common").join("CLAP"));
+    }
+    let mut files = Vec::new();
+    fn walk(dir: &std::path::Path, depth: usize, files: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("clap")) {
+                files.push(p);
+            } else if depth < 3 && p.is_dir() {
+                walk(&p, depth + 1, files);
+            }
+        }
+    }
+    for r in &roots {
+        walk(r, 0, &mut files);
+    }
+    files
+        .into_iter()
+        .flat_map(|path| {
+            let plugins = crate::engine::clap::describe(&path).unwrap_or_default();
+            plugins.into_iter().map(move |(id, name, instrument)| PluginEntry {
+                name,
+                vendor: "CLAP".into(),
+                path: path.to_string_lossy().into_owned(),
+                instrument,
+                clap_id: Some(id),
+            })
+        })
+        .collect()
 }
 
 /// Name-based guess for plugins without metadata (Arturia ships effects named this way).
@@ -93,6 +133,10 @@ pub(super) struct AudioSync {
     pub touched: HashMap<NodeId, (u32, String, f64)>,
     /// Plugins that failed to load (not retried every frame).
     failed: HashSet<NodeId>,
+    /// Loaded CLAP instances (their processors live on the audio thread).
+    pub claps: HashMap<NodeId, crate::engine::clap::LoadedClap>,
+    /// Removed CLAP instances waiting for their processor to come back.
+    dying_claps: Vec<crate::engine::clap::LoadedClap>,
 }
 
 impl FeedbackApp {
@@ -119,7 +163,15 @@ impl FeedbackApp {
             sync.windows.remove(&id);
             sync.plugins.remove(&id);
             sync.touched.remove(&id);
+            // CLAP instances are deactivated once their processor comes back (see below).
+            if let Some(c) = sync.claps.remove(&id) {
+                sync.dying_claps.push(c);
+            }
         }
+        // The engine hands removed processors back with its garbage; after that the instance
+        // can be deactivated and dropped.
+        engine.collect_garbage();
+        sync.dying_claps.retain_mut(|c| !c.try_shutdown());
         let mut messages = Vec::new();
         // Plugins whose real instrument/effect role differs from the scan's guess.
         let mut corrected: Vec<(NodeId, bool)> = Vec::new();
@@ -156,6 +208,25 @@ impl FeedbackApp {
                                     }
                                     sync.plugins.insert(node.id, plugin.clone());
                                     Box::new(crate::engine::vst::Vst3Processor::new(plugin, sample_rate))
+                                }
+                                Err(e) => {
+                                    sync.failed.insert(node.id);
+                                    messages.push(format!("{name} failed to load: {e:#}"));
+                                    continue;
+                                }
+                            }
+                        }
+                        AudioKind::Clap { path, id, name, .. } => {
+                            match crate::engine::clap::load(std::path::Path::new(path), Some(id), sample_rate) {
+                                Ok((mut loaded, processor)) => {
+                                    let state = self.project_dir.join(crate::graph::PLUGIN_STATE_DIR).join(format!("{}.clapstate", node.id));
+                                    if let Ok(bytes) = std::fs::read(&state) {
+                                        if let Err(e) = loaded.load_state(&bytes) {
+                                            messages.push(format!("{name}: couldn't restore its state ({e:#})"));
+                                        }
+                                    }
+                                    sync.claps.insert(node.id, loaded);
+                                    Box::new(processor)
                                 }
                                 Err(e) => {
                                     sync.failed.insert(node.id);
@@ -238,7 +309,10 @@ impl FeedbackApp {
     /// take a few seconds; the UI waits for them).
     pub(super) fn add_plugin(&mut self, entry: PluginEntry, cx: &mut Context<Self>) {
         let pos = self.free_spot(self.view_center());
-        let kind = AudioKind::Vst3 { path: entry.path, name: entry.name.clone(), instrument: entry.instrument };
+        let kind = match entry.clap_id {
+            Some(id) => AudioKind::Clap { path: entry.path, id, name: entry.name.clone(), instrument: entry.instrument },
+            None => AudioKind::Vst3 { path: entry.path, name: entry.name.clone(), instrument: entry.instrument },
+        };
         let id = self.graph.add_audio_node_of(kind, pos);
         self.place_audio_node(id, cx);
         self.status = Some(format!("loading {}…", entry.name).into());
@@ -336,6 +410,11 @@ impl FeedbackApp {
                 };
                 (p.name, p.value as f32, p.default as f32)
             }
+            AudioKind::Clap { .. } => {
+                let Some(p) = self.audio_sync.claps.get(&node).and_then(|c| c.params.iter().find(|p| p.id == index)) else { return };
+                let norm = if p.max > p.min { ((p.default - p.min) / (p.max - p.min)) as f32 } else { 0.0 };
+                (p.name.clone(), norm, norm)
+            }
         };
         let base: String = format!("{}_{}", n.name, pname)
             .chars()
@@ -359,6 +438,13 @@ impl FeedbackApp {
 
     /// Opens (or closes) a plugin's own editor window.
     fn toggle_plugin_editor(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        if let Some(c) = self.audio_sync.claps.get_mut(&id) {
+            if let Err(e) = c.toggle_gui() {
+                self.status = Some(format!("{e:#}").into());
+            }
+            cx.notify();
+            return;
+        }
         if self.audio_sync.windows.remove(&id).is_some() {
             cx.notify();
             return;
@@ -403,8 +489,8 @@ impl FeedbackApp {
     }
 
     /// Writes every loaded plugin's state next to the project (called on save).
-    pub(super) fn save_plugin_states(&self) -> anyhow::Result<()> {
-        if self.audio_sync.plugins.is_empty() {
+    pub(super) fn save_plugin_states(&mut self) -> anyhow::Result<()> {
+        if self.audio_sync.plugins.is_empty() && self.audio_sync.claps.is_empty() {
             return Ok(());
         }
         let dir = self.project_dir.join(crate::graph::PLUGIN_STATE_DIR);
@@ -412,6 +498,12 @@ impl FeedbackApp {
         for (id, plugin) in &self.audio_sync.plugins {
             let state = plugin.lock().unwrap().save_state().map_err(|e| anyhow::anyhow!("{e}"))?;
             std::fs::write(dir.join(format!("{id}.vststate")), state)?;
+        }
+        for (id, clap) in &mut self.audio_sync.claps {
+            // Plugins without the state extension simply have nothing to save.
+            if let Ok(state) = clap.save_state() {
+                std::fs::write(dir.join(format!("{id}.clapstate")), state)?;
+            }
         }
         Ok(())
     }
@@ -429,10 +521,17 @@ impl FeedbackApp {
         let selected = self.selection.contains(&id);
         let native: &'static [crate::engine::ParamDesc] = match &n.kind {
             AudioKind::Native(kind) => kind.params(),
-            AudioKind::Vst3 { .. } => &[],
+            AudioKind::Vst3 { .. } | AudioKind::Clap { .. } => &[],
         };
-        let is_plugin = matches!(n.kind, AudioKind::Vst3 { .. });
-        let loaded = self.audio_sync.plugins.contains_key(&id);
+        let is_plugin = !matches!(n.kind, AudioKind::Native(_));
+        let loaded = self.audio_sync.plugins.contains_key(&id) || self.audio_sync.claps.contains_key(&id);
+        // CLAP plugins list their parameters up front: offer the first few for exposing.
+        let clap_params: Vec<(u32, String)> = self
+            .audio_sync
+            .claps
+            .get(&id)
+            .map(|c| c.params.iter().take(12).map(|p| (p.id, p.name.clone())).collect())
+            .unwrap_or_default();
         let touched = self.audio_sync.touched.get(&id).cloned();
         let output = n.output;
         let instrument = n.kind.instrument();
@@ -581,6 +680,15 @@ impl FeedbackApp {
                                             }),
                                         ),
                                 )
+                                .children(clap_params.into_iter().map(|(pid, pname)| {
+                                    chip(format!("aclap-{id}-{pid}"), format!("↑ {pname}"), colors::MUTED).on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.expose_param(id, pid, cx);
+                                        }),
+                                    )
+                                }))
                                 .children(touched.map(|(pid, name, value)| {
                                     chip(format!("atouch-{id}"), format!("{name} {:.0}% · ctrl-click: control", value * 100.0), colors::TEXT)
                                         .on_mouse_down(

@@ -211,20 +211,22 @@ pub enum AudioKind {
     Native(crate::engine::NodeKind),
     /// A VST3 plugin. Its state is saved to `plugins/<node id>.vststate`.
     Vst3 { path: String, name: String, instrument: bool },
+    /// A CLAP plugin (`id` within the .clap file). State: `plugins/<node id>.clapstate`.
+    Clap { path: String, id: String, name: String, instrument: bool },
 }
 
 impl AudioKind {
     pub fn label(&self) -> String {
         match self {
             AudioKind::Native(k) => k.label().into(),
-            AudioKind::Vst3 { name, .. } => name.clone(),
+            AudioKind::Vst3 { name, .. } | AudioKind::Clap { name, .. } => name.clone(),
         }
     }
 
     pub fn instrument(&self) -> bool {
         match self {
             AudioKind::Native(k) => k.instrument(),
-            AudioKind::Vst3 { instrument, .. } => *instrument,
+            AudioKind::Vst3 { instrument, .. } | AudioKind::Clap { instrument, .. } => *instrument,
         }
     }
 }
