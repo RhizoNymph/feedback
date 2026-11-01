@@ -1,12 +1,12 @@
 # Roadmap
 
-> **Status (2026-10-31): every phase and the Later list are cleared.** Each phase's final code
-> is on its own branch (`phase-1-transport-modulation` to `phase-7-later`), and `main` holds
-> all of it. What's left:
-> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-11, each
+> **Status (2026-11-01): every phase, the Later list and Phase 8 (fractal music) are
+> cleared.** Each phase's final code is on its own branch (`phase-1-transport-modulation` to
+> `phase-8-fractal-music`), and `main` holds all of it. What's left:
+> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-12, each
 >   with a `done` field).
-> - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-19).
-> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-50, each with an
+> - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-23).
+> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-54, each with an
 >   `overruled` field).
 > - **Performance (2026-10-31):** on the RTX 3050 Ti laptop, the heavy benchmark (38 nodes at
 >   1080p plus a 9-node audio chain) holds 60.00 fps over 95 s with a 2560×1440 output window
@@ -362,6 +362,22 @@ Deferred: FU-16 (graph zoom), FU-17 (control groups / toolbar overflow).
   f32 on capture.
 - ~~Multiple simultaneous outputs~~: done in the Output track (several OUT windows, plus NDI
   per node).
+
+## Phase 8: Fractal music (visuals driving sound)
+
+Status (2026-11-01): **done** (branch `phase-8-fractal-music`). Decisions: ADR-51 to ADR-54.
+Follow-ups: FU-20 to FU-23. To try: UA-12.
+
+- ~~Julia modulator~~: connectedness, tension, period, and the critical orbit stepped along the
+  beat, computed from an XY control's c so picture and sound share one value (ADR-51).
+- ~~Signal → notes~~: the Notes modulator quantises routed signals to a scale and plays an
+  instrument or a MIDI port, sample-accurately on the audio thread (ADR-52).
+- ~~Probe modulator~~: brightness, colour, coverage, contrast, motion and centre of any node's
+  image, with exact per-frame measurement in export (ADR-53).
+- ~~Shader outputs~~: `mainOutputs()` writes four values that probes read (ADR-54).
+- ~~Example~~: `examples/julia-music` (rebuilt by `cargo test write_examples -- --ignored`).
+- Performance: the example holds 60 fps with ~1 ms render work. The orbit plot first used a
+  stroked path, which made frames late; it is now drawn with quads (FU-22 checks other plots).
 
 ## Licensing
 

@@ -1,0 +1,14 @@
+id = 54
+title = "Shader outputs: an optional mainOutputs() entry point read by probes"
+status = "accepted"
+date = "2026-11-01"
+phase = "8"
+context = """Shaders should be able to compute values for the rest of the app, for example a fractal's interior fraction."""
+decision = """A shader may define void mainOutputs(out vec4 values). It is compiled as a second pipeline from the same source and rendered into one RGBA32F pixel after the node's own pass, with the same inputs and uniforms. A Probe set to output x/y/z/w reads it; a // outputs: a, b, c, d comment names the four values in the UI. The probe's min/max map the raw value onto 0..1."""
+alternatives = [
+  "Let shaders write to a storage buffer from mainImage (needs atomics or a reserved pixel, and every pixel would run it).",
+  "A reserved row of the node's own image (corrupts the picture).",
+]
+consequences = """mainOutputs runs as a single GPU thread, so loops in it are serial (the example's 16x16x64 grid is fine). If only the outputs entry fails to compile, the node still draws and simply has no outputs."""
+overruled = false
+overrule_notes = ""

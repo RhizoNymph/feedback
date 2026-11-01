@@ -181,24 +181,72 @@ impl Renderer {
             })
             .collect();
 
-        // Only the exported node and what feeds it: at export resolution every node costs two
-        // large float textures, and the rest of the graph doesn't affect the result.
-        let cook = upstream(&scene, &[job.node]);
+        // Only the exported node, what feeds it, and the nodes probes measure (they drive
+        // modulation): at export resolution every node costs two large float textures, and
+        // the rest of the graph doesn't affect the result.
+        let (probed, read) = super::probe::wanted(&modulators);
+        let roots: Vec<NodeId> = std::iter::once(job.node).chain(probed).chain(read).collect();
+        let cook = upstream(&scene, &roots);
         scene.nodes.retain(|n| cook.contains(&n.id));
         scene.order.retain(|id| cook.contains(id));
+        let fresh_nodes = |this: &Self, scene: &Scene| -> Result<HashMap<NodeId, NodeGpu>> {
+            // A private node set: fresh textures (zeroed, so feedback starts empty), fresh compile.
+            let mut nodes = HashMap::new();
+            for (id, _, result) in this.sync_nodes_in(&mut nodes, scene) {
+                if id == job.node {
+                    result.map_err(|e| anyhow!("the exported node doesn't compile:\n{e}"))?;
+                }
+            }
+            Ok(nodes)
+        };
 
-        // A private node set: fresh textures (zeroed, so feedback starts empty), fresh compile.
-        let mut nodes = HashMap::new();
-        for (id, _, result) in self.sync_nodes_in(&mut nodes, &scene) {
-            if id == job.node {
-                result.map_err(|e| anyhow!("the exported node doesn't compile:\n{e}"))?;
+        let run = FrameRun {
+            frames: job.frames,
+            fps,
+            tempo,
+            start_seconds: job.start_seconds,
+            cancel: &job.cancel,
+            performance: job.performance.as_ref(),
+            params: &params,
+            modulators: &modulators,
+            cook: &cook,
+        };
+        let mut offline = job.offline_audio;
+        let probes_drive_audio = offline.as_ref().is_some_and(|s| s.program.is_some())
+            && modulators.iter().any(|m| matches!(m.kind, ModKind::Probe(_)));
+        // With a measuring pass first, progress counts both passes.
+        let total = if probes_drive_audio { 2 * job.frames } else { job.frames };
+        if probes_drive_audio {
+            // The picture's measurements drive the soundtrack, which has to exist before the
+            // picture is written: render once just to measure, then hand the audio the levels
+            // frame by frame (ADR-53). Audio bands hold still in this pass (there is no
+            // soundtrack to analyse yet).
+            let mut nodes = fresh_nodes(self, &scene)?;
+            let mut timeline: Vec<HashMap<NodeId, f32>> = Vec::with_capacity(job.frames as usize);
+            let mut held_bands = bands.clone();
+            self.write_audio(scene.audio.as_deref().unwrap_or(&audio::silent_texture(AUDIO_TEXTURE_WIDTH as usize)));
+            run.run(self, &mut scene.clone(), &mut nodes, &mut held_bands, None, &mut |this, frame, encoder, _, levels| {
+                this.queue.submit([encoder.finish()]);
+                timeline.push(levels.clone());
+                let _ = events.send(ExportEvent::Progress { frame: frame + 1, total });
+                Ok(())
+            })?;
+            if let Some(program) = offline.as_mut().and_then(|s| s.program.as_mut()) {
+                let tracks = program
+                    .modulators
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| matches!(m.kind, ModKind::Probe(_)))
+                    .map(|(i, m)| (i, timeline.iter().map(|l| l.get(&m.id).copied().unwrap_or(0.0)).collect()))
+                    .collect();
+                program.timelines = Some((job.fps as f64, tracks));
             }
         }
 
         // The soundtrack: the engine rendered offline (synths, file, recorded notes), which is
         // then also what the audio-reactive parts analyse.
         let mut audio = job.audio.clone();
-        if let Some(spec) = job.offline_audio {
+        if let Some(spec) = offline {
             let rate = spec.sample_rate;
             let seconds = job.frames as f64 / job.fps as f64 + 0.5;
             let mix = crate::engine::render_offline(spec, seconds);
@@ -215,78 +263,35 @@ impl Renderer {
         let raw = job.output.raw();
         let mut target = None;
         let target = ensure_target(&self.device, entry(&mut target), res);
-        let mut analyzer = Analyzer::new();
         if job_audio.is_none() {
             // Without a file, audio-band modulators keep their current levels;
             // `iAudio` stays as it was live (a mic snapshot) or silent.
             self.write_audio(scene.audio.as_deref().unwrap_or(&audio::silent_texture(AUDIO_TEXTURE_WIDTH as usize)));
         }
-
-        for frame in 0..job.frames {
-            if job.cancel.load(Ordering::Relaxed) {
-                sink.abort();
-                bail!("export cancelled");
-            }
-            let time = (job.start_seconds + frame as f64 / job.fps as f64) as f32;
-            if let Some(file) = &job_audio {
-                analyzer.analyze(&file.window_at(time), file.rate as f32, fps);
-                for (id, band, level) in &mut bands {
-                    let target = (analyzer.band_level(band) * band.gain).clamp(0.0, 1.0);
-                    audio::follow(level, target, band, fps);
-                    scene.band_levels.insert(*id, *level);
-                }
-                self.write_audio(&analyzer.texture_bytes(AUDIO_TEXTURE_WIDTH as usize));
-            }
-
-            let seconds = job.start_seconds + frame as f64 / job.fps as f64;
-            let clock = Clock { beat: seconds * tempo.bpm / 60.0, seconds };
-            // Replay the performance as of this frame's beat.
-            let (mut frame_params, mut frame_mods) = (params.to_vec(), modulators.clone());
-            if let Some(perf) = &job.performance {
-                if let Some((scenes, arrangement)) = &perf.song {
-                    if let Some(s) = arrangement.scene_at(clock.beat, tempo.beats_per_bar).and_then(|i| scenes.get(i)) {
-                        for p in &mut frame_params {
-                            if let Some(v) = s.params.get(&p.id) {
-                                p.value = *v;
-                            }
-                        }
-                    }
-                }
-                if let Some(take) = &perf.take {
-                    let state = take.state_at(clock.beat);
-                    for p in &mut frame_params {
-                        if let Some(v) = state.params.get(&p.id) {
-                            p.value = *v;
-                        }
-                    }
-                    for m in &mut frame_mods {
-                        m.fired_at = state.fired.get(&m.id).copied();
-                    }
-                }
-            }
-            scene.param_values =
-                modulation::evaluate(&frame_params, &frame_mods, clock, &scene.band_levels).0;
-            let frame_time = FrameTime { dt: 1.0 / fps, fps, clock, tempo };
-            let mut encoder = self.device.create_command_encoder(&Default::default());
-            self.encode_nodes(&mut nodes, &scene, &frame_time, &cook, &mut encoder);
+        let mut nodes = fresh_nodes(self, &scene)?;
+        let done = total - job.frames;
+        let result = run.run(self, &mut scene, &mut nodes, &mut bands, job_audio.as_ref(), &mut |this, frame, mut encoder, nodes, _| {
             let node = nodes.get(&job.node).ok_or_else(|| anyhow!("exported node is gone"))?;
             let pixels = if raw {
-                Pixels::Half(self.read_raw(encoder, &node.textures[node.current], res))
+                Pixels::Half(this.read_raw(encoder, &node.textures[node.current], res))
             } else {
-                blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, &node.textures[node.current], target, None);
-                Pixels::Bgra(self.finish_readback(encoder, target))
+                blit(&this.device, &mut encoder, &this.blit_pipeline, &this.blit_layout, &this.sampler, &node.textures[node.current], target, None);
+                Pixels::Bgra(this.finish_readback(encoder, target))
             };
             if frame < job.write_from {
-                continue;
+                return Ok(());
             }
-            if let Err(e) = sink.write(frame - job.write_from, pixels) {
-                sink.abort();
-                return Err(e);
-            }
-            let _ = events.send(ExportEvent::Progress { frame: frame + 1, total: job.frames });
+            sink.write(frame - job.write_from, pixels)?;
+            let _ = events.send(ExportEvent::Progress { frame: done + frame + 1, total });
+            Ok(())
+        });
+        if let Err(e) = result {
+            sink.abort();
+            return Err(e);
         }
         sink.finish()
     }
+
 
     /// Copies a node texture (RGBA16F) out as half floats, top row first (node textures are
     /// stored bottom row first, Shadertoy-style).
@@ -325,6 +330,101 @@ impl Renderer {
         target.buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         read_bytes(target)
+    }
+}
+
+/// One frame's work handed to the caller: the frame index, the encoder holding its node
+/// passes (to be submitted by the callback), the nodes, and the probe levels it used.
+type OnFrame<'f> = dyn FnMut(&Renderer, u32, wgpu::CommandEncoder, &HashMap<NodeId, NodeGpu>, &HashMap<NodeId, f32>) -> Result<()> + 'f;
+
+/// The export's frame loop: time advances exactly 1/fps per frame, the performance is replayed
+/// at each frame's beat, audio bands follow the soundtrack, and probes are measured after every
+/// frame (synchronously, so the next frame uses them; live rendering is a frame or two later).
+struct FrameRun<'a> {
+    frames: u32,
+    fps: f32,
+    tempo: Tempo,
+    start_seconds: f64,
+    cancel: &'a AtomicBool,
+    performance: Option<&'a ExportPerformance>,
+    params: &'a [Param],
+    modulators: &'a [crate::modulation::Modulator],
+    cook: &'a HashSet<NodeId>,
+}
+
+impl FrameRun<'_> {
+    fn run(
+        &self,
+        r: &Renderer,
+        scene: &mut Scene,
+        nodes: &mut HashMap<NodeId, NodeGpu>,
+        bands: &mut [(NodeId, audio::Band, f32)],
+        audio: Option<&FileAudio>,
+        on_frame: &mut OnFrame,
+    ) -> Result<()> {
+        let fps = self.fps;
+        let tempo = self.tempo;
+        let mut analyzer = Analyzer::new();
+        let mut probes = super::probe::ProbeState::default();
+        let mut probe_targets = HashMap::new();
+        for frame in 0..self.frames {
+            if self.cancel.load(Ordering::Relaxed) {
+                bail!("export cancelled");
+            }
+            let seconds = self.start_seconds + frame as f64 / fps as f64;
+            if let Some(file) = audio {
+                analyzer.analyze(&file.window_at(seconds as f32), file.rate as f32, fps);
+                for (id, band, level) in bands.iter_mut() {
+                    let target = (analyzer.band_level(band) * band.gain).clamp(0.0, 1.0);
+                    audio::follow(level, target, band, fps);
+                    scene.band_levels.insert(*id, *level);
+                }
+                r.write_audio(&analyzer.texture_bytes(AUDIO_TEXTURE_WIDTH as usize));
+            }
+            scene.band_levels.extend(probes.levels.iter().map(|(k, v)| (*k, *v)));
+
+            let clock = Clock { beat: seconds * tempo.bpm / 60.0, seconds };
+            // Replay the performance as of this frame's beat.
+            let (mut frame_params, mut frame_mods) = (self.params.to_vec(), self.modulators.to_vec());
+            if let Some(perf) = self.performance {
+                if let Some((scenes, arrangement)) = &perf.song {
+                    if let Some(s) = arrangement.scene_at(clock.beat, tempo.beats_per_bar).and_then(|i| scenes.get(i)) {
+                        for p in &mut frame_params {
+                            if let Some(v) = s.params.get(&p.id) {
+                                p.value = *v;
+                            }
+                        }
+                    }
+                }
+                if let Some(take) = &perf.take {
+                    let state = take.state_at(clock.beat);
+                    for p in &mut frame_params {
+                        if let Some(v) = state.params.get(&p.id) {
+                            p.value = *v;
+                        }
+                    }
+                    for m in &mut frame_mods {
+                        m.fired_at = state.fired.get(&m.id).copied();
+                    }
+                }
+            }
+            scene.param_values = modulation::evaluate(&frame_params, &frame_mods, clock, &scene.band_levels).0;
+            let frame_time = FrameTime { dt: 1.0 / fps, fps, clock, tempo };
+            let mut encoder = r.device.create_command_encoder(&Default::default());
+            let rendered = r.encode_nodes(nodes, scene, &frame_time, self.cook, &mut encoder);
+            let measured = r.encode_measurements(nodes, scene, &rendered, &mut probe_targets, &mut encoder, false);
+            let levels = probes.levels.clone();
+            on_frame(r, frame, encoder, nodes, &levels)?;
+            if measured.all().next().is_some() {
+                for rb in measured.all() {
+                    rb.buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+                }
+                let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
+                let (images, outputs) = measured.read();
+                probes.ingest(self.modulators, &images, &outputs);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -702,6 +802,73 @@ mod tests {
         }
         let size = image::image_dimensions(&still).unwrap();
         assert_eq!([size.0, size.1], graph.resolution);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Probes on the real GPU: a shader's `mainOutputs` and its image's brightness are read
+    /// back live, and in export a probe modulating another node's control changes that node's
+    /// frames from the second frame on (measured after each frame, used by the next).
+    #[test]
+    fn probes_read_shader_outputs_and_images() {
+        use crate::modulation::ProbeFeature;
+        let mut graph = Graph::default();
+        graph.resolution = [64, 36];
+        let src = graph.add_node(
+            "src",
+            [0.0, 0.0],
+            "// outputs: level\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(vec3(step(p.x, iResolution.x * 0.5)), 1.0); }\nvoid mainOutputs(out vec4 o) { o = vec4(0.75, -3.0, 0.0, 1.0); }\n",
+        );
+        assert_eq!(crate::shaders::output_names(&graph.node(src).unwrap().source), vec!["level".to_string()]);
+        let probe = |graph: &mut Graph, feature| {
+            let id = graph.add_modulator(ModKind::new(7), [0.0, 0.0]);
+            if let ModKind::Probe(p) = &mut graph.modulator_mut(id).unwrap().kind {
+                p.node = Some(src);
+                p.feature = feature;
+                p.smoothing = 0.0;
+            }
+            id
+        };
+        let out = probe(&mut graph, ProbeFeature::Output(0));
+        let bright = probe(&mut graph, ProbeFeature::Brightness);
+        // A second node shows the probe as a colour through a control.
+        let level = graph.add_param(crate::graph::ControlKind::Slider, crate::graph::Scope::All);
+        {
+            let p = graph.param_mut(level).unwrap();
+            p.name = "level".into();
+            p.min = 0.0;
+            p.max = 1.0;
+            p.value = [0.0, 0.0];
+        }
+        graph.add_route(out, level, 0);
+        graph.param_mut(level).unwrap().mods[0].depth = 1.0;
+        let show = graph.add_node("show", [0.0, 0.0], "void mainImage(out vec4 c, in vec2 p) { c = vec4(vec3(level), 1.0); }");
+
+        let scene = starter_scene(&graph);
+        let handle = spawn(scene.clone());
+        let mut seen = None;
+        for _ in 0..120 {
+            let f = handle.frames.recv().unwrap();
+            if let (Some(a), Some(b)) = (f.probe_levels.get(&out), f.probe_levels.get(&bright)) {
+                seen = Some((*a, *b));
+                if (*a - 0.75).abs() < 1e-4 && (*b - 0.5).abs() < 0.02 {
+                    break;
+                }
+            }
+        }
+        let (a, b) = seen.expect("probes never measured");
+        assert!((a - 0.75).abs() < 1e-4, "shader output read back as {a}");
+        assert!((b - 0.5).abs() < 0.02, "half-white image measured {b}");
+        let frames = handle.frames.clone();
+        std::thread::spawn(move || while frames.recv().is_ok() {});
+
+        let root = std::env::temp_dir().join(format!("feedback-probe-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        export(&handle, scene, show, &root);
+        let px = |i: u32| image::open(root.join(format!("frame_{i:05}.png"))).unwrap().to_rgba8().get_pixel(4, 4).0[0];
+        assert_eq!(px(0), 0, "nothing measured before the first frame");
+        for i in 1..6 {
+            assert!((px(i) as i32 - 191).abs() <= 1, "frame {i}: {}", px(i));
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

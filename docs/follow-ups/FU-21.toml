@@ -1,0 +1,7 @@
+id = 21
+title = "Probe regions and more features"
+phase = "8"
+priority = "low"
+why = """Probes measure the whole image."""
+details = """Add a region of interest (drag a box on the pane), per-region grids (e.g. 4 columns as 4 values), hue, edge density and optical-flow direction."""
+status = "open"

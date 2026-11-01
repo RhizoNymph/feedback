@@ -918,7 +918,17 @@ impl FeedbackApp {
             ModKind::Probe(p) => {
                 let nodes: Vec<Option<NodeId>> =
                     std::iter::once(None).chain(self.graph.nodes.iter().map(|n| Some(n.id))).collect();
-                let name = p.node.and_then(|n| self.graph.node(n)).map(|n| n.name.clone());
+                let probed = p.node.and_then(|n| self.graph.node(n));
+                let name = probed.map(|n| n.name.clone());
+                // Shader outputs show the names the shader gives them.
+                let names = probed.map(|n| crate::shaders::output_names(&n.source)).unwrap_or_default();
+                let feature = match p.feature {
+                    ProbeFeature::Output(i) => match names.get(i as usize) {
+                        Some(n) => format!("out {n}"),
+                        None => p.feature.label(),
+                    },
+                    f => f.label(),
+                };
                 let mut chips = vec![
                     toggle(
                         "node",
@@ -934,7 +944,7 @@ impl FeedbackApp {
                     ),
                     toggle(
                         "pfeature",
-                        p.feature.label(),
+                        feature,
                         false,
                         cx,
                         Box::new(|m| {
@@ -1201,13 +1211,20 @@ fn paint_plot(window: &mut Window, b: Bounds<Pixels>, plot: &Plot) {
             };
             window.paint_quad(fill(Bounds::new(to([-2.0, 0.0]), size(px(side), px(1.0))), rgb(colors::BORDER)));
             window.paint_quad(fill(Bounds::new(to([0.0, 2.0]), size(px(1.0), px(side))), rgb(colors::BORDER)));
-            let mut path = PathBuilder::stroke(px(1.0));
-            path.move_to(to([0.0, 0.0]));
+            // The orbit's path as dotted lines: plain quads. A stroked path whose shape changes
+            // every frame (c moves) costs gpui a re-tessellation and path-atlas pass per frame,
+            // which made frames late on the iGPU; quads are nearly free.
+            let mut last = to([0.0, 0.0]);
             for z in points {
-                path.line_to(to(*z));
-            }
-            if let Ok(path) = path.build() {
-                window.paint_path(path, rgb(0x2a7d6e));
+                let p = to(*z);
+                let (dx, dy) = (f32::from(p.x - last.x), f32::from(p.y - last.y));
+                let n = ((dx.abs().max(dy.abs())) / 4.0).ceil() as usize;
+                for k in 0..n {
+                    let t = k as f32 / n as f32;
+                    let q = point(last.x + px(dx * t), last.y + px(dy * t));
+                    window.paint_quad(fill(Bounds::new(q, size(px(1.0), px(1.0))), rgb(0x2a7d6e)));
+                }
+                last = p;
             }
             let dot = |p: Point<Pixels>, r: f32| Bounds::new(p - point(px(r), px(r)), size(px(2.0 * r), px(2.0 * r)));
             for (i, z) in points.iter().enumerate() {

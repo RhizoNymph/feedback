@@ -416,6 +416,11 @@ impl FeedbackApp {
         self.clock_at = Instant::now();
         self.modulated = frame.param_values;
         self.mod_outputs = frame.mod_outputs;
+        // Probe levels are measured by the renderer; they reach the audio thread (and the
+        // node plots) the same way audio-band levels do.
+        for (id, level) in frame.probe_levels {
+            self.mod_band_levels.insert(id, level);
+        }
         if let Some(engine) = &self.audio.engine {
             let peers = engine.stats.link_peers.load(std::sync::atomic::Ordering::Relaxed);
             self.link_peers = (peers != u64::MAX).then_some(peers);
@@ -1494,9 +1499,10 @@ impl FeedbackApp {
 
 impl Render for FeedbackApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let started = Instant::now();
         self.window_width.set(f32::from(window.viewport_size().width));
         self.sync_bpm_field(window, cx);
-        div()
+        let tree = div()
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::add_node))
@@ -1530,7 +1536,11 @@ impl Render for FeedbackApp {
             .children(self.render_mod_wire())
             .children(self.render_export_overlay(cx))
             .children(self.render_audio_settings(cx))
-            .children(self.render_rename(cx))
+            .children(self.render_rename(cx));
+        if let Some(stats) = &mut self.stats {
+            stats.ui_build_ms = stats.ui_build_ms.max(started.elapsed().as_secs_f32() * 1000.0);
+        }
+        tree
     }
 }
 
@@ -1580,6 +1590,8 @@ struct Stats {
     /// Worst audio callback time as a share of its deadline (permille) this period.
     audio_load: u32,
     overruns: u64,
+    /// Longest time building the UI's element tree this period (layout and paint come after).
+    ui_build_ms: f32,
 }
 
 impl Stats {
@@ -1596,6 +1608,7 @@ impl Stats {
             worst_interval_ms: 0.0,
             audio_load: 0,
             overruns: 0,
+            ui_build_ms: 0.0,
         }
     }
 
@@ -1616,12 +1629,13 @@ impl Stats {
         let elapsed = (now - self.since).as_secs_f32();
         if elapsed >= 2.0 {
             eprintln!(
-                "stats: {:.1} fps, render work {:.2} ms avg, worst frame interval {:.1} ms, {nodes} nodes; audio callback peak {:.1}% of deadline, {} overruns total; run: {:.2} fps over {:.0} s, {} late frames",
+                "stats: {:.1} fps, render work {:.2} ms avg, worst frame interval {:.1} ms, {nodes} nodes; audio callback peak {:.1}% of deadline, {} overruns total; UI build max {:.1} ms; run: {:.2} fps over {:.0} s, {} late frames",
                 self.frames as f32 / elapsed,
                 self.work_ms / self.frames as f32,
                 self.worst_interval_ms,
                 self.audio_load as f32 / 10.0,
                 self.overruns,
+                self.ui_build_ms,
                 self.run_frames as f64 / (now - self.run_start).as_secs_f64(),
                 (now - self.run_start).as_secs_f64(),
                 self.run_late,

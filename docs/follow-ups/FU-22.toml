@@ -1,0 +1,7 @@
+id = 22
+title = "Move LFO and envelope plots off stroked paths"
+phase = "perf"
+priority = "low"
+why = """The Julia orbit plot showed that gpui stroked paths whose shape changes every frame are costly on the iGPU UI. LFO plots repaint a path each frame too, though their shape only changes when the window scrolls."""
+details = """Measure with many LFOs on screen; if it matters, draw curves as quads (as the orbit plot does) or cache the path per cycle window."""
+status = "open"

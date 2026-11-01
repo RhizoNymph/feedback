@@ -1,0 +1,14 @@
+id = 53
+title = "Probe modulator: image measurements read back with the frame; export measures in a first pass when probes drive audio"
+status = "accepted"
+date = "2026-11-01"
+phase = "8"
+context = """Some visual states (feedback trails, anything chaotic) can't be computed on the CPU and have to be measured from the image. Live, that means readback latency; the user accepted that it only needs to be exact in exported material."""
+decision = """A Probe modulator kind measures one node: brightness, red/green/blue, coverage, contrast, motion, centre x/y, or a shader output (ADR-54). The GPU box-filters the node into a 64x36 image that is read back with the frame's other readbacks; statistics are computed on the render thread, smoothed, used by the renderer directly, and sent to the UI and audio thread like audio-band levels. Live latency is about two frames for visuals and three or four for audio. Export measures after every frame (synchronously) and uses the values on the next frame. When probes can affect audio, export renders the picture twice: a measuring pass records each probe's level per frame, the offline audio follows that timeline, then the writing pass produces identical frames."""
+alternatives = [
+  "Compute statistics in a compute shader (less readback, more code; the 64x36 image is about 9 KB).",
+  "Accept inexact export audio (the user asked for exact exports).",
+]
+consequences = """Probed nodes are always cooked, even when nothing shows them. Exports with probes driving audio take twice as long. In the measuring pass, audio bands hold still because there is no soundtrack yet (only matters if the sound also feeds back into the visuals that the probes measure)."""
+overruled = false
+overrule_notes = ""

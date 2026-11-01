@@ -1,0 +1,479 @@
+{
+  "nodes": [
+    {
+      "id": 0,
+      "name": "julia1",
+      "pos": [
+        40.0,
+        60.0
+      ],
+      "inputs": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\julia1.glsl"
+    },
+    {
+      "id": 1,
+      "name": "trails1",
+      "pos": [
+        320.0,
+        60.0
+      ],
+      "inputs": [
+        0,
+        1,
+        null,
+        null
+      ],
+      "shader": "shaders\\trails1.glsl"
+    }
+  ],
+  "next_id": 13,
+  "resolution": [
+    1280,
+    720
+  ],
+  "params": [
+    {
+      "id": 0,
+      "name": "seed",
+      "kind": "XyPad",
+      "value": [
+        -0.5,
+        0.0
+      ],
+      "default": [
+        -0.5,
+        0.0
+      ],
+      "min": -1.5,
+      "max": 1.5,
+      "scope": {
+        "Nodes": [
+          0
+        ]
+      },
+      "mods": [
+        {
+          "source": 2,
+          "depth": 0.24,
+          "axis": 0
+        },
+        {
+          "source": 3,
+          "depth": 0.24,
+          "axis": 1
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "name": "glow",
+      "kind": "Knob",
+      "value": [
+        0.3,
+        0.0
+      ],
+      "default": [
+        0.3,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          0
+        ]
+      },
+      "mods": [
+        {
+          "source": 6,
+          "depth": 0.6,
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "cutoff",
+      "kind": "Knob",
+      "value": [
+        0.3,
+        0.0
+      ],
+      "default": [
+        0.3,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [
+        {
+          "source": 6,
+          "depth": 0.6,
+          "axis": 0
+        }
+      ],
+      "audio": [
+        {
+          "node": 7,
+          "index": 4
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "body",
+      "kind": "Knob",
+      "value": [
+        0.15,
+        0.0
+      ],
+      "default": [
+        0.15,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [
+        {
+          "source": 11,
+          "depth": 0.7,
+          "axis": 0
+        }
+      ],
+      "audio": [
+        {
+          "node": 7,
+          "index": 5
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "space",
+      "kind": "Knob",
+      "value": [
+        0.2,
+        0.0
+      ],
+      "default": [
+        0.2,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [
+        {
+          "source": 12,
+          "depth": 0.7,
+          "axis": 0
+        }
+      ],
+      "audio": [
+        {
+          "node": 9,
+          "index": 3
+        }
+      ]
+    }
+  ],
+  "next_param_id": 5,
+  "modulators": [
+    {
+      "id": 2,
+      "name": "lfo1",
+      "pos": [
+        40.0,
+        300.0
+      ],
+      "kind": {
+        "Lfo": {
+          "shape": "Sine",
+          "rate": {
+            "Beats": 32.0
+          },
+          "phase": 0.0,
+          "bipolar": true
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    },
+    {
+      "id": 3,
+      "name": "lfo2",
+      "pos": [
+        40.0,
+        420.0
+      ],
+      "kind": {
+        "Lfo": {
+          "shape": "Sine",
+          "rate": {
+            "Beats": 32.0
+          },
+          "phase": 0.25,
+          "bipolar": true
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    },
+    {
+      "id": 4,
+      "name": "melody",
+      "pos": [
+        320.0,
+        300.0
+      ],
+      "kind": {
+        "Julia": {
+          "feature": "OrbitAngle",
+          "control": 0,
+          "c": [
+            0.0,
+            0.0
+          ],
+          "rate": 0.25,
+          "length": 8
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    },
+    {
+      "id": 5,
+      "name": "rhythm",
+      "pos": [
+        320.0,
+        420.0
+      ],
+      "kind": {
+        "Julia": {
+          "feature": "OrbitAlive",
+          "control": 0,
+          "c": [
+            0.0,
+            0.0
+          ],
+          "rate": 0.25,
+          "length": 8
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    },
+    {
+      "id": 6,
+      "name": "tension",
+      "pos": [
+        320.0,
+        540.0
+      ],
+      "kind": {
+        "Julia": {
+          "feature": "Tension",
+          "control": 0,
+          "c": [
+            0.0,
+            0.0
+          ],
+          "rate": 0.25,
+          "length": 8
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    },
+    {
+      "id": 10,
+      "name": "notes",
+      "pos": [
+        600.0,
+        360.0
+      ],
+      "kind": {
+        "Notes": {
+          "timing": {
+            "Every": 0.25
+          },
+          "scale": "PentatonicMinor",
+          "root": 9,
+          "low": 57,
+          "range": 24,
+          "length": 0.6,
+          "channel": 0,
+          "target": {
+            "Instrument": 7
+          }
+        }
+      },
+      "amount": 1.0,
+      "mods": [
+        {
+          "source": 4,
+          "depth": 1.0,
+          "axis": 0
+        },
+        {
+          "source": 5,
+          "depth": 1.0,
+          "axis": 1
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "name": "interior",
+      "pos": [
+        600.0,
+        540.0
+      ],
+      "kind": {
+        "Probe": {
+          "node": 0,
+          "feature": {
+            "Output": 0
+          },
+          "smoothing": 0.8,
+          "range": [
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    },
+    {
+      "id": 12,
+      "name": "motion",
+      "pos": [
+        600.0,
+        660.0
+      ],
+      "kind": {
+        "Probe": {
+          "node": 1,
+          "feature": "Motion",
+          "smoothing": 0.9,
+          "range": [
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    }
+  ],
+  "tempo": {
+    "bpm": 96.0,
+    "beats_per_bar": 4
+  },
+  "link": false,
+  "audio_nodes": [
+    {
+      "id": 7,
+      "name": "synth1",
+      "pos": [
+        900.0,
+        300.0
+      ],
+      "kind": {
+        "Native": "Synth"
+      },
+      "inputs": [],
+      "output": false,
+      "params": [
+        0.66,
+        0.34,
+        0.52,
+        0.5,
+        0.55,
+        0.25,
+        0.65,
+        0.02,
+        0.35,
+        0.3,
+        0.35,
+        0.55,
+        0.6
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 8,
+      "name": "delay1",
+      "pos": [
+        1140.0,
+        300.0
+      ],
+      "kind": {
+        "Native": "Delay"
+      },
+      "inputs": [
+        7
+      ],
+      "output": false,
+      "params": [
+        0.45,
+        0.45,
+        1.0,
+        0.35
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 9,
+      "name": "reverb1",
+      "pos": [
+        1380.0,
+        300.0
+      ],
+      "kind": {
+        "Native": "Reverb"
+      },
+      "inputs": [
+        8
+      ],
+      "output": true,
+      "params": [
+        0.7,
+        0.4,
+        1.0,
+        0.3
+      ],
+      "midi": "All"
+    }
+  ],
+  "perform": {
+    "takes": [],
+    "scenes": [],
+    "quantize": "Bar",
+    "arrangement": {
+      "slots": []
+    },
+    "cues": {}
+  },
+  "midi": {
+    "mappings": [],
+    "next_id": 0,
+    "clock_out": [],
+    "disabled_inputs": []
+  },
+  "snapshots": []
+}

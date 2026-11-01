@@ -283,6 +283,61 @@ mod tests {
     use crate::graph::{AudioBinding, ControlKind, Scope};
     use crate::modulation::{Lfo, ModKind, Rate, Shape};
 
+    /// A Julia modulator reading an XY control as c gates a Notes modulator playing a synth:
+    /// connected (c = 0) plays, dust (c = 1) doesn't. In export, a probe's measured levels
+    /// arrive as a per-frame timeline.
+    #[test]
+    fn julia_gates_notes_and_timelines_drive_levels() {
+        use crate::modulation::{JuliaFeature, Julia};
+        use crate::notes::{Target, Timing};
+        let mut g = Graph::default();
+        let synth = g.add_audio_node(crate::engine::NodeKind::Synth, [0.0; 2]);
+        let pad = g.add_param(ControlKind::XyPad, Scope::All);
+        g.param_mut(pad).unwrap().value = [0.0, 0.0];
+        let julia = g.add_modulator(
+            ModKind::Julia(Julia { feature: JuliaFeature::Connected, control: Some(pad), c: [5.0, 5.0], rate: 1.0, length: 4 }),
+            [0.0; 2],
+        );
+        let notes = g.add_modulator(ModKind::new(6), [0.0; 2]);
+        if let ModKind::Notes(n) = &mut g.modulator_mut(notes).unwrap().kind {
+            n.target = Target::Instrument(synth);
+            n.timing = Timing::Every(1.0);
+        }
+        g.add_mod_route(julia, notes).unwrap(); // pitch
+        g.add_mod_route(julia, notes).unwrap_err(); // already routed
+        g.modulator_mut(notes).unwrap().mods[0].axis = 1; // as the gate
+        let slots = HashMap::from([(synth, 3usize)]);
+        let play = |g: &Graph| {
+            let mut prog = ModProgram::compile(g, &slots, &HashMap::new()).unwrap();
+            let mut ons = Vec::new();
+            for i in 0..8 {
+                let clock = Clock { beat: i as f64 * 0.5, seconds: i as f64 * 0.25 };
+                let block = Block { span_beats: 0.5, frames: 100, playing: true };
+                prog.run(clock, block, |_, _, _| {}, |d, m, o| if m[0] & 0xf0 == 0x90 { ons.push((d, o)) });
+            }
+            ons
+        };
+        let ons = play(&g);
+        assert_eq!(ons.len(), 4, "a note every beat while connected: {ons:?}");
+        assert!(ons.iter().all(|(d, _)| *d == crate::notes::Dest::Slot(3)));
+        g.param_mut(pad).unwrap().value = [1.0, 0.0];
+        assert!(play(&g).is_empty(), "c = 1 escapes: dust, gate closed");
+
+        // A probe gating instead, its level coming from an export timeline at 4 fps.
+        let probe = g.add_modulator(ModKind::new(7), [0.0; 2]);
+        g.modulator_mut(notes).unwrap().mods[0].source = probe;
+        let mut prog = ModProgram::compile(&g, &slots, &HashMap::new()).unwrap();
+        let index = g.modulators.iter().position(|m| m.id == probe).unwrap();
+        prog.timelines = Some((4.0, vec![(index, vec![0.0, 0.0, 1.0, 1.0])]));
+        let mut ons = Vec::new();
+        for i in 0..4 {
+            let clock = Clock { beat: i as f64, seconds: i as f64 * 0.25 };
+            let block = Block { span_beats: 1.0, frames: 100, playing: true };
+            prog.run(clock, block, |_, _, _| {}, |_, m, _| if m[0] & 0xf0 == 0x90 { ons.push(i) });
+        }
+        assert_eq!(ons, vec![2, 3], "notes only once the timeline opens the gate");
+    }
+
     /// A control at 0.25 with a saw LFO at +50% drives synth cutoff; the audio thread sees the
     /// same modulated value the render thread would.
     #[test]

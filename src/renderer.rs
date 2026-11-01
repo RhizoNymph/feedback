@@ -17,11 +17,14 @@ use crate::shaders::{self, Globals, ParamDecl};
 
 mod export;
 mod gpu_profile;
+mod probe;
 pub use export::{Command, ExportEvent, ExportJob, ExportOutput, ExportPerformance, ImageFormat, VideoCodec, find_ffmpeg};
 
 const NODE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// gpui's `RenderImage` is BGRA, so read back in that order and skip any swizzle.
 const VIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+/// Shader outputs (`mainOutputs`): one pixel of four floats.
+const OUTPUTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const TARGET_FPS: f64 = 60.0;
 /// Must match `binding = 6` in the generated `FeedbackParams` block.
 const PARAMS_BINDING: u32 = 6;
@@ -112,6 +115,8 @@ pub struct Frame {
     /// Uniform values after modulation, by name.
     pub param_values: HashMap<String, [f32; 2]>,
     pub mod_outputs: HashMap<NodeId, f32>,
+    /// Current 0..1 level of each probe modulator.
+    pub probe_levels: HashMap<NodeId, f32>,
     /// Render-thread time spent on this frame (encode, GPU wait, readback), in ms.
     pub work_ms: f32,
 }
@@ -165,6 +170,8 @@ struct NodeGpu {
     /// Frame time of frames this node skipped (preview throttling), added to its next
     /// `iTimeDelta`. Always zero in export, which never skips.
     skipped_dt: f32,
+    /// For shaders with `mainOutputs`: its pipeline and the pixel it writes.
+    outputs: Option<(wgpu::RenderPipeline, Target)>,
 }
 
 /// A BGRA8 texture plus the staging buffer it is copied into for readback. Live targets
@@ -176,6 +183,8 @@ struct Target {
     spare: wgpu::Buffer,
     size: [u32; 2],
     padded_row: u32,
+    /// Bytes per pixel.
+    bpp: u32,
 }
 
 impl Target {
@@ -185,7 +194,7 @@ impl Target {
     }
 
     fn readback(&self) -> Readback {
-        Readback { buffer: self.buffer.clone(), size: self.size, padded_row: self.padded_row }
+        Readback { buffer: self.buffer.clone(), size: self.size, padded_row: self.padded_row, bpp: self.bpp }
     }
 }
 
@@ -194,6 +203,7 @@ struct Readback {
     buffer: wgpu::Buffer,
     size: [u32; 2],
     padded_row: u32,
+    bpp: u32,
 }
 
 /// The previous frame's readbacks. Frames are pipelined: the GPU renders frame N while the
@@ -202,6 +212,35 @@ struct InFlight {
     submission: wgpu::SubmissionIndex,
     previews: Vec<(NodeId, Readback)>,
     views: Vec<(ViewSlot, Readback)>,
+    measured: Measured,
+}
+
+/// Readbacks for probes: measured images and shader outputs, by node.
+#[derive(Default)]
+struct Measured {
+    images: Vec<(NodeId, Readback)>,
+    outputs: Vec<(NodeId, Readback)>,
+}
+
+impl Measured {
+    fn all(&self) -> impl Iterator<Item = &Readback> {
+        self.images.iter().chain(&self.outputs).map(|(_, r)| r)
+    }
+
+    /// Reads the (mapped) buffers: images as BGRA, outputs as four floats.
+    fn read(self) -> (Vec<(NodeId, Vec<u8>, [u32; 2])>, HashMap<NodeId, [f32; 4]>) {
+        let images = self.images.into_iter().map(|(id, r)| (id, r.bytes(), r.size)).collect();
+        let outputs = self
+            .outputs
+            .into_iter()
+            .map(|(id, r)| {
+                let b = r.bytes();
+                let f = |i: usize| b.get(i * 4..i * 4 + 4).map_or(0.0, |x| f32::from_le_bytes([x[0], x[1], x[2], x[3]]));
+                (id, [f(0), f(1), f(2), f(3)])
+            })
+            .collect();
+        (images, outputs)
+    }
 }
 
 struct Renderer {
@@ -213,6 +252,10 @@ struct Renderer {
     node_pipeline_layout: wgpu::PipelineLayout,
     blit_layout: wgpu::BindGroupLayout,
     blit_pipeline: wgpu::RenderPipeline,
+    /// Box-filtered downsample into probe images.
+    probe_pipeline: wgpu::RenderPipeline,
+    probe_targets: HashMap<NodeId, Target>,
+    probes: probe::ProbeState,
     sampler: wgpu::Sampler,
     black: wgpu::TextureView,
     /// `iAudio`: row 0 spectrum, row 1 waveform.
@@ -325,27 +368,35 @@ impl Renderer {
             bind_group_layouts: &[Some(&blit_layout)],
             immediate_size: 0,
         });
-        let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("blit"),
-            layout: Some(&blit_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &vertex,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &blit_module,
-                entry_point: Some("fs_main"),
-                targets: &[Some(VIEW_FORMAT.into())],
-                compilation_options: Default::default(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
+        let downsample = |label, module: &wgpu::ShaderModule| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&blit_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &vertex,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(VIEW_FORMAT.into())],
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let blit_pipeline = downsample("blit", &blit_module);
+        let probe_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("probe"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(probe::PROBE_WGSL)),
         });
+        let probe_pipeline = downsample("probe", &probe_module);
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("linear-clamp"),
@@ -390,6 +441,9 @@ impl Renderer {
             node_pipeline_layout,
             blit_layout,
             blit_pipeline,
+            probe_pipeline,
+            probe_targets: HashMap::new(),
+            probes: probe::ProbeState::default(),
             sampler,
             black,
             audio,
@@ -454,6 +508,8 @@ impl Renderer {
             scene.transport = transport;
             fps = fps * 0.9 + (1.0 / dt.max(1e-4)) as f32 * 0.1;
 
+            // Probes are measured here, so the render thread's own levels are the freshest.
+            scene.band_levels.extend(self.probes.levels.iter().map(|(k, v)| (*k, *v)));
             let (values, mod_outputs) =
                 modulation::evaluate(&scene.params, &scene.modulators, clock, &scene.band_levels);
             scene.param_values = values;
@@ -463,6 +519,7 @@ impl Renderer {
             frame.clock = clock;
             frame.param_values = std::mem::take(&mut scene.param_values);
             frame.mod_outputs = mod_outputs;
+            frame.probe_levels = self.probes.levels.clone();
             frame.work_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
             self.update_throttle(frame.work_ms, frame_budget);
 
@@ -539,6 +596,7 @@ impl Renderer {
                         param_buffer: self.uniform_buffer("params", 16),
                         frame: 0,
                         skipped_dt: 0.0,
+                        outputs: None,
                     };
                     nodes.insert(desc.id, node);
                 }
@@ -546,7 +604,13 @@ impl Renderer {
 
             if nodes[&desc.id].rev != desc.rev {
                 // A failed compile keeps the last working pipeline (and its param layout).
-                let result = self.build_pipeline(&desc.source, &desc.params);
+                let result = self.build_pipeline(&desc.source, &desc.params, false);
+                // The outputs entry compiles from the same source; if it fails the node still
+                // draws, it just has no outputs.
+                let outputs = (result.is_ok() && shaders::has_outputs(&desc.source))
+                    .then(|| self.build_pipeline(&desc.source, &desc.params, true).ok())
+                    .flatten()
+                    .map(|p| (p, new_target(&self.device, [1, 1], OUTPUTS_FORMAT)));
                 let (offsets, size) = shaders::param_layout(&desc.params);
                 let buffer = result
                     .is_ok()
@@ -558,6 +622,7 @@ impl Renderer {
                     desc.rev,
                     result.map(|p| {
                         node.pipeline = Some(p);
+                        node.outputs = outputs;
                         node.params = desc.params.to_vec();
                         node.param_offsets = offsets;
                         node.param_buffer = buffer.unwrap();
@@ -597,8 +662,9 @@ impl Renderer {
         &self,
         source: &str,
         params: &[ParamDecl],
+        outputs: bool,
     ) -> Result<wgpu::RenderPipeline, String> {
-        let module = shaders::compile(source, params)?;
+        let module = shaders::compile_entry(source, params, outputs)?;
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let fragment = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("node"),
@@ -616,7 +682,7 @@ impl Renderer {
             fragment: Some(wgpu::FragmentState {
                 module: &fragment,
                 entry_point: Some("main"),
-                targets: &[Some(NODE_FORMAT.into())],
+                targets: &[Some(if outputs { OUTPUTS_FORMAT } else { NODE_FORMAT }.into())],
                 compilation_options: Default::default(),
             }),
             primitive: Default::default(),
@@ -643,11 +709,13 @@ impl Renderer {
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut nodes = std::mem::take(&mut self.nodes);
+        let (probed, read) = probe::wanted(&scene.modulators);
         let roots: Vec<NodeId> = match &scene.preview_nodes {
             Some(ids) => ids
                 .iter()
                 .copied()
                 .chain(scene.views.values().map(|v| v.node))
+                .chain(probed.iter().chain(&read).copied())
                 .collect(),
             None => scene.nodes.iter().map(|n| n.id).collect(),
         };
@@ -656,7 +724,9 @@ impl Renderer {
         if self.throttle_previews && scene.preview_nodes.is_some() {
             // Everything feeding a view, output or NDI cooks every frame; nodes only seen as
             // graph previews take turns, half on even frames and half on odd ones.
-            let views: Vec<NodeId> = scene.views.values().map(|v| v.node).collect();
+            // Probed nodes count as viewed: their measurements drive modulation.
+            let views: Vec<NodeId> =
+                scene.views.values().map(|v| v.node).chain(probed.iter().chain(&read).copied()).collect();
             let full = upstream(scene, &views);
             let parity = self.frame_count;
             cook.retain(|id| {
@@ -784,6 +854,24 @@ impl Renderer {
                 pass.set_bind_group(0, &bind_group, &[]);
                 pass.draw(0..3, 0..1);
             }
+            if let Some((pipeline, target)) = &node.outputs {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("outputs"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target.view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
 
             let node = nodes.get_mut(id).unwrap();
             node.current = write_index;
@@ -852,6 +940,12 @@ impl Renderer {
             views.push((*slot, target.readback()));
         }
 
+        let mut nodes = std::mem::take(&mut self.nodes);
+        let mut probe_targets = std::mem::take(&mut self.probe_targets);
+        let measured = self.encode_measurements(&mut nodes, scene, &rendered, &mut probe_targets, &mut encoder, true);
+        self.nodes = nodes;
+        self.probe_targets = probe_targets;
+
         if let Some(p) = &self.profiler {
             p.resolve(&mut encoder);
         }
@@ -859,19 +953,21 @@ impl Renderer {
         if let Some(p) = &mut self.profiler {
             p.collect(&self.device);
         }
-        for r in previews.iter().map(|(_, r)| r).chain(views.iter().map(|(_, r)| r)) {
+        for r in previews.iter().map(|(_, r)| r).chain(views.iter().map(|(_, r)| r)).chain(measured.all()) {
             r.buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         }
 
         // 3. Read back the previous frame. The GPU works through this frame meanwhile, so it
         //    never idles waiting for the copy-out.
-        let previous = self.in_flight.replace(InFlight { submission, previews, views });
+        let previous = self.in_flight.replace(InFlight { submission, previews, views, measured });
         let (preview_images, view_images) = match previous {
             Some(done) => {
                 let _ = self.device.poll(wgpu::PollType::Wait {
                     submission_index: Some(done.submission),
                     timeout: None,
                 });
+                let (images, outputs) = done.measured.read();
+                self.probes.ingest(&scene.modulators, &images, &outputs);
                 (
                     done.previews.into_iter().map(|(id, r)| (id, r.image())).collect(),
                     done.views.into_iter().map(|(slot, r)| (slot, r.image())).collect(),
@@ -889,8 +985,44 @@ impl Renderer {
             clock: Clock::default(),
             param_values: HashMap::new(),
             mod_outputs: HashMap::new(),
+            probe_levels: HashMap::new(),
             work_ms: 0.0,
         }
+    }
+
+    /// Encodes the probes' downsamples and shader-output copies for nodes drawn this frame.
+    /// `flip` swaps staging buffers first (live rendering, where the last frame's may still
+    /// be waiting to be read).
+    fn encode_measurements(
+        &self,
+        nodes: &mut HashMap<NodeId, NodeGpu>,
+        scene: &Scene,
+        rendered: &HashSet<NodeId>,
+        targets: &mut HashMap<NodeId, Target>,
+        encoder: &mut wgpu::CommandEncoder,
+        flip: bool,
+    ) -> Measured {
+        let (images, outputs) = probe::wanted(&scene.modulators);
+        targets.retain(|id, _| images.contains(id));
+        let mut measured = Measured::default();
+        for id in images.iter().filter(|id| rendered.contains(id)) {
+            let Some(node) = nodes.get(id) else { continue };
+            let target = ensure_target(&self.device, targets.entry(*id), probe::PROBE_SIZE);
+            if flip {
+                target.flip();
+            }
+            blit(&self.device, encoder, &self.probe_pipeline, &self.blit_layout, &self.sampler, &node.textures[node.current], target, None);
+            measured.images.push((*id, target.readback()));
+        }
+        for id in outputs.iter().filter(|id| rendered.contains(id)) {
+            let Some((_, target)) = nodes.get_mut(id).and_then(|n| n.outputs.as_mut()) else { continue };
+            if flip {
+                target.flip();
+            }
+            copy_out(encoder, target);
+            measured.outputs.push((*id, target.readback()));
+        }
+        measured
     }
 }
 
@@ -926,36 +1058,17 @@ fn ensure_target<'a, K>(
     entry: std::collections::hash_map::Entry<'a, K, Target>,
     size: [u32; 2],
 ) -> &'a mut Target {
+    ensure_target_fmt(device, entry, size, VIEW_FORMAT)
+}
+
+fn ensure_target_fmt<'a, K>(
+    device: &wgpu::Device,
+    entry: std::collections::hash_map::Entry<'a, K, Target>,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+) -> &'a mut Target {
     use std::collections::hash_map::Entry;
-    let create = || {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("view"),
-            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: VIEW_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let padded_row = (size[0] * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let staging = || {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("readback"),
-                size: (padded_row * size[1]) as u64,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
-        Target {
-            view: texture.create_view(&Default::default()),
-            texture,
-            buffer: staging(),
-            spare: staging(),
-            size,
-            padded_row,
-        }
-    };
+    let create = || new_target(device, size, format);
     match entry {
         Entry::Occupied(mut e) => {
             if e.get().size != size {
@@ -964,6 +1077,39 @@ fn ensure_target<'a, K>(
             e.into_mut()
         }
         Entry::Vacant(e) => e.insert(create()),
+    }
+}
+
+/// A render target of `format` with two staging buffers for readback.
+fn new_target(device: &wgpu::Device, size: [u32; 2], format: wgpu::TextureFormat) -> Target {
+    let bpp = format.block_copy_size(None).unwrap_or(4);
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("view"),
+        size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let padded_row = (size[0] * bpp).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let staging = || {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: (padded_row * size[1]) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    };
+    Target {
+        view: texture.create_view(&Default::default()),
+        texture,
+        buffer: staging(),
+        spare: staging(),
+        size,
+        padded_row,
+        bpp,
     }
 }
 
@@ -1004,6 +1150,11 @@ fn blit(
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
+    copy_out(encoder, target);
+}
+
+/// Copies a target's texture into its current staging buffer.
+fn copy_out(encoder: &mut wgpu::CommandEncoder, target: &Target) {
     encoder.copy_texture_to_buffer(
         target.texture.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
@@ -1028,7 +1179,7 @@ impl Readback {
     /// Tightly packed BGRA rows of the mapped buffer, top row first; unmaps it.
     fn bytes(&self) -> Vec<u8> {
         let [w, h] = self.size;
-        let row = (w * 4) as usize;
+        let row = (w * self.bpp) as usize;
         let mut pixels = Vec::with_capacity(row * h as usize);
         {
             let mapped = self.buffer.slice(..).get_mapped_range().expect("buffer was mapped");

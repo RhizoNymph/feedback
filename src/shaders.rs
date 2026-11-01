@@ -41,6 +41,30 @@ void main() {
 }
 "#;
 
+/// For shaders that define `void mainOutputs(out vec4 values)`: a second entry point,
+/// rendered into one float pixel, whose four values probes can read (ADR-54).
+const EPILOGUE_OUTPUTS: &str = r#"
+void main() {
+    vec4 values = vec4(0.0);
+    mainOutputs(values);
+    feedback_out_color = values;
+}
+"#;
+
+/// Whether a shader writes outputs for probes.
+pub fn has_outputs(source: &str) -> bool {
+    source.contains("mainOutputs")
+}
+
+/// Names for a shader's four outputs, from a `// outputs: a, b, c, d` comment.
+pub fn output_names(source: &str) -> Vec<String> {
+    source
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("//")?.trim().strip_prefix("outputs:").map(str::to_string))
+        .map(|l| l.split(',').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).take(4).collect())
+        .unwrap_or_default()
+}
+
 /// Uniform block matching `Globals` in the prelude (std140).
 #[repr(C)]
 #[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
@@ -100,11 +124,18 @@ fn prelude(params: &[ParamDecl]) -> String {
 
 /// Wraps user source and compiles it to a validated naga module.
 /// Errors are reported with line numbers relative to the user's source.
+#[cfg(test)]
 pub fn compile(user_source: &str, params: &[ParamDecl]) -> Result<naga::Module, String> {
+    compile_entry(user_source, params, false)
+}
+
+/// `compile`, with `main` calling `mainOutputs` instead of `mainImage` when `outputs`.
+pub fn compile_entry(user_source: &str, params: &[ParamDecl], outputs: bool) -> Result<naga::Module, String> {
     let prelude = prelude(params);
     let prelude_lines = prelude.lines().count();
+    let epilogue = if outputs { EPILOGUE_OUTPUTS } else { EPILOGUE };
     // naga reports locations against the concatenated text; remapped below.
-    let full = format!("{prelude}{user_source}\n{EPILOGUE}");
+    let full = format!("{prelude}{user_source}\n{epilogue}");
 
     let mut frontend = naga::front::glsl::Frontend::default();
     let options = naga::front::glsl::Options::from(naga::ShaderStage::Fragment);

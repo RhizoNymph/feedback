@@ -1,6 +1,8 @@
 mod app;
 mod audio;
 mod engine;
+#[cfg(test)]
+mod examples;
 mod graph;
 mod julia;
 mod library;

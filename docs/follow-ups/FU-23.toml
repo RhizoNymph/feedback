@@ -1,0 +1,7 @@
+id = 23
+title = "More Julia and Mandelbrot features"
+phase = "8"
+priority = "medium"
+why = """The current features cover connectedness, escape tension, period and the critical orbit."""
+details = """Candidates: the distance estimate to the Mandelbrot boundary (smooth, signed), the multiplier of the attracting cycle (how strongly it attracts, which predicts how rhythmic the orbit is), the Lyapunov exponent for chaotic c, and orbits of other starting points (e.g. iMouse) so you can play the set by touching it."""
+status = "open"

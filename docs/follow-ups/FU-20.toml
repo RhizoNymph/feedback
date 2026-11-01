@@ -1,0 +1,7 @@
+id = 20
+title = "Notes: several targets, channel choice, chords and velocity curves"
+phase = "8"
+priority = "medium"
+why = """A Notes modulator plays one instrument or port, always on channel 1, one note at a time."""
+details = """Allow a list of targets, a channel chip, chord shapes from a second pitch input, and a velocity curve. Also consider 'hold until the gate closes' timing."""
+status = "open"

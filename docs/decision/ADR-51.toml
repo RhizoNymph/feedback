@@ -1,0 +1,14 @@
+id = 51
+title = "Julia modulator: features of the set computed on the CPU from an XY control's c"
+status = "accepted"
+date = "2026-11-01"
+phase = "8"
+context = """The goal is to drive music from the state of a Julia fractal. Its musically useful structure (whether the set is connected, how close c is to the Mandelbrot boundary, the cycle the critical orbit falls into, the orbit itself) is cheap and exact to compute from c alone, without reading pixels."""
+decision = """A Julia modulator kind with eight features: connected, tension (log-scaled escape time; 1 when connected), period (of the attracting cycle, up to 16), and the critical orbit stepped along the beat (angle, radius, x, y, and 'alive', which is 1 until the orbit escapes). c comes from an XY pad control (its modulated value), so the shader and the modulator read the same number; a fixed c is the fallback. Evaluated like every other modulator on the render thread, the audio thread and in export, so all three agree. The node plot draws the orbit in the complex plane, with the current step and c marked."""
+alternatives = [
+  "Read Julia features from the rendered image (that is the Probe, ADR-53, kept for things that can't be computed).",
+  "A generic 'expression' modulator (more flexible, but no orbit stepping or period detection without writing code).",
+]
+consequences = """Routing a modulator into the XY control that a Julia reads now counts as a cycle check (the Julia's own output can't drive its c). The orbit plot is drawn with quads: a stroked gpui path whose shape changes each frame made frames late (about 5 per second) on the iGPU UI."""
+overruled = false
+overrule_notes = ""

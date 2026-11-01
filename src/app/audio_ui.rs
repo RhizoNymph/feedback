@@ -32,7 +32,7 @@ impl FeedbackApp {
                 // Silence: zero spectrum, flat waveform, band modulators at zero.
                 self.audio_texture = Some(audio::silent_texture(AUDIO_TEXTURE_WIDTH as usize).into());
                 let sourced: HashSet<NodeId> =
-                    self.graph.modulators.iter().filter(|m| m.source.is_some()).map(|m| m.id).collect();
+                    self.graph.modulators.iter().filter(|m| m.source.is_some() || matches!(m.kind, crate::modulation::ModKind::Probe(_))).map(|m| m.id).collect();
                 self.mod_band_levels.retain(|id, _| sourced.contains(id));
             }
             return;

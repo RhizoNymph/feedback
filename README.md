@@ -79,6 +79,27 @@ library, then drag a modulator's teal **●** output onto any control card to ro
   - **Steps:** a step sequencer. Click or drag in its plot to draw the steps.
   - **Random:** sample-and-hold noise, with glide between values.
   - **Audio band:** follows a frequency band of the audio input.
+  - **Julia:** a feature of the Julia set z² + c, with c taken from an XY pad (`c = <pad>`
+    chip), the same pad your fractal shader reads. `connected` is 1 while the set is in one
+    piece; `tension` rises as c nears the Mandelbrot boundary; `period` is the cycle the
+    critical orbit settles into. The orbit features step through the critical orbit z₁…zₙ
+    along the beat (`1/16 each`, `8 steps`): `orbit angle`, `radius`, `x` and `y` make
+    melodies, and `orbit alive` is a rhythm (1 until the orbit escapes). The plot shows the
+    orbit, the current step and c (orange).
+  - **Notes:** plays notes from what you route into it. Each route is an input; its chip cycles
+    `pitch`, `gate` or `vel` (new routes take the first free one). Pitch 0..1 spreads across
+    the scale degrees from the low note up the range; notes play every N beats while the gate
+    is above half, or `on change` of the quantised pitch. The `→` chip picks an instrument or
+    a MIDI output port (to Live through a loopback port such as loopMIDI). Notes are made on
+    the audio thread, so they're sample-accurate and identical in export. As a modulator, its
+    output is the note envelope.
+  - **Probe:** measures a node's image: brightness, red/green/blue, coverage, contrast,
+    motion, centre x/y, or one of the shader's outputs (see `mainOutputs` under Shader
+    format). Live it lags a frame or two; exports measure every frame exactly, and when probes
+    drive audio the export renders the picture twice so the soundtrack follows it exactly.
+- **Example:** `examples/julia-music` wires all of this together: a Julia set circling in and
+  out of the Mandelbrot set plays its own orbit as a melody, tension opens the filter, and
+  probes on the shader's interior and the trails' motion shape the synth and reverb.
 - **Amount:** every modulator has an `amt` chip (output level). Drop another modulator's
   output on a modulator to drive its amount, e.g. a slow LFO swelling a fast one. Routes that
   would loop back are refused.
@@ -261,6 +282,11 @@ uniform vec4 iMouse;                                      // pane drag / Alt-dra
 sampler2D iChannel0..iChannel3;                           // the node's inputs
 sampler2D iAudio;                                         // spectrum (y=0.25) + waveform (y=0.75)
 // plus one uniform per control in scope for this node (after modulation)
+
+// Optional: values for Probe modulators to read (x, y, z, w). Runs once per frame as a
+// single pixel, with the same inputs and controls. Name them with a comment:
+// outputs: interior, spikiness
+void mainOutputs(out vec4 values);
 ```
 
 ## How it renders

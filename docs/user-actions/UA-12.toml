@@ -1,0 +1,15 @@
+id = 12
+title = "Try the julia-music example and, for Live, set up a MIDI loopback port"
+phase = "8"
+blocking = false
+why = """Phase 8 adds Julia, Notes and Probe modulators and shader outputs, with an example project. Sending notes to Ableton Live needs a virtual MIDI port, and Windows has none built in."""
+steps = [
+  "Open examples/julia-music (pass the folder as the app's argument, or open it however you usually do). Press play: the critical orbit plays a pentatonic melody, with rests where the orbit escapes.",
+  "Move the seed XY pad by hand (or change the LFO depths) and listen to how connected regions, the boundary and dust sound.",
+  "For Live: install loopMIDI (https://www.tobias-erichsen.de/software/loopmidi.html), create a port, then click the Notes modulator's target chip until it shows 'MIDI <port>', and enable that port as a MIDI input in Live.",
+  "Try mainOutputs in your own Julia shader (see the example's julia1.glsl) and read it with a Probe.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

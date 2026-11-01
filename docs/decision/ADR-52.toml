@@ -1,0 +1,14 @@
+id = 52
+title = "Notes modulator: signals to notes on the audio thread, inputs sorted by route axis"
+status = "accepted"
+date = "2026-11-01"
+phase = "8"
+context = """Turning continuous features into melodies and rhythms needs quantisation to a scale, a step clock and a gate, with sample-accurate timing that also holds in offline export."""
+decision = """A Notes modulator kind. Routes into it fill three inputs by the route's axis: pitch, gate and velocity (new routes take the first free one at depth 100%; the chip on the route cycles it). Pitch 0..1 spreads across the scale degrees between a low note and a range; timing is every N beats (with a note length) or 'on change' (a new note when the quantised pitch changes). Notes go to an instrument in the graph (at their exact frame in the block) or to a MIDI output port. Generation runs inside the compiled modulation program on the audio thread; playing state is carried across program swaps by modulator id, and generators that disappear release their notes. As a modulator its output is the note envelope, so visuals can follow the notes."""
+alternatives = [
+  "A separate node type in the audio graph (more UI to build; the modulator graph already has routing and plots).",
+  "Generate notes on the UI thread (frame-rate timing jitter, and export would differ).",
+]
+consequences = """MIDI out goes through a lock-free queue to a 'notes-out' thread that polls every millisecond, so it has up to ~1 ms plus one audio block of jitter. One target per Notes modulator (FU-20)."""
+overruled = false
+overrule_notes = ""
