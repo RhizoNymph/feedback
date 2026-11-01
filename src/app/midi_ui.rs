@@ -152,6 +152,7 @@ impl FeedbackApp {
                 if let Some(p) = self.graph.param_mut(id) {
                     p.set_normalized(axis, t);
                 }
+                self.focus_param(id);
             }
             Action::Press { id, down } => {
                 let Some(p) = self.graph.param_mut(id) else { return };
@@ -233,6 +234,62 @@ impl FeedbackApp {
                 self.load_audio(files[next].clone(), cx);
             }
         }
+    }
+
+    /// The Push 2 display shows the node a control was just turned for.
+    fn focus_param(&mut self, id: ParamId) {
+        let Some(p) = self.graph.param(id) else { return };
+        let node = match &p.scope {
+            crate::graph::Scope::Nodes(ids) => ids.first().copied(),
+            crate::graph::Scope::All => self.push_focus.or(self.background),
+        };
+        if node.is_some() {
+            self.push_focus = node;
+        }
+    }
+
+    /// The node shown on the Push 2 display.
+    pub(super) fn display_node(&self) -> Option<NodeId> {
+        self.push_focus.filter(|id| self.graph.node(*id).is_some()).or(self.background).or(self.selected)
+    }
+
+    /// Sends the Push 2 display its next frame (only while one is connected).
+    pub(super) fn push2_frame(&self) {
+        if !self.push2.connected() {
+            return;
+        }
+        let node = self.display_node();
+        let columns = (0..8u8)
+            .map(|i| {
+                let m = self.graph.midi.mappings.iter().find(|m| {
+                    m.device.contains("Push 2") && m.source == Source::Cc(71 + i)
+                });
+                let Some(m) = m else { return crate::push2::Column::default() };
+                let mut c = crate::push2::Column { name: self.target_label(&m.target), ..Default::default() };
+                if let Target::Param { id, axis } = m.target {
+                    if let Some(p) = self.graph.param(id) {
+                        c.value = Some(p.normalized(axis));
+                        let modulated = self.modulated_value(p);
+                        c.modulated = modulated.map(|v| {
+                            if p.max == p.min { 0.0 } else { (v[axis] - p.min) / (p.max - p.min) }
+                        });
+                        c.text = format!("{:.3}", modulated.unwrap_or(p.value)[axis]);
+                    }
+                }
+                c
+            })
+            .collect();
+        let title = format!(
+            "{}   {}   {} BPM",
+            node.and_then(|id| self.graph.node(id)).map_or("feedback", |n| n.name.as_str()),
+            self.clock.position(self.graph.tempo.beats_per_bar),
+            transport_ui::fmt_bpm(self.graph.tempo.bpm),
+        );
+        self.push2.show(crate::push2::DisplayFrame {
+            image: node.and_then(|id| self.previews.get(&id).cloned()),
+            title,
+            columns,
+        });
     }
 
     pub(super) fn store_snapshot(&mut self, slot: usize) {

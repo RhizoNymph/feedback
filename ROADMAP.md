@@ -156,6 +156,16 @@ Work items:
 
 ## Phase 3: Push 2 display
 
+Status (2026-10-31): **implemented** (branch `phase-3-push2-display`). The USB protocol is
+verified at 60 fps on this machine; looking at the screen is UA-5.
+
+- **Display:** `push2.rs` uses nusb over WinUSB (no libusb), with a frame encoder test and a
+  sample-frame PNG test.
+- **What it shows:** the live preview of the last node a MIDI control was turned for, the
+  transport, and eight encoder columns with value bars and modulated markers.
+- **Decisions:** ADR-22, ADR-23. **Deferred:** FU-6 (banks), FU-8 (nicer text).
+
+
 - The display is 960×160 and is driven over raw USB bulk transfers, not MIDI. Ableton publishes
   the protocol (`Ableton/push-interface` on GitHub).
 - First: parameter names and values for the encoders, and the transport.

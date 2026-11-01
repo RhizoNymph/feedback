@@ -1,0 +1,7 @@
+id = 8
+title = "Nicer Push 2 display text and graphics"
+phase = "3"
+priority = "low"
+why = """font8x8 at 2x is legible but blocky, and names are cut at 7 characters."""
+details = """Rasterize a small TTF (fontdue) with anti-aliasing; scroll long names; draw knob arcs."""
+status = "open"

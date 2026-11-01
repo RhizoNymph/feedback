@@ -1,0 +1,14 @@
+id = 22
+title = "Push 2 display: nusb over the WinUSB driver Live installs, 8x8 bitmap text"
+status = "accepted"
+date = "2026-10-31"
+phase = "3"
+context = """The display is a vendor USB interface. libusb needs a C build; nusb is pure Rust and talks to WinUSB directly. Live's installer already puts the WinUSB driver on the display interface (verified: interface 0 claims, 60 fps sustained)."""
+decision = """A display thread opens the device (retrying every 2 s while Live holds it), composes 960x160 frames and resends at least every 0.5 s. Layout: the focus node's live preview fills the screen (dimmed), a title strip shows node, bar position and BPM, and eight columns under the encoders show each encoder's target, value bar (teal marker for the modulated value) and value. Text uses the public-domain font8x8 at 2x."""
+alternatives = [
+  "libusb via rusb (vendored C build).",
+  "A TTF rasterizer for nicer text (fontdue + a bundled font).",
+]
+consequences = """Needs the Push 2 driver from a Live install on other machines. The text is blocky but legible; nicer fonts are FU-8."""
+overruled = false
+overrule_notes = ""

@@ -1,0 +1,14 @@
+id = 23
+title = "The Push 2 display follows the last node a MIDI control was turned for"
+status = "accepted"
+date = "2026-10-31"
+phase = "3"
+context = """Agreed goal: show a live preview of the node whose control is being adjusted."""
+decision = """Turning a mapped control focuses the first node in that control's scope (or keeps the current focus for controls shared with all nodes). Default focus is the background node, then the selected node. The focus node keeps rendering even when scrolled off screen."""
+alternatives = [
+  "Always show the background node.",
+  "Show the selected node.",
+]
+consequences = """Controls shared by all nodes don't change the focus."""
+overruled = false
+overrule_notes = ""

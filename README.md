@@ -114,6 +114,8 @@ opened automatically and devices are picked up when plugged in.
 - **Push 2:** **Map Push 2** sets up encoders 1-8 on the first eight controls, the tempo
   encoder, Play/Tap/New/Shift, snapshot pads, envelope pads, audio pads and background pads
   (see ADR-19 for the layout). Quit Live first: Windows lets only one app open a MIDI port.
+- **Push 2 display:** while Live is closed, the display shows the node whose control you
+  last turned (live), the bar position and tempo, and the eight encoders' targets and values.
 - **Audio files from MIDI:** next/previous file steps through `<project>/audio/`.
 
 ## Library

@@ -158,6 +158,9 @@ pub struct FeedbackApp {
     /// The MIDI panel replaces the library panel while open.
     show_midi: bool,
     midi: midi_ui::MidiState,
+    push2: crate::push2::Push2Display,
+    /// The node the Push 2 display shows: the last one a MIDI control was turned for.
+    push_focus: Option<NodeId>,
 
     export_dialog: Option<ExportDialog>,
     /// Set while the render thread is busy exporting.
@@ -282,6 +285,8 @@ impl FeedbackApp {
             show_library: true,
             show_midi: false,
             midi,
+            push2: crate::push2::Push2Display::spawn(),
+            push_focus: None,
             export_dialog: None,
             export_progress: None,
             editor,
@@ -359,6 +364,7 @@ impl FeedbackApp {
         self.update_audio();
         self.tick_learn(cx);
         self.midi_frame();
+        self.push2_frame();
         // View sizes follow the layout, so refresh them every frame.
         self.push_scene();
         cx.notify();
@@ -367,23 +373,30 @@ impl FeedbackApp {
     /// Shader nodes whose preview is at least partly inside the graph area. Off-screen nodes
     /// aren't rendered at all unless something visible depends on them.
     fn visible_previews(&self) -> HashSet<NodeId> {
-        if self.graph_view == GraphView::Audio {
-            return HashSet::new();
-        }
+        let audio_view = self.graph_view == GraphView::Audio;
         let size = self.graph_bounds.get().size;
         let (w, h) = (f32::from(size.width), f32::from(size.height));
         let node_h = HEADER_H + self.preview_height();
         let (px_, py_) = (f32::from(self.pan.x), f32::from(self.pan.y));
-        self.graph
+        let mut visible: HashSet<NodeId> = self
+            .graph
             .nodes
             .iter()
             .filter(|n| {
+                if audio_view {
+                    return false;
+                }
                 let p = n.pos_in(self.graph_view);
                 let (x, y) = (p[0] + px_, p[1] + py_);
                 x < w && x + NODE_W > 0.0 && y < h && y + node_h > 0.0
             })
             .map(|n| n.id)
-            .collect()
+            .collect();
+        // The Push 2 display needs its node's preview even when it's scrolled away.
+        if self.push2.connected() {
+            visible.extend(self.display_node());
+        }
+        visible
     }
 
     /// Publish the current graph and view requests to the render thread.

@@ -1,0 +1,14 @@
+id = 5
+title = "Look at the Push 2 display"
+phase = "3"
+blocking = false
+why = """The display protocol is verified (60 fps over USB), but nobody has looked at the screen."""
+steps = [
+  "Quit Live, run the app; the Push 2 display should show the background node with a title strip.",
+  "After 'Map Push 2', the bottom of the display shows the eight encoder targets and values; turn one and the picture should switch to that control's node.",
+  "Note if colours look swapped (red/blue) or the image is shifted.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""
