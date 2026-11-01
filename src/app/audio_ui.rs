@@ -56,7 +56,7 @@ impl FeedbackApp {
         }
     }
 
-    fn use_mic(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn use_mic(&mut self, cx: &mut Context<Self>) {
         self.status = Some(match self.audio.start_mic() {
             Ok(()) => "listening to the microphone".into(),
             Err(e) => format!("microphone: {e:#}").into(),
@@ -74,11 +74,17 @@ impl FeedbackApp {
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let _ = this.update(cx, |this, cx| {
-                this.audio_loading = true;
-                this.status = Some(format!("decoding {}…", path.display()).into());
-                cx.notify();
-            });
+            let _ = this.update(cx, |this, cx| this.load_audio(path, cx));
+        })
+        .detach();
+    }
+
+    /// Decodes a file in the background and plays it.
+    pub(super) fn load_audio(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        self.audio_loading = true;
+        self.status = Some(format!("decoding {}…", path.display()).into());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
             let decoded = cx
                 .background_executor()
                 .spawn(async move { AudioEngine::decode(&path) })

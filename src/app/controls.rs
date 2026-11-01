@@ -301,7 +301,11 @@ impl FeedbackApp {
         let hovered = self.hover_param == Some(id);
         let wiring = matches!(self.drag, Some(Drag::ModWire { .. }));
         let fed_by_hovered = self.hover_mod.is_some_and(|m| p.mods.iter().any(|r| r.source == m));
-        let border = if (wiring && hovered) || fed_by_hovered {
+        let learning = self.learning(&crate::mapping::Target::Param { id, axis: 0 })
+            || self.learning(&crate::mapping::Target::Param { id, axis: 1 });
+        let border = if learning {
+            colors::PORT_OUT
+        } else if (wiring && hovered) || fed_by_hovered {
             MOD_COLOR
         } else if hovered {
             colors::SCOPE
@@ -331,6 +335,9 @@ impl FeedbackApp {
                     .text_xs()
                     .child(p.name.clone()),
             )
+            .when(self.param_mapped(id), |d| {
+                d.child(div().text_xs().text_color(rgb(colors::PORT_OUT)).child("MIDI"))
+            })
             .child(
                 div()
                     .text_xs()
@@ -427,6 +434,14 @@ impl FeedbackApp {
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| this.drop_mod_wire(id, cx)),
             )
+            // In MIDI learn, a click anywhere on the card picks it as the target instead of
+            // moving the control.
+            .when(self.midi.learn.is_some(), |d| {
+                d.capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.arm_learn(crate::mapping::Target::Param { id, axis: 0 }, cx);
+                }))
+            })
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 let next = if *hovered { Some(id) } else { None };
                 if *hovered || this.hover_param == Some(id) {

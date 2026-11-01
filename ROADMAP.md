@@ -106,6 +106,20 @@ what this phase creates, so it comes first.
 
 ## Phase 2: MIDI
 
+Status (2026-10-31): **implemented** (branch `phase-2-midi`). Hardware checks pending
+(UA-2 Push 2, UA-3 Arturia; UA-4 optional virtual ports).
+
+- **Engine:** `mapping.rs` with 13 unit tests, covering learn detection, encodings, 14-bit,
+  takeover, notes, device fallback and feedback.
+- **Devices:** `midi.rs` handles hot-plug rescan every 2 s, busy-port reporting,
+  rate-limited feedback and the clock thread.
+- **Panel:** learn, mappings with mode/steps/takeover/device chips, snapshots, inputs (on/off)
+  and outputs (clock), plus a Push 2 auto-map (ADR-19).
+- **Envelope triggers:** notes fire envelopes directly (Fire target) or through a mapped
+  button/toggle control.
+- **Decisions:** ADR-16 to ADR-21. **Deferred:** FU-5 to FU-7.
+
+
 Agreed decisions:
 
 | Question | Decision |

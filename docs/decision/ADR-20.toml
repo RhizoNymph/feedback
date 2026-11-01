@@ -1,0 +1,14 @@
+id = 20
+title = "Snapshots store base values, kept in the project"
+status = "accepted"
+date = "2026-10-31"
+phase = "2"
+context = """Snapshots are mappable to pads and should survive saving."""
+decision = """Eight slots in project.json, each the base value of every control (modulation keeps running on top). Recalling skips controls that no longer exist."""
+alternatives = [
+  "Store modulated values.",
+  "Include modulator settings in snapshots.",
+]
+consequences = """Recalling doesn't change modulators; a broader 'scene' recall belongs to Phase 5 clips."""
+overruled = false
+overrule_notes = ""

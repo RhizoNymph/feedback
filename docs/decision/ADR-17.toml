@@ -1,0 +1,13 @@
+id = 17
+title = "MIDI learn guesses the control type from its first messages"
+status = "accepted"
+date = "2026-10-31"
+phase = "2"
+context = """Encoders and knobs both send CCs; Arturia and Push encoders use different relative encodings; 14-bit faders send CC pairs."""
+decision = """Learn waits for four CC messages (or 400 ms). Any repeated value in the step ranges (0-15, 113-127, or around 64) means a relative encoder (around 64: binary offset, otherwise two's complement). CC n plus n+32 means 14-bit. Notes and pitch bend are immediate. Notes on sliders/knobs use velocity; on other targets they're switches. The guess can be changed per mapping (mode chip)."""
+alternatives = [
+  "Ask the user to pick the type after each learn.",
+]
+consequences = """Sign-magnitude encoders look like two's complement going up; turn them down during learn or pick 'rel ±' by hand."""
+overruled = false
+overrule_notes = ""

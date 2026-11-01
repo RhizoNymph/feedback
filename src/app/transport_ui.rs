@@ -20,14 +20,22 @@ pub(super) fn fmt_bpm(bpm: f64) -> String {
 
 impl FeedbackApp {
     pub(super) fn toggle_pause(&mut self, _: &TogglePause, _: &mut Window, cx: &mut Context<Self>) {
+        self.play_pause(cx);
+    }
+
+    pub(super) fn play_pause(&mut self, cx: &mut Context<Self>) {
         self.playing = !self.playing;
         self.play_edit += 1;
         self.push_scene();
         cx.notify();
     }
 
-    /// Back to bar 1, beat 1 (and `iTime` 0).
     pub(super) fn restart(&mut self, _: &Restart, _: &mut Window, cx: &mut Context<Self>) {
+        self.restart_transport(cx);
+    }
+
+    /// Back to bar 1, beat 1 (and `iTime` 0).
+    pub(super) fn restart_transport(&mut self, cx: &mut Context<Self>) {
         self.restart += 1;
         for m in &mut self.graph.modulators {
             m.fired_at = None;
@@ -63,7 +71,19 @@ impl FeedbackApp {
         }
     }
 
-    fn tap(&mut self, cx: &mut Context<Self>) {
+    /// Sets the tempo from MIDI or code (pushed to Link like a typed tempo).
+    pub(super) fn set_tempo(&mut self, bpm: f64, cx: &mut Context<Self>) {
+        let bpm = (bpm.clamp(MIN_BPM, MAX_BPM) * 100.0).round() / 100.0;
+        if bpm != self.graph.tempo.bpm {
+            self.graph.tempo.bpm = bpm;
+            self.tempo_edit += 1;
+            self.bpm_stale = true;
+            self.push_scene();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn tap(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         if self.taps.last().is_some_and(|t| now - *t > TAP_RESET) {
             self.taps.clear();

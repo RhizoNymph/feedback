@@ -1,0 +1,7 @@
+id = 6
+title = "Push 2 encoder banks and selected-node paging"
+phase = "2/3"
+priority = "medium"
+why = """Only the first eight control axes get encoders."""
+details = """Use the upper display buttons (CC 102-109) to pick banks of 8, or follow the selected node's uniforms; show names on the display in Phase 3."""
+status = "open"

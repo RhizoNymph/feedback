@@ -3,6 +3,8 @@ mod audio;
 mod graph;
 mod library;
 mod link;
+mod mapping;
+mod midi;
 mod modulation;
 mod renderer;
 mod shaders;

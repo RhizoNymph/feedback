@@ -1,0 +1,7 @@
+id = 5
+title = "One hardware control driving several targets"
+phase = "2"
+priority = "low"
+why = """ADR-18 keeps mappings one-to-one."""
+details = """Allow adding a mapping without replacing others (e.g. ctrl+learn), with per-target ranges."""
+status = "open"

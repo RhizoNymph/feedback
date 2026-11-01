@@ -1,0 +1,13 @@
+id = 18
+title = "One mapping per hardware control and per target; relearning replaces"
+status = "accepted"
+date = "2026-10-31"
+phase = "2"
+context = """Mappings could be many-to-many, but most of the time relearning means 'move this elsewhere'."""
+decision = """Adding a mapping removes any mapping from the same device/channel/message and any mapping to the same target. XY pads learn x then y as two targets."""
+alternatives = [
+  "Allow one control to drive several targets (macro-style).",
+]
+consequences = """To drive several things from one knob, route a modulator or use the knob's control as a base; a multi-target mode can be added later (FU-5)."""
+overruled = false
+overrule_notes = ""

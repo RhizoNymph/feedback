@@ -1,0 +1,14 @@
+id = 19
+title = "Push 2 is driven on its Live port with an auto-map, no mode switching"
+status = "accepted"
+date = "2026-10-31"
+phase = "2"
+context = """Push 2 exposes a Live port and a User port. While Live isn't running, the app can open both."""
+decision = """'Map Push 2' creates mappings on the 'Ableton Push 2' (Live) port: encoders 1-8 (CC 71-78, relative) on the first eight control axes, tempo encoder on tempo, master encoder steps the background, Play/Tap/New/Shift on play-stop/tap/restart/fine, bottom pad row recalls snapshots, second row stores them, third row fires envelopes, fourth row audio, top four rows put nodes in the background. Pads light with Push's default palette (via note-on velocity)."""
+alternatives = [
+  "Switch Push 2 to User mode by sysex and use the User port.",
+  "No preset layout; learn everything by hand.",
+]
+consequences = """Not yet verified on the device (UA-2). Banks for more than eight encoders are FU-6."""
+overruled = false
+overrule_notes = ""

@@ -1,0 +1,13 @@
+id = 4
+title = "Optional: a virtual MIDI port from Live into the app"
+phase = "2"
+blocking = false
+why = """Windows can't create virtual MIDI ports from a plain app without a driver."""
+steps = [
+  "Install loopMIDI (or use Windows MIDI Services if installed) and create a port.",
+  "In Live, send a MIDI track's output to that port; in the app it shows under INPUTS and can be learned like hardware.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

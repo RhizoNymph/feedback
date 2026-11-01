@@ -1,0 +1,14 @@
+id = 16
+title = "MIDI takeover: jump on the next move by default, pickup available per mapping"
+status = "accepted"
+date = "2026-10-31"
+phase = "2"
+context = """Agreed rule: hardware overrides software when they disagree, but only once the hardware is moved again."""
+decision = """Absolute mappings default to Jump: nothing happens until the control sends, then the value follows it. Each mapping can switch to Pickup (ignore the control until it reaches or crosses the current value). Snapshot recall resets pickup state."""
+alternatives = [
+  "Pickup by default (no jumps, but controls feel dead until crossed).",
+  "Scale/value-scaling takeover.",
+]
+consequences = """Relative encoders never disagree, so takeover only applies to faders and pots."""
+overruled = false
+overrule_notes = ""

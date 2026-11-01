@@ -245,6 +245,13 @@ pub struct Graph {
     /// Follow and lead the Ableton Link session.
     #[serde(default)]
     pub link: bool,
+    /// MIDI mappings and device settings, per project.
+    #[serde(default)]
+    pub midi: crate::mapping::MidiMap,
+    /// Stored control values (base values, before modulation), recalled from the MIDI panel
+    /// or mapped pads.
+    #[serde(default)]
+    pub snapshots: Vec<Option<HashMap<ParamId, [f32; 2]>>>,
 }
 
 impl Graph {
@@ -344,8 +351,16 @@ impl Graph {
         Some(m)
     }
 
+    /// Drops MIDI mappings whose target is gone.
+    fn prune_midi(&mut self) {
+        let mut midi = std::mem::take(&mut self.midi);
+        midi.retain_valid(self);
+        self.midi = midi;
+    }
+
     pub fn remove_param(&mut self, id: ParamId) {
         self.params.retain(|p| p.id != id);
+        self.prune_midi();
         for m in &mut self.modulators {
             if let ModKind::Envelope(e) = &mut m.kind {
                 if e.trigger == crate::modulation::Trigger::Control(id) {
@@ -409,6 +424,7 @@ impl Graph {
         for m in &mut self.modulators {
             m.mods.retain(|r| r.source != id);
         }
+        self.prune_midi();
     }
 
     /// Routes `source` into another modulator's amount. Refuses duplicates and cycles.
@@ -441,6 +457,7 @@ impl Graph {
             }
         }
         self.nodes.retain(|n| n.id != id);
+        self.prune_midi();
         for node in &mut self.nodes {
             for input in &mut node.inputs {
                 if *input == Some(id) {

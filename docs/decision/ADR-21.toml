@@ -1,0 +1,14 @@
+id = 21
+title = "Audio file next/previous steps through <project>/audio"
+status = "accepted"
+date = "2026-10-31"
+phase = "2"
+context = """Mapping 'swap audio files' needs a list of files."""
+decision = """Next/previous file walks the audio files in the project's audio/ folder in name order."""
+alternatives = [
+  "A playlist editor.",
+  "Recently opened files.",
+]
+consequences = """Drop files in that folder to make them switchable from MIDI."""
+overruled = false
+overrule_notes = ""

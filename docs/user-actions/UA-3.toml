@@ -1,0 +1,15 @@
+id = 3
+title = "Learn the Arturia controllers"
+phase = "2"
+blocking = false
+why = """MiniLab 3 and KeyLab Essential 49 mk3 encoders may be absolute or relative depending on their setup; learn should detect either."""
+steps = [
+  "Open MIDI, turn on MIDI learn, click a control card, turn a KeyLab knob a few clicks, then a fader on another card.",
+  "Check the mapping's mode chip: knobs should say 'abs' or a 'rel' mode that moves smoothly; if not, cycle the chip and note which works.",
+  "Same for the MiniLab 3 when it's connected.",
+  "Note results here.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

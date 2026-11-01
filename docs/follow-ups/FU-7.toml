@@ -1,0 +1,7 @@
+id = 7
+title = "Absolute range window editor and LED blackout on exit"
+phase = "2"
+priority = "low"
+why = """Mappings have a range window (0..1 by default) but no UI for it; LEDs stay lit after the app closes."""
+details = """Add a range chip/inputs in the mapping row; send off values for all LED mappings on quit."""
+status = "open"

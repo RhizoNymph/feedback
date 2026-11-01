@@ -4,6 +4,7 @@ mod audio_ui;
 mod controls;
 mod export_ui;
 mod library_ui;
+mod midi_ui;
 mod modulators_ui;
 mod transport_ui;
 
@@ -154,6 +155,9 @@ pub struct FeedbackApp {
 
     library: Vec<Preset>,
     show_library: bool,
+    /// The MIDI panel replaces the library panel while open.
+    show_midi: bool,
+    midi: midi_ui::MidiState,
 
     export_dialog: Option<ExportDialog>,
     /// Set while the render thread is busy exporting.
@@ -234,6 +238,7 @@ impl FeedbackApp {
         .detach();
 
         let library = library::load(&project_dir);
+        let (midi, midi_rx) = midi_ui::MidiState::new();
         let mut app = Self {
             graph,
             project_dir,
@@ -275,6 +280,8 @@ impl FeedbackApp {
             audio_loading: false,
             library,
             show_library: true,
+            show_midi: false,
+            midi,
             export_dialog: None,
             export_progress: None,
             editor,
@@ -297,6 +304,7 @@ impl FeedbackApp {
         }
         app.push_scene();
         app.listen_for_export_events(cx);
+        app.start_midi(midi_rx, cx);
         app
     }
 
@@ -349,6 +357,8 @@ impl FeedbackApp {
             self.playing = link.playing;
         }
         self.update_audio();
+        self.tick_learn(cx);
+        self.midi_frame();
         // View sizes follow the layout, so refresh them every frame.
         self.push_scene();
         cx.notify();
@@ -696,6 +706,18 @@ impl FeedbackApp {
                     .label("Library")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.show_library = !this.show_library;
+                        this.show_midi = false;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("midi")
+                    .small()
+                    .when(self.show_midi, |b| b.primary())
+                    .label(if self.midi.learn.is_some() { "MIDI ●" } else { "MIDI" })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_midi = !this.show_midi;
+                        this.show_library = false;
                         cx.notify();
                     })),
             )
@@ -1180,6 +1202,7 @@ impl Render for FeedbackApp {
                     .min_h_0()
                     .flex()
                     .when(self.show_library, |d| d.child(self.render_library(cx)))
+                    .when(self.show_midi, |d| d.child(self.render_midi_panel(cx)))
                     .child(self.render_graph(cx))
                     .children(self.pane.map(|id| self.render_pane(id, cx)))
                     .children(self.selected.map(|id| self.render_editor(id, cx))),

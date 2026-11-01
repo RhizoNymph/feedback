@@ -87,6 +87,35 @@ library, then drag a modulator's teal **●** output onto any control card to ro
 - **Views:** ALL, VISUAL and AUDIO each keep their own node layout; moving a node in one view
   doesn't move it in the others.
 
+## MIDI
+
+**MIDI** in the toolbar opens the MIDI panel (in place of the library). Every MIDI input is
+opened automatically and devices are picked up when plugged in.
+
+- **Learn:** click **MIDI learn**, click a control card (or a target in the panel's list:
+  play/stop, restart, tap, tempo, fine, background, audio, modulator amounts, envelope fire,
+  snapshots), then move a hardware control. Knobs, faders, endless encoders (all three common
+  relative encodings), 14-bit CC pairs, notes and pitch bend are recognised. XY pads learn x,
+  then y. Mapped cards show a `MIDI` badge.
+- **Mappings** are saved per project, keyed by device, channel and message. Each row has:
+  - **mode:** absolute, or a relative encoding;
+  - **steps** (relative): 64, 128, 512 or 2048 clicks for the full range; holding a control
+    mapped to *fine* makes steps 8× smaller;
+  - **takeover** (absolute): *jump* follows the hardware as soon as it moves; *pickup* waits
+    until it reaches the current value;
+  - **any device / this device:** whether the same message from another device also works;
+  - **×** removes it.
+- **Feedback:** mapped faders, buttons and pads get their values and LEDs sent back (only on
+  change, at most ~30 times a second per control).
+- **Snapshots:** eight slots of control values. Click to recall, ctrl-click to store, or map
+  them to pads.
+- **Clock out:** the *clock* chip on an output sends it MIDI clock (24 ppqn) and start/stop,
+  following the transport (and Link).
+- **Push 2:** **Map Push 2** sets up encoders 1-8 on the first eight controls, the tempo
+  encoder, Play/Tap/New/Shift, snapshot pads, envelope pads, audio pads and background pads
+  (see ADR-19 for the layout). Quit Live first: Windows lets only one app open a MIDI port.
+- **Audio files from MIDI:** next/previous file steps through `<project>/audio/`.
+
 ## Library
 
 **Library** in the toolbar toggles the preset panel. Click a preset to add it to the graph.

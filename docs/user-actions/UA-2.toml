@@ -1,0 +1,15 @@
+id = 2
+title = "Try the Push 2 mapping"
+phase = "2"
+blocking = false
+why = """The Push 2 layout is built from Ableton's published MIDI spec but hasn't been tried on the device."""
+steps = [
+  "Quit Live (it holds Push 2), run the app, open MIDI, click 'Map Push 2'.",
+  "Turn encoders 1-8 and the tempo encoder; press Play, Shift and Tap.",
+  "Check the pads light: bottom row snapshots (blue when stored), second row red (store), top rows grey with green for the background node.",
+  "Note anything wrong in 'notes' (e.g. if pads only respond after pressing User).",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""
