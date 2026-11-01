@@ -175,6 +175,34 @@ instruments and effects placed in the graph.
   - Drag an audio node's output onto an Audio band modulator to make that modulator follow
     just that node.
 
+## Performing and recording
+
+**PERFORM** in the toolbar opens the performance panel.
+
+- **Takes:** **● Record take** restarts at bar 1 and records until you press it again (or a
+  MIDI control mapped to *record take*).
+  - It records control moves (mouse, MIDI, snapshots, scenes), envelope fires, the background
+    node, notes played into instruments and, when the audio source is Mic, the microphone.
+  - **▶** plays a take back: the controls move as recorded and the instruments replay the
+    notes.
+  - **edit** opens the take in the timeline drawer below the graph. Each control is a lane:
+    click to add a keyframe, drag one to move it in time and value, ctrl-click to delete it.
+    **step**/**glide** chooses whether values jump or slide between keyframes.
+- **Scenes:**
+  - Ctrl-click a slot to store the current control values, background node and audio position.
+  - Click a slot to launch it now, on the next beat or on the next bar (the *launch* chips).
+  - Scenes can be mapped to MIDI pads.
+- **Arrangement:** pick a scene slot, then click bars to place it. With **song mode** on, the
+  scenes launch as playback reaches their bars.
+- **Cues:** **+ cue here** marks the audio file's current position; click a cue to jump there
+  (also mappable). Ctrl-click removes one.
+- **Export:**
+  - **Replay** picks what's rendered: live values, a take, or the song. Each frame shows
+    exactly the recorded state at its beat.
+  - **Soundtrack: render the audio graph** renders the built-in instruments and effects, the
+    file and the take's notes offline, muxes the result, and drives the audio-reactive parts
+    from it.
+
 ## Export
 
 **Export…** in the toolbar renders one node offline into `<project>/exports/`.

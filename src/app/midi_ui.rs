@@ -94,6 +94,9 @@ impl FeedbackApp {
                 return;
             }
         }
+        if self.perform.recording.is_some() {
+            self.record_midi(&ev.device, &ev.msg);
+        }
         let actions = self.midi.engine.process(&self.graph.midi, &self.graph, &ev.device, &ev.msg);
         if !actions.is_empty() {
             for a in actions {
@@ -200,6 +203,9 @@ impl FeedbackApp {
                 }
             }
             Action::Audio(a) => self.midi_audio(a, cx),
+            Action::Scene(i) => self.launch_scene(i, cx),
+            Action::Cue(i) => self.jump_to_cue(i),
+            Action::Record => self.toggle_record(cx),
             Action::Snapshot { slot, store } => {
                 if store {
                     self.store_snapshot(slot);
@@ -371,6 +377,9 @@ impl FeedbackApp {
             Target::Snapshot { slot, store: false } => format!("recall snapshot {}", slot + 1),
             Target::Snapshot { slot, store: true } => format!("store snapshot {}", slot + 1),
             Target::Fine => "fine (hold)".into(),
+            Target::Scene(i) => format!("scene {}", i + 1),
+            Target::Cue(i) => format!("cue {}", i + 1),
+            Target::Record => "record take".into(),
         }
     }
 
@@ -569,6 +578,9 @@ impl FeedbackApp {
         targets.extend(self.graph.nodes.iter().map(|n| Target::Background(n.id)));
         targets.extend((0..SNAPSHOT_SLOTS).map(|slot| Target::Snapshot { slot, store: false }));
         targets.extend((0..SNAPSHOT_SLOTS).map(|slot| Target::Snapshot { slot, store: true }));
+        targets.push(Target::Record);
+        targets.extend((0..8).map(Target::Scene));
+        targets.extend((0..8).map(Target::Cue));
         let target_chips = targets.into_iter().enumerate().map(|(i, t)| {
             let armed = self.learning(&t);
             small_chip(format!("lt-{i}"), self.target_label(&t), if armed { colors::PORT_OUT } else { colors::TEXT })

@@ -1,0 +1,13 @@
+id = 38
+title = "Takes record what changed, per frame, on the beat timeline, starting at bar 1"
+status = "accepted"
+date = "2026-10-31"
+phase = "5"
+context = """Recording needs to capture mouse, MIDI, snapshot and scene changes alike, and replay exactly in export."""
+decision = """While recording, each frame compares control base values, the background and envelope fire times with the last frame and records changes at the current beat; MIDI for instruments is recorded as it arrives. Recording restarts the transport so takes start at beat 0, which is where export starts too. Takes are stored in project.json (mic audio in takes/*.wav)."""
+alternatives = [
+  "Record every input path separately (MIDI, mouse, scene) as distinct event types.",
+]
+consequences = """Control changes are captured at frame rate (60 Hz), plenty for visuals; notes keep their arrival time."""
+overruled = false
+overrule_notes = ""

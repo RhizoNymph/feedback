@@ -42,6 +42,16 @@ impl Message {
         }
     }
 
+    /// The raw bytes (for recording into takes).
+    pub fn to_bytes(&self) -> [u8; 3] {
+        match *self {
+            Message::NoteOn { channel, note, velocity } => [0x90 | channel, note, velocity],
+            Message::NoteOff { channel, note } => [0x80 | channel, note, 0],
+            Message::Cc { channel, cc, value } => [0xb0 | channel, cc, value],
+            Message::PitchBend { channel, value } => [0xe0 | channel, (value & 0x7f) as u8, (value >> 7) as u8],
+        }
+    }
+
     pub fn describe(&self) -> String {
         match *self {
             Message::NoteOn { channel, note, velocity } => format!("ch{} note {note} on {velocity}", channel + 1),
@@ -162,6 +172,12 @@ pub enum Target {
     Snapshot { slot: usize, store: bool },
     /// Held: relative encoders move in finer steps.
     Fine,
+    /// Launch a scene (quantized).
+    Scene(usize),
+    /// Jump the audio file to a cue point.
+    Cue(usize),
+    /// Start/stop recording a take.
+    Record,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -284,6 +300,9 @@ pub enum Action {
     StepBackground(i32),
     Audio(AudioAction),
     Snapshot { slot: usize, store: bool },
+    Scene(usize),
+    Cue(usize),
+    Record,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -428,6 +447,9 @@ impl Engine {
                     Target::Background(id) => Action::Background(id),
                     Target::Audio(a) => Action::Audio(a),
                     Target::Snapshot { slot, store } => Action::Snapshot { slot, store },
+                    Target::Scene(i) => Action::Scene(i),
+                    Target::Cue(i) => Action::Cue(i),
+                    Target::Record => Action::Record,
                     _ => return,
                 });
             }

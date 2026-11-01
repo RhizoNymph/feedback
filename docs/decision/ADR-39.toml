@@ -1,0 +1,13 @@
+id = 39
+title = "Export renders audio offline with the engine's own processing code"
+status = "accepted"
+date = "2026-10-31"
+phase = "5"
+context = """Audio and video should come from the same performance, not a separately recorded file."""
+decision = """Export builds fresh native processors and steps the same Rt the device runs, block by block from beat 0, with the take's notes as a sequence and bound modulation as a program. The mix is written next to the video, muxed, and also drives the export's audio analysis. Deterministic (tested). VST3/CLAP nodes are skipped for now (FU-13)."""
+alternatives = [
+  "Record the live output to a file during the take.",
+]
+consequences = """Exports with plugins lack those plugins in the soundtrack until FU-13."""
+overruled = false
+overrule_notes = ""

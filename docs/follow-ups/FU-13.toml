@@ -1,0 +1,7 @@
+id = 13
+title = "Plugins in offline audio export"
+phase = "5"
+priority = "medium"
+why = """Offline renders include only native nodes."""
+details = """Instantiate a second copy of each VST3/CLAP plugin on the UI thread with the live state (save_state/load_state) and run it in the offline render; VST3 offline process mode."""
+status = "open"

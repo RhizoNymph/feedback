@@ -33,6 +33,17 @@ pub struct ExportJob {
     pub audio: Option<FileAudio>,
     pub output: ExportOutput,
     pub cancel: Arc<AtomicBool>,
+    /// A recorded take and/or song-mode scenes to replay (frame-exactly).
+    pub performance: Option<ExportPerformance>,
+    /// Render the audio graph offline and use that as the soundtrack (and analysis source).
+    pub offline_audio: Option<crate::engine::OfflineSpec>,
+}
+
+/// What a performance export replays on top of the scene's control values.
+pub struct ExportPerformance {
+    pub take: Option<crate::perform::Take>,
+    /// Song mode: scenes and the arrangement that launches them.
+    pub song: Option<(Vec<crate::perform::Scene>, crate::perform::Arrangement)>,
 }
 
 pub enum ExportOutput {
@@ -109,11 +120,27 @@ impl Renderer {
             }
         }
 
-        let mut sink = Sink::open(&job.output, res, job.fps, job.audio.as_ref(), job.frames)?;
+        // The soundtrack: the engine rendered offline (synths, file, recorded notes), which is
+        // then also what the audio-reactive parts analyse.
+        let mut audio = job.audio.clone();
+        if let Some(spec) = job.offline_audio {
+            let rate = spec.sample_rate;
+            let seconds = job.frames as f64 / job.fps as f64 + 0.5;
+            let mix = crate::engine::render_offline(spec, seconds);
+            if let ExportOutput::Video { path, .. } = &job.output {
+                let wav = path.with_extension("wav");
+                write_stereo_wav(&wav, &mix, rate)?;
+                audio = Some(FileAudio { path: wav, name: "mix".into(), samples: mix.into(), channels: 2, rate });
+            } else {
+                audio = Some(FileAudio { path: PathBuf::new(), name: "mix".into(), samples: mix.into(), channels: 2, rate });
+            }
+        }
+        let job_audio = audio;
+        let mut sink = Sink::open(&job.output, res, job.fps, job_audio.as_ref(), job.frames)?;
         let mut target = None;
         let target = ensure_target(&self.device, entry(&mut target), res);
         let mut analyzer = Analyzer::new();
-        if job.audio.is_none() {
+        if job_audio.is_none() {
             // Without a file, audio-band modulators keep their current levels;
             // `iAudio` stays as it was live (a mic snapshot) or silent.
             self.write_audio(scene.audio.as_deref().unwrap_or(&audio::silent_texture(AUDIO_TEXTURE_WIDTH as usize)));
@@ -125,7 +152,7 @@ impl Renderer {
                 bail!("export cancelled");
             }
             let time = frame as f32 / fps;
-            if let Some(file) = &job.audio {
+            if let Some(file) = &job_audio {
                 analyzer.analyze(&file.window_at(time), file.rate as f32, fps);
                 for (id, band, level) in &mut bands {
                     let target = (analyzer.band_level(band) * band.gain).clamp(0.0, 1.0);
@@ -137,8 +164,32 @@ impl Renderer {
 
             let seconds = frame as f64 / job.fps as f64;
             let clock = Clock { beat: seconds * tempo.bpm / 60.0, seconds };
+            // Replay the performance as of this frame's beat.
+            let (mut frame_params, mut frame_mods) = (params.to_vec(), modulators.clone());
+            if let Some(perf) = &job.performance {
+                if let Some((scenes, arrangement)) = &perf.song {
+                    if let Some(s) = arrangement.scene_at(clock.beat, tempo.beats_per_bar).and_then(|i| scenes.get(i)) {
+                        for p in &mut frame_params {
+                            if let Some(v) = s.params.get(&p.id) {
+                                p.value = *v;
+                            }
+                        }
+                    }
+                }
+                if let Some(take) = &perf.take {
+                    let state = take.state_at(clock.beat);
+                    for p in &mut frame_params {
+                        if let Some(v) = state.params.get(&p.id) {
+                            p.value = *v;
+                        }
+                    }
+                    for m in &mut frame_mods {
+                        m.fired_at = state.fired.get(&m.id).copied();
+                    }
+                }
+            }
             scene.param_values =
-                modulation::evaluate(&params, &modulators, clock, &scene.band_levels).0;
+                modulation::evaluate(&frame_params, &frame_mods, clock, &scene.band_levels).0;
             let frame_time = FrameTime { dt: 1.0 / fps, fps, clock, tempo };
             let mut encoder = self.device.create_command_encoder(&Default::default());
             self.encode_nodes(&mut nodes, &scene, &frame_time, &cook, &mut encoder);
@@ -166,6 +217,31 @@ impl Renderer {
 /// An `Entry` into a one-slot map, so `ensure_target` can be reused for one-off targets.
 fn entry(slot: &mut Option<HashMap<(), Target>>) -> std::collections::hash_map::Entry<'_, (), Target> {
     slot.get_or_insert_with(HashMap::new).entry(())
+}
+
+/// Interleaved stereo float samples as a 16-bit WAV (the offline mix, for ffmpeg).
+fn write_stereo_wav(path: &Path, samples: &[f32], rate: u32) -> Result<()> {
+    let data_len = (samples.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 4).to_le_bytes());
+    out.extend_from_slice(&4u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for s in samples {
+        out.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32_767.0) as i16).to_le_bytes());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, out).with_context(|| format!("writing {}", path.display()))
 }
 
 fn write_png(path: &Path, [w, h]: [u32; 2], mut bgra: Vec<u8>) -> Result<()> {
@@ -354,6 +430,8 @@ mod tests {
                 audio: Some(tone()),
                 output: ExportOutput::PngSequence { dir: dir.to_path_buf() },
                 cancel: Arc::new(AtomicBool::new(false)),
+                performance: None,
+                offline_audio: None,
             }))
             .unwrap();
         let mut progress = 0;
@@ -420,6 +498,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A recorded take is replayed frame-exactly: a control change recorded at beat 1 shows
+    /// from the first frame at or after beat 1, not before.
+    #[test]
+    fn export_replays_a_take() {
+        let mut graph = Graph::default();
+        graph.resolution = [8, 8];
+        graph.tempo.bpm = 90.0;
+        let node = graph.add_node("probe", [0.0, 0.0], "void mainImage(out vec4 c, in vec2 p) { c = vec4(level, 0.0, 0.0, 1.0); }");
+        let id = graph.add_param(crate::graph::ControlKind::Slider, crate::graph::Scope::All);
+        graph.param_mut(id).unwrap().name = "level".into();
+        graph.param_mut(id).unwrap().value = [0.5, 0.0];
+        let mut take = crate::perform::Take::default();
+        take.initial.insert(id, [0.2, 0.0]);
+        take.push(1.0, crate::perform::RecEvent::Param { id, value: [0.8, 0.0] });
+        let handle = spawn(starter_scene(&graph));
+        let frames = handle.frames.clone();
+        std::thread::spawn(move || while frames.recv().is_ok() {});
+        let dir = std::env::temp_dir().join(format!("feedback-take-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        handle
+            .commands
+            .send(Command::Export(ExportJob {
+                scene: starter_scene(&graph),
+                node,
+                resolution: [8, 8],
+                fps: 10,
+                frames: 8,
+                audio: None,
+                output: ExportOutput::PngSequence { dir: dir.clone() },
+                cancel: Arc::new(AtomicBool::new(false)),
+                performance: Some(ExportPerformance { take: Some(take), song: None }),
+                offline_audio: None,
+            }))
+            .unwrap();
+        loop {
+            if let ExportEvent::Done(r) = handle.events.recv_timeout(std::time::Duration::from_secs(60)).unwrap() {
+                r.expect("export failed");
+                break;
+            }
+        }
+        let red = |f: u32| image::open(dir.join(format!("frame_{f:05}.png"))).unwrap().to_rgba8().get_pixel(4, 4).0[0] as i32;
+        // 90 BPM at 10 fps: 0.15 beats per frame; frame 6 is beat 0.9, frame 7 is beat 1.05.
+        assert!((red(6) - 51).abs() <= 2, "before the change: {}", red(6));
+        assert!((red(7) - 204).abs() <= 2, "after the change: {}", red(7));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The transport uniforms and a modulated control reach the shader with the right values
     /// (guards the std140 layout of `Globals` and the modulation path).
     #[test]
@@ -460,6 +585,8 @@ mod tests {
                 audio: None,
                 output: ExportOutput::PngSequence { dir: dir.clone() },
                 cancel: Arc::new(AtomicBool::new(false)),
+                performance: None,
+                offline_audio: None,
             }))
             .unwrap();
         loop {

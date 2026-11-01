@@ -15,6 +15,7 @@ pub mod vst;
 pub mod clap;
 pub mod fx;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -140,6 +141,84 @@ pub struct Routing {
     pub taps: Vec<(usize, usize)>,
 }
 
+/// An audio graph to render offline (export): native nodes only.
+pub struct OfflineSpec {
+    pub sample_rate: u32,
+    pub bpm: f64,
+    pub beats_per_bar: u32,
+    /// (kind, params, input indices into this list, sent to the master, MIDI: None = deaf,
+    /// Some(None) = all ports, Some(Some(port)) = one port by name).
+    pub nodes: Vec<(NodeKind, Vec<f32>, Vec<usize>, bool, Option<Option<String>>)>,
+    /// The audio card's file, played from 0 if present.
+    pub file: Option<crate::audio::FileAudio>,
+    /// Recorded instrument MIDI (beat, port name, message).
+    pub midi: Vec<(f64, String, [u8; 3])>,
+    /// Bound-parameter modulation, compiled with node indices as slots.
+    pub program: Option<modprog::ModProgram>,
+}
+
+/// Renders `seconds` of the graph offline, deterministically: the same `Rt` the device runs,
+/// stepped by hand from beat 0. Returns interleaved stereo.
+pub fn render_offline(spec: OfflineSpec, seconds: f64) -> Vec<f32> {
+    let (mut tx, rx) = RingBuffer::new(MAX_NODES * 2 + 16);
+    let (gtx, _garbage) = RingBuffer::new(MAX_NODES * 2 + 16);
+    let (ttx, _tap) = RingBuffer::new(16);
+    let rate = spec.sample_rate as f32;
+    let mut rt = Rt::new(rx, gtx, ttx, Arc::new(SharedClock::new()), Arc::default(), rate);
+    let mut routing = Routing::default();
+    let mut port_ids: HashMap<String, u16> = HashMap::new();
+    for (i, (kind, params, inputs, output, midi)) in spec.nodes.iter().enumerate() {
+        let mut p = kind.create(rate);
+        for (j, v) in params.iter().enumerate() {
+            p.set_param(j as u32, *v);
+        }
+        let _ = tx.push(Command::Add { slot: i, processor: p });
+        routing.order.push((i, inputs.clone()));
+        if *output {
+            routing.master.push(i);
+        }
+        match midi {
+            None => {}
+            Some(None) => routing.midi.push((i, None)),
+            Some(Some(port)) => {
+                let next = port_ids.len() as u16;
+                let id = *port_ids.entry(port.clone()).or_insert(next);
+                routing.midi.push((i, Some(id)));
+            }
+        }
+    }
+    let file_slot = spec.nodes.len();
+    if let Some(file) = spec.file {
+        let status = nodes::FileStatus::new();
+        status.looping.store(false, Ordering::Relaxed);
+        let _ = tx.push(Command::Add { slot: file_slot, processor: Box::new(nodes::FilePlayer::new(file, status)) });
+        routing.order.push((file_slot, Vec::new()));
+        routing.master.push(file_slot);
+    }
+    let midi: Vec<(f64, u16, [u8; 3])> = spec
+        .midi
+        .into_iter()
+        .map(|(beat, port, msg)| {
+            let next = port_ids.len() as u16;
+            (beat, *port_ids.entry(port).or_insert(next), msg)
+        })
+        .collect();
+    let _ = tx.push(Command::Routing(Box::new(routing)));
+    let _ = tx.push(Command::Sequence(Some(Box::new(Sequence::new(midi)))));
+    let _ = tx.push(Command::Program(spec.program.map(Box::new)));
+    let _ = tx.push(Command::Transport(TransportCommand::Tempo(spec.bpm)));
+    let _ = tx.push(Command::Transport(TransportCommand::BeatsPerBar(spec.beats_per_bar)));
+    let _ = tx.push(Command::Transport(TransportCommand::Restart));
+    let _ = tx.push(Command::Transport(TransportCommand::Play(true)));
+    let total = (seconds * spec.sample_rate as f64) as usize;
+    let mut out = vec![0.0f32; total * 2];
+    let now = Instant::now();
+    for chunk in out.chunks_mut(MAX_BLOCK * 2) {
+        rt.render(chunk, 2, now);
+    }
+    out
+}
+
 /// Per-node analysis taps available (for audio-band modulators following one node).
 pub const NODE_TAPS: usize = 8;
 
@@ -164,6 +243,41 @@ pub enum Command {
     LinkOff,
     /// Modulation for bound audio parameters (`None` when nothing is bound).
     Program(Option<Box<modprog::ModProgram>>),
+    /// Recorded MIDI to play along the transport (`None` stops, silencing held notes).
+    Sequence(Option<Box<Sequence>>),
+}
+
+/// Recorded instrument MIDI on the beat timeline, played sample-accurately.
+#[derive(Clone, Debug, Default)]
+pub struct Sequence {
+    /// (beat, input port id, message), sorted by beat.
+    pub events: Vec<(f64, u16, [u8; 3])>,
+    next: usize,
+    last_beat: f64,
+}
+
+impl Sequence {
+    pub fn new(mut events: Vec<(f64, u16, [u8; 3])>) -> Self {
+        events.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Self { events, next: 0, last_beat: f64::NEG_INFINITY }
+    }
+
+    /// Events starting in `[beat, beat + span)`, with their frame offsets.
+    fn due(&mut self, beat: f64, span: f64, frames: usize, mut f: impl FnMut(usize, u16, [u8; 3])) {
+        if beat < self.last_beat {
+            // The transport jumped back (restart): find our place again.
+            self.next = self.events.partition_point(|e| e.0 < beat);
+        }
+        self.last_beat = beat;
+        while let Some(&(b, port, msg)) = self.events.get(self.next) {
+            if b >= beat + span {
+                break;
+            }
+            let offset = if span > 0.0 { (((b - beat) / span) * frames as f64).max(0.0) as usize } else { 0 };
+            f(offset.min(frames.saturating_sub(1)), port, msg);
+            self.next += 1;
+        }
+    }
 }
 
 /// Changes to the audio-thread transport. With Link on, these are pushed into the session.
@@ -180,6 +294,7 @@ enum Garbage {
     Routing(#[allow(dead_code)] Box<Routing>),
     Link(#[allow(dead_code)] Box<crate::link::Link>),
     Program(#[allow(dead_code)] Box<modprog::ModProgram>),
+    Sequence(#[allow(dead_code)] Box<Sequence>),
 }
 
 /// The transport as last written by the audio thread: the beat at the start of the latest
@@ -456,6 +571,7 @@ struct Rt {
     program: Option<Box<modprog::ModProgram>>,
     midi: Option<MidiQueue>,
     node_taps: Vec<Producer<f32>>,
+    sequence: Option<Box<Sequence>>,
 }
 
 impl Rt {
@@ -495,6 +611,7 @@ impl Rt {
             program: None,
             midi: None,
             node_taps: Vec::new(),
+            sequence: None,
         }
     }
 
@@ -545,6 +662,21 @@ impl Rt {
                     self.link_edits = Default::default();
                     if let Some(old) = self.link.replace(link) {
                         let _ = self.garbage.push(Garbage::Link(old));
+                    }
+                }
+                Command::Sequence(s) => {
+                    if s.is_none() {
+                        // Release whatever the sequence was holding.
+                        for &(slot, _) in &self.routing.midi {
+                            if let Some(p) = &mut self.slots[slot] {
+                                for ch in 0..16u8 {
+                                    p.midi([0xb0 | ch, 123, 0], 0);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(old) = std::mem::replace(&mut self.sequence, s) {
+                        let _ = self.garbage.push(Garbage::Sequence(old));
                     }
                 }
                 Command::Program(p) => {
@@ -636,6 +768,20 @@ impl Rt {
                 }
             }
         }
+        // Recorded MIDI due in this block, at its exact frame.
+        if let (Some(seq), true) = (&mut self.sequence, ctx.playing) {
+            let span = n as f64 / ctx.sample_rate as f64 * ctx.bpm / 60.0;
+            let (slots, routing) = (&mut self.slots, &self.routing);
+            seq.due(ctx.beat, span, n, |offset, port, msg| {
+                for &(slot, filter) in &routing.midi {
+                    if filter.is_none_or(|p| p == port) {
+                        if let Some(p) = &mut slots[slot] {
+                            p.midi(msg, offset);
+                        }
+                    }
+                }
+            });
+        }
         // Bound parameters follow their controls and modulators at this block's beat.
         if let Some(mut program) = self.program.take() {
             let clock = crate::modulation::Clock { beat: ctx.beat, seconds: self.seconds };
@@ -714,6 +860,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// An offline render of a recorded note through a synth is deterministic and audible.
+    #[test]
+    fn offline_render_plays_recorded_notes() {
+        let spec = || OfflineSpec {
+            sample_rate: 48_000,
+            bpm: 120.0,
+            beats_per_bar: 4,
+            nodes: vec![
+                (NodeKind::Synth, NodeKind::Synth.params().iter().map(|p| p.default).collect(), vec![], false, Some(Some("kb".into()))),
+                (NodeKind::Reverb, NodeKind::Reverb.params().iter().map(|p| p.default).collect(), vec![0], true, None),
+            ],
+            file: None,
+            midi: vec![(1.0, "kb".into(), [0x90, 57, 100]), (2.0, "kb".into(), [0x80, 57, 0])],
+            program: None,
+        };
+        let a = render_offline(spec(), 2.0);
+        let b = render_offline(spec(), 2.0);
+        assert_eq!(a.len(), 2 * 96_000);
+        assert_eq!(a, b, "deterministic");
+        // Silent before beat 1 (0.5 s at 120 BPM), sounding after.
+        assert!(a[..2 * 23_000].iter().all(|s| s.abs() < 1e-6));
+        assert!(a[2 * 30_000..2 * 40_000].iter().any(|s| s.abs() > 0.01));
+    }
+
+    /// A sequence plays its notes in the right block, then again after a restart.
+    #[test]
+    fn sequence_plays_on_the_beat() {
+        let mut seq = Sequence::new(vec![(1.0, 0, [0x90, 60, 100]), (0.25, 0, [0x90, 64, 100])]);
+        let mut hits = Vec::new();
+        // 120 BPM at 48 kHz: a 512-frame block spans 0.02133 beats.
+        let span = 512.0 / 48_000.0 * 2.0;
+        let mut beat = 0.0;
+        while beat < 1.5 {
+            seq.due(beat, span, 512, |off, _, msg| hits.push((beat, off, msg[1])));
+            beat += span;
+        }
+        assert_eq!(hits.iter().map(|h| h.2).collect::<Vec<_>>(), vec![64, 60]);
+        // Event at beat 1.0 lands at the right frame within its block.
+        let (b, off, _) = hits[1];
+        assert!(((b + off as f64 / 512.0 * span) - 1.0).abs() < span / 512.0 * 2.0);
+        // Jumping back replays.
+        seq.due(0.0, span, 512, |_, _, _| {});
+        let mut again = 0;
+        let mut beat = 0.0;
+        while beat < 1.5 {
+            seq.due(beat, span, 512, |_, _, _| again += 1);
+            beat += span;
+        }
+        assert_eq!(again, 2);
     }
 
     /// DSP cost: 8 synths x 8 held voices into delay and reverb, as a share of real time.

@@ -213,6 +213,9 @@ pub struct AudioEngine {
     graph_routing: crate::engine::Routing,
     pub source: Source,
     pub analyzer: Analyzer,
+    /// Microphone samples kept while a take records (mono, at `capture_rate`).
+    pub capture: Option<Vec<f32>>,
+    pub capture_rate: u32,
     /// Instrument MIDI; outlives engine restarts.
     pub midi_queue: crate::engine::MidiQueue,
     pub settings: crate::settings::Settings,
@@ -227,6 +230,8 @@ impl AudioEngine {
             engine_error,
             midi_queue,
             settings,
+            capture: None,
+            capture_rate: 48_000,
             file: None,
             mic: None,
             window: VecDeque::with_capacity(FFT_SIZE),
@@ -491,6 +496,10 @@ impl AudioEngine {
                 while let Ok(s) = rx.pop() {
                     v.push(s);
                 }
+                if let Some(c) = &mut self.capture {
+                    c.extend_from_slice(&v);
+                    self.capture_rate = rate;
+                }
                 v
             }
             _ => out,
@@ -508,6 +517,32 @@ impl AudioEngine {
     pub fn active(&self) -> bool {
         self.source != Source::None
     }
+}
+
+/// Writes mono samples as a 16-bit WAV.
+pub fn write_wav(path: &Path, samples: &[f32], rate: u32) -> Result<()> {
+    let data_len = (samples.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for s in samples {
+        out.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32_767.0) as i16).to_le_bytes());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, out)?;
+    Ok(())
 }
 
 fn push_mono(tx: &mut rtrb::Producer<f32>, samples: impl Iterator<Item = f32>, channels: usize) {

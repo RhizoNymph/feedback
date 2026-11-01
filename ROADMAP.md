@@ -261,6 +261,29 @@ Max for Live–style: one project graph that holds everything, viewable as a who
 
 ## Phase 5: Clips, arrangement and recording
 
+Status (2026-10-31): **complete** (branch `phase-5-clips-recording`). Recording, playback and
+the timeline are verified in the running app. Take replay in export is verified by a GPU
+test, and offline audio rendering by a determinism test.
+
+- **Takes** (PERFORM panel, or MIDI-mapped Record):
+  - Recording starts at bar 1. It captures control moves, envelope fires, the background,
+    played MIDI and, when the source is Mic, the microphone as a WAV.
+  - Playback replays the controls each frame and the notes sample-accurately on the audio
+    thread.
+- **Timeline drawer:** a lane per control. Click to add keyframes, drag to move them, ctrl-click
+  to delete; step or glide between keyframes (ADR-40). This covers "keyframes and a timeline
+  editor".
+- **Scenes:** 16 slots of control values, background and audio cue. Launches are quantized to
+  now, the next beat or the next bar, and can be mapped to MIDI.
+- **Arrangement:** 32 bars of scene slots; song mode launches them as the bars pass.
+- **Cue points:** per audio file; MIDI targets can jump to them.
+- **Export:**
+  - Replays a take or the song frame-exactly.
+  - Renders the audio graph offline (native nodes, the file or the take's mic, the recorded
+    notes, bound modulation) as the soundtrack and the analysis source (ADR-38, ADR-39).
+  - Plugin nodes in offline renders are FU-13.
+
+
 - **Recording performances:** parameter moves, MIDI and trigger events, and mic audio, all on the
   transport timeline. This replaces the "recorded performance" item that was planned for
   Export v2.

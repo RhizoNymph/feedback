@@ -1,0 +1,14 @@
+id = 9
+title = "Record and replay a performance"
+phase = "5"
+blocking = false
+why = """Recording, playback and the timeline are verified with the mouse; MIDI recording into instruments and the mic recording haven't been heard."""
+steps = [
+  "Add a Synth, PERFORM > Record take, play the KeyLab and move some controls, stop.",
+  "Play the take back; open 'edit' and drag a keyframe.",
+  "Export with Replay = the take and Soundtrack = render the audio graph; check the MP4 has the synth and the moves (needs ffmpeg: winget install Gyan.FFmpeg).",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

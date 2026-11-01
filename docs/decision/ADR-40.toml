@@ -1,0 +1,13 @@
+id = 40
+title = "Takes double as keyframe automation (the timeline editor edits takes)"
+status = "accepted"
+date = "2026-10-31"
+phase = "5"
+context = """The roadmap lists keyframes and a timeline editor; recorded takes already are control keyframes on the beat timeline."""
+decision = """The timeline drawer edits a take's control events directly (add, move in time and value, delete) and a per-take step/glide switch interpolates between them for playback and export."""
+alternatives = [
+  "A separate keyframe track type.",
+]
+consequences = """Hand-drawn automation is a take with no recorded notes."""
+overruled = false
+overrule_notes = ""

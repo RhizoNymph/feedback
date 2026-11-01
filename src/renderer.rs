@@ -16,7 +16,7 @@ use crate::modulation::{self, Clock, Modulator, Tempo};
 use crate::shaders::{self, Globals, ParamDecl};
 
 mod export;
-pub use export::{Command, ExportEvent, ExportJob, ExportOutput, find_ffmpeg};
+pub use export::{Command, ExportEvent, ExportJob, ExportOutput, ExportPerformance, find_ffmpeg};
 
 const NODE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// gpui's `RenderImage` is BGRA, so read back in that order and skip any swizzle.

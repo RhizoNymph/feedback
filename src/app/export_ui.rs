@@ -29,7 +29,20 @@ enum Format {
     Png,
 }
 
+/// What an export replays.
+#[derive(Clone, Copy, PartialEq)]
+enum Replay {
+    /// Controls held at their current values.
+    Live,
+    Take(usize),
+    /// The arrangement's scenes, launched on their bars.
+    Song,
+}
+
 pub(super) struct ExportDialog {
+    replay: Replay,
+    /// Render the audio graph offline as the soundtrack.
+    mix: bool,
     node: NodeId,
     resolution: usize,
     fps: usize,
@@ -90,7 +103,14 @@ impl FeedbackApp {
         let seconds = self.audio.file().map_or(DEFAULT_SECONDS, |f| f.duration());
         let duration = cx.new(|cx| InputState::new(window, cx).default_value(format!("{seconds:.2}")));
         let ffmpeg = find_ffmpeg();
+        let replay = match self.graph.perform.takes.len() {
+            0 => Replay::Live,
+            n => Replay::Take(n - 1),
+        };
+        let mix = !self.graph.audio_nodes.is_empty();
         self.export_dialog = Some(ExportDialog {
+            replay,
+            mix,
             node,
             resolution: 0,
             fps: 1,
@@ -138,7 +158,11 @@ impl FeedbackApp {
         self.push_scene();
         let scene = self.renderer.scene.lock().unwrap().clone();
         let cancel = Arc::new(AtomicBool::new(false));
+        let (performance, take) = self.export_performance(dialog.replay);
+        let offline_audio = dialog.mix.then(|| self.offline_spec(take.as_ref()));
         let job = ExportJob {
+            performance,
+            offline_audio,
             scene,
             node: dialog.node,
             resolution: self.export_resolution(dialog.resolution, dialog.format),
@@ -153,6 +177,74 @@ impl FeedbackApp {
             self.status = Some("exporting…".into());
         }
         cx.notify();
+    }
+
+    /// The take or song an export replays, and the take itself (for its MIDI and mic audio).
+    fn export_performance(
+        &self,
+        replay: Replay,
+    ) -> (Option<crate::renderer::ExportPerformance>, Option<crate::perform::Take>) {
+        let p = &self.graph.perform;
+        match replay {
+            Replay::Live => (None, None),
+            Replay::Take(i) => {
+                let take = p.takes.get(i).cloned();
+                (Some(crate::renderer::ExportPerformance { take: take.clone(), song: None }), take)
+            }
+            Replay::Song => (
+                Some(crate::renderer::ExportPerformance {
+                    take: None,
+                    song: Some((p.scenes.clone(), p.arrangement.clone())),
+                }),
+                None,
+            ),
+        }
+    }
+
+    /// The audio graph as an offline render: native nodes, the file (or the take's recorded
+    /// mic when there's no file), the take's notes, and bound-parameter modulation. Plugin
+    /// nodes aren't rendered offline yet (FU-13).
+    fn offline_spec(&self, take: Option<&crate::perform::Take>) -> crate::engine::OfflineSpec {
+        use crate::graph::{AudioKind, MidiIn};
+        // Native nodes in processing order, so inputs come first.
+        let sorted: Vec<&crate::graph::AudioNode> = self
+            .graph
+            .audio_order()
+            .iter()
+            .filter_map(|id| self.graph.audio_node(*id))
+            .filter(|n| matches!(n.kind, AudioKind::Native(_)))
+            .collect();
+        let index: HashMap<NodeId, usize> = sorted.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
+        let nodes = sorted
+            .iter()
+            .filter_map(|n| {
+                let AudioKind::Native(kind) = n.kind.clone() else { return None };
+                let inputs = n.inputs.iter().filter_map(|i| index.get(i).copied()).collect();
+                let midi = if !kind.instrument() {
+                    None
+                } else {
+                    match &n.midi {
+                        MidiIn::None => None,
+                        MidiIn::All => Some(None),
+                        MidiIn::Port(p) => Some(Some(p.clone())),
+                    }
+                };
+                Some((kind, n.params.clone(), inputs, n.output, midi))
+            })
+            .collect();
+        let file = self.audio.file().or_else(|| {
+            let wav = take?.audio.as_ref()?;
+            AudioEngine::decode(&self.project_dir.join(wav)).ok()
+        });
+        crate::engine::OfflineSpec {
+            sample_rate: 48_000,
+            bpm: self.graph.tempo.bpm,
+            beats_per_bar: self.graph.tempo.beats_per_bar,
+            nodes,
+            file,
+            midi: take.map(|t| t.midi()).unwrap_or_default(),
+            program: crate::engine::modprog::ModProgram::compile(&self.graph, &index, &self.mod_band_levels),
+        }
     }
 
     fn save_still(&mut self, node: NodeId, cx: &mut Context<Self>) {
@@ -301,6 +393,60 @@ impl FeedbackApp {
                             .child(format!("seconds · {} frames", (seconds.max(0.0) * fps as f32).round() as u32)),
                     ),
             ))
+            .child(row(
+                "Replay",
+                cycle_chip(
+                    "export-replay",
+                    match d.replay {
+                        Replay::Live => "controls as they are now".to_string(),
+                        Replay::Take(i) => self.graph.perform.takes.get(i).map_or("take".into(), |t| t.name.clone()),
+                        Replay::Song => "song (arrangement)".into(),
+                    },
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let takes = this.graph.perform.takes.len();
+                    let song = !this.graph.perform.arrangement.slots.is_empty();
+                    let bpm = this.graph.tempo.bpm;
+                    let bpb = this.graph.tempo.beats_per_bar as f64;
+                    let Some(d) = &mut this.export_dialog else { return };
+                    // Live, each take, then the song (if the arrangement has scenes).
+                    let mut options = vec![Replay::Live];
+                    options.extend((0..takes).map(Replay::Take));
+                    if song {
+                        options.push(Replay::Song);
+                    }
+                    let i = options.iter().position(|o| *o == d.replay).unwrap_or(0);
+                    d.replay = options[(i + 1) % options.len()];
+                    // Default the duration to what's being replayed.
+                    let beats = match d.replay {
+                        Replay::Take(i) => this.graph.perform.takes.get(i).map(|t| t.length),
+                        Replay::Song => this.graph.perform.arrangement.slots.last().map(|(bar, _)| (*bar as f64 + 1.0) * bpb),
+                        Replay::Live => None,
+                    };
+                    if let Some(beats) = beats {
+                        let seconds = format!("{:.2}", beats * 60.0 / bpm);
+                        d.duration.update(cx, |s, cx| s.set_value(seconds, window, cx));
+                    }
+                    cx.notify();
+                })),
+            ))
+            .child(row(
+                "Soundtrack",
+                choice_chip(
+                    "export-mix",
+                    if d.mix { "render the audio graph" } else { "audio file only" }.into(),
+                    d.mix,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(d) = &mut this.export_dialog {
+                        d.mix = !d.mix;
+                    }
+                    cx.notify();
+                })),
+            ))
+            .when(d.mix && self.graph.audio_nodes.iter().any(|n| !matches!(n.kind, crate::graph::AudioKind::Native(_))), |p| {
+                p.child(note("Plugin nodes aren't rendered offline yet; the soundtrack has the built-in instruments, effects and the file."))
+            })
             .child(row(
                 "Format",
                 div()

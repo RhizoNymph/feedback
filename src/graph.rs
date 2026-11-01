@@ -331,6 +331,9 @@ pub struct Graph {
     /// Instruments and effects.
     #[serde(default)]
     pub audio_nodes: Vec<AudioNode>,
+    /// Recorded takes, scenes, the arrangement and cue points.
+    #[serde(default)]
+    pub perform: crate::perform::Performance,
     /// MIDI mappings and device settings, per project.
     #[serde(default)]
     pub midi: crate::mapping::MidiMap,

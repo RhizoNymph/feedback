@@ -7,7 +7,9 @@ mod export_ui;
 mod library_ui;
 mod midi_ui;
 mod modulators_ui;
+mod perform_ui;
 mod settings_ui;
+mod timeline_ui;
 mod transport_ui;
 
 use std::cell::{Cell, RefCell};
@@ -102,6 +104,8 @@ enum Drag {
     /// An audio wire from `from`'s output; `mouse` is graph-local.
     AudioWire { from: NodeId, mouse: Point<Pixels> },
     AudioParam { id: NodeId, index: u32, start_x: Pixels, start: f32 },
+    /// A keyframe in the timeline drawer (`index` into the take's events).
+    Keyframe { take: usize, param: ParamId, index: usize },
 }
 
 pub struct FeedbackApp {
@@ -161,6 +165,11 @@ pub struct FeedbackApp {
     show_library: bool,
     /// The MIDI panel replaces the library panel while open.
     show_midi: bool,
+    show_perform: bool,
+    perform: perform_ui::PerformState,
+    /// The take open in the timeline drawer.
+    timeline: Option<usize>,
+    timeline_bounds: Rc<RefCell<HashMap<ParamId, Bounds<Pixels>>>>,
     midi: midi_ui::MidiState,
     audio_sync: audio_nodes_ui::AudioSync,
     audio_settings: Option<settings_ui::AudioSettingsDialog>,
@@ -292,6 +301,10 @@ impl FeedbackApp {
             library,
             show_library: true,
             show_midi: false,
+            show_perform: false,
+            perform: Default::default(),
+            timeline: None,
+            timeline_bounds: Rc::default(),
             midi,
             audio_sync: Default::default(),
             audio_settings: None,
@@ -395,6 +408,7 @@ impl FeedbackApp {
         self.sync_audio();
         self.service_plugins();
         self.tick_learn(cx);
+        self.perform_frame(cx);
         self.midi_frame();
         self.push2_frame();
         // View sizes follow the layout, so refresh them every frame.
@@ -713,6 +727,11 @@ impl FeedbackApp {
                 let (id, index, dx, start) = (*id, *index, f32::from(position.x - *start_x), *start);
                 self.drag_audio_param(id, index, start, dx);
             }
+            Some(Drag::Keyframe { take, param, index }) => {
+                let (take, param, index) = (*take, *param, *index);
+                let index = self.drag_keyframe(take, param, index, position);
+                self.drag = Some(Drag::Keyframe { take, param, index });
+            }
             Some(Drag::Band { id, start_hz }) => {
                 let (id, start_hz) = (*id, *start_hz);
                 self.drag_band(id, start_hz, position);
@@ -799,6 +818,7 @@ impl FeedbackApp {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.show_library = !this.show_library;
                         this.show_midi = false;
+                        this.show_perform = false;
                         cx.notify();
                     })),
             )
@@ -810,6 +830,19 @@ impl FeedbackApp {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.show_midi = !this.show_midi;
                         this.show_library = false;
+                        this.show_perform = false;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("perform")
+                    .small()
+                    .when(self.show_perform, |b| b.primary())
+                    .label(if self.perform.recording.is_some() { "PERFORM ●" } else { "PERFORM" })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_perform = !this.show_perform;
+                        this.show_library = false;
+                        this.show_midi = false;
                         cx.notify();
                     })),
             )
@@ -1322,10 +1355,12 @@ impl Render for FeedbackApp {
                     .flex()
                     .when(self.show_library, |d| d.child(self.render_library(cx)))
                     .when(self.show_midi, |d| d.child(self.render_midi_panel(cx)))
+                    .when(self.show_perform, |d| d.child(self.render_perform_panel(cx)))
                     .child(self.render_graph(cx))
                     .children(self.pane.map(|id| self.render_pane(id, cx)))
                     .children(self.selected.map(|id| self.render_editor(id, cx))),
             )
+            .children(self.render_timeline(cx))
             .children(self.render_mod_wire())
             .children(self.render_export_overlay(cx))
             .children(self.render_audio_settings(cx))
