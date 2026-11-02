@@ -37,6 +37,9 @@ pub struct ExportJob {
     pub performance: Option<ExportPerformance>,
     /// Render the audio graph offline and use that as the soundtrack (and analysis source).
     pub offline_audio: Option<crate::engine::OfflineSpec>,
+    /// The modulation program, when it has script modulators: they're run once from the
+    /// start and recorded, and the picture and the soundtrack both replay that run (ADR-56).
+    pub scripts: Option<crate::engine::modprog::ModProgram>,
     /// Transport time of the first frame (0 for exports; stills start earlier to warm up).
     pub start_seconds: f64,
     /// Frames before this one are rendered (to build up feedback) but not written.
@@ -212,8 +215,12 @@ impl Renderer {
             cook: &cook,
         };
         let mut offline = job.offline_audio;
-        let probes_drive_audio = offline.as_ref().is_some_and(|s| s.program.is_some())
-            && modulators.iter().any(|m| matches!(m.kind, ModKind::Probe(_)));
+        let has_probes = modulators.iter().any(|m| matches!(m.kind, ModKind::Probe(_)));
+        let probes_drive_audio = has_probes && (offline.as_ref().is_some_and(|s| s.program.is_some()) || job.scripts.is_some());
+        // Scripts run once over the whole export, recorded tick by tick.
+        let script_seconds = job.start_seconds + job.frames as f64 / job.fps as f64 + 0.5;
+        let mut scripts = job.scripts;
+        let mut recordings = scripts.as_ref().map(|p| p.record(script_seconds, tempo.bpm)).unwrap_or_default();
         // With a measuring pass first, progress counts both passes.
         let total = if probes_drive_audio { 2 * job.frames } else { job.frames };
         if probes_drive_audio {
@@ -225,22 +232,32 @@ impl Renderer {
             let mut timeline: Vec<HashMap<NodeId, f32>> = Vec::with_capacity(job.frames as usize);
             let mut held_bands = bands.clone();
             self.write_audio(scene.audio.as_deref().unwrap_or(&audio::silent_texture(AUDIO_TEXTURE_WIDTH as usize)));
-            run.run(self, &mut scene.clone(), &mut nodes, &mut held_bands, None, &mut |this, frame, encoder, _, levels| {
+            run.run(self, &mut scene.clone(), &mut nodes, &mut held_bands, None, &recordings, &mut |this, frame, encoder, _, levels| {
                 this.queue.submit([encoder.finish()]);
                 timeline.push(levels.clone());
                 let _ = events.send(ExportEvent::Progress { frame: frame + 1, total });
                 Ok(())
             })?;
-            if let Some(program) = offline.as_mut().and_then(|s| s.program.as_mut()) {
-                let tracks = program
+            let tracks = |program: &crate::engine::modprog::ModProgram| {
+                program
                     .modulators
                     .iter()
                     .enumerate()
                     .filter(|(_, m)| matches!(m.kind, ModKind::Probe(_)))
                     .map(|(i, m)| (i, timeline.iter().map(|l| l.get(&m.id).copied().unwrap_or(0.0)).collect()))
-                    .collect();
-                program.timelines = Some((job.fps as f64, tracks));
+                    .collect()
+            };
+            if let Some(program) = offline.as_mut().and_then(|s| s.program.as_mut()) {
+                program.timelines = Some((job.fps as f64, tracks(program)));
             }
+            // Scripts reading probes run again with what the picture measured.
+            if let Some(program) = scripts.as_mut() {
+                program.timelines = Some((job.fps as f64, tracks(program)));
+                recordings = program.record(script_seconds, tempo.bpm);
+            }
+        }
+        if let Some(program) = offline.as_mut().and_then(|s| s.program.as_mut()) {
+            program.replay(&recordings);
         }
 
         // The soundtrack: the engine rendered offline (synths, file, recorded notes), which is
@@ -270,7 +287,7 @@ impl Renderer {
         }
         let mut nodes = fresh_nodes(self, &scene)?;
         let done = total - job.frames;
-        let result = run.run(self, &mut scene, &mut nodes, &mut bands, job_audio.as_ref(), &mut |this, frame, mut encoder, nodes, _| {
+        let result = run.run(self, &mut scene, &mut nodes, &mut bands, job_audio.as_ref(), &recordings, &mut |this, frame, mut encoder, nodes, _| {
             let node = nodes.get(&job.node).ok_or_else(|| anyhow!("exported node is gone"))?;
             let pixels = if raw {
                 Pixels::Half(this.read_raw(encoder, &node.textures[node.current], res))
@@ -360,6 +377,7 @@ impl FrameRun<'_> {
         nodes: &mut HashMap<NodeId, NodeGpu>,
         bands: &mut [(NodeId, audio::Band, f32)],
         audio: Option<&FileAudio>,
+        scripts: &[(NodeId, Arc<crate::engine::modprog::Recording>)],
         on_frame: &mut OnFrame,
     ) -> Result<()> {
         let fps = self.fps;
@@ -408,7 +426,8 @@ impl FrameRun<'_> {
                     }
                 }
             }
-            scene.param_values = modulation::evaluate(&frame_params, &frame_mods, clock, &scene.band_levels).0;
+            scene.script_outputs = scripts.iter().map(|(id, r)| (*id, r.outputs_at(seconds))).collect();
+            scene.param_values = modulation::evaluate(&frame_params, &frame_mods, clock, &scene.band_levels, &scene.script_outputs).0;
             let frame_time = FrameTime { dt: 1.0 / fps, fps, clock, tempo };
             let mut encoder = r.device.create_command_encoder(&Default::default());
             let rendered = r.encode_nodes(nodes, scene, &frame_time, self.cook, &mut encoder);
@@ -737,6 +756,7 @@ mod tests {
                 cancel: Arc::new(AtomicBool::new(false)),
                 performance: None,
                 offline_audio: None,
+                scripts: None,
                 start_seconds: 0.0,
                 write_from: 0,
             }))
@@ -762,7 +782,7 @@ mod tests {
         let mut graph = Graph::starter();
         let band = graph.add_modulator(ModKind::new(4), [0.0, 0.0]);
         let speed = graph.params.iter().find(|p| p.name == "speed").unwrap().id;
-        graph.add_route(band, speed, 0);
+        graph.add_route(band, speed, 0, 0);
         // An "Audio band" control: a slider driven by its own band modulator.
         let bass = graph.add_param(crate::graph::ControlKind::Audio, crate::graph::Scope::All);
         let p = graph.param(bass).unwrap();
@@ -839,7 +859,7 @@ mod tests {
             p.max = 1.0;
             p.value = [0.0, 0.0];
         }
-        graph.add_route(out, level, 0);
+        graph.add_route(out, level, 0, 0);
         graph.param_mut(level).unwrap().mods[0].depth = 1.0;
         let show = graph.add_node("show", [0.0, 0.0], "void mainImage(out vec4 c, in vec2 p) { c = vec4(vec3(level), 1.0); }");
 
@@ -897,6 +917,7 @@ mod tests {
                     cancel: Arc::new(AtomicBool::new(false)),
                     performance: None,
                     offline_audio: None,
+                scripts: None,
                     start_seconds: 0.0,
                     write_from: 0,
                 }))
@@ -953,6 +974,7 @@ mod tests {
                 cancel: Arc::new(AtomicBool::new(false)),
                 performance: Some(ExportPerformance { take: Some(take), song: None }),
                 offline_audio: None,
+                scripts: None,
                 start_seconds: 0.0,
                 write_from: 0,
             }))
@@ -991,7 +1013,7 @@ mod tests {
             ModKind::Lfo(Lfo { shape: Shape::Saw, rate: Rate::Beats(2.0), phase: 0.0, bipolar: false }),
             [0.0, 0.0],
         );
-        graph.add_route(lfo, id, 0);
+        graph.add_route(lfo, id, 0, 0);
         graph.param_mut(id).unwrap().mods[0].depth = 1.0;
 
         let handle = spawn(starter_scene(&graph));
@@ -1012,6 +1034,7 @@ mod tests {
                 cancel: Arc::new(AtomicBool::new(false)),
                 performance: None,
                 offline_audio: None,
+                scripts: None,
                 start_seconds: 0.0,
                 write_from: 0,
             }))

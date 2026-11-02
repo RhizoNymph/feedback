@@ -16,6 +16,7 @@ pub const MAX_INPUTS: usize = 4;
 
 pub const PROJECT_FILE: &str = "project.json";
 pub const SHADER_DIR: &str = "shaders";
+pub const SCRIPT_DIR: &str = "scripts";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Node {
@@ -437,7 +438,7 @@ impl Graph {
         if self.modulators.iter().all(|other| other.name != name) {
             self.modulator_mut(m).unwrap().name = name;
         }
-        self.param_mut(id).unwrap().mods.push(ModRoute { source: m, depth: 1.0, axis: 0 });
+        self.param_mut(id).unwrap().mods.push(ModRoute::new(m, 1.0, 0));
         Some(m)
     }
 
@@ -621,6 +622,16 @@ impl Graph {
             .map(|i| format!("{base}{i}"))
             .find(|n| self.modulators.iter().all(|m| &m.name != n))
             .unwrap();
+        let mut kind = kind;
+        if let ModKind::Script(s) = &mut kind {
+            if s.file.as_os_str().is_empty() {
+                // Named after the modulator, unless another script already uses that file.
+                s.file = (0..)
+                    .map(|i| PathBuf::from(SCRIPT_DIR).join(if i == 0 { format!("{name}.glsl") } else { format!("{name}_{i}.glsl") }))
+                    .find(|f| !self.modulators.iter().any(|m| matches!(&m.kind, ModKind::Script(o) if &o.file == f)))
+                    .unwrap();
+            }
+        }
         self.modulators.push(Modulator::new(id, name, pos, kind));
         id
     }
@@ -637,38 +648,53 @@ impl Graph {
         self.prune_midi();
     }
 
-    /// Routes `source` into another modulator's amount. Refuses duplicates and cycles.
-    pub fn add_mod_route(&mut self, source: NodeId, target: NodeId) -> Result<(), &'static str> {
+    /// Routes output `output` of `source` into another modulator: its amount, a Notes
+    /// modulator's next free input, or a script's next unrouted knob. Refuses duplicates and
+    /// cycles.
+    pub fn add_mod_route(&mut self, source: NodeId, target: NodeId, output: u8) -> Result<(), &'static str> {
         if crate::modulation::would_cycle(&self.modulators, &self.params, source, target) {
             return Err("that would make a modulator feed itself");
         }
+        let from_script = matches!(self.modulator(source).map(|m| &m.kind), Some(ModKind::Script(_)));
         let m = self.modulator_mut(target).ok_or("no such modulator")?;
-        if m.mods.iter().any(|r| r.source == source) {
+        if m.mods.iter().any(|r| r.source == source && r.output == output) {
             return Err("already routed");
         }
-        // Notes take their first free input (pitch, gate, velocity, length) at full depth.
-        let (axis, depth) = match &m.kind {
-            crate::modulation::ModKind::Notes(_) => {
-                ((0..4).find(|a| !m.mods.iter().any(|r| r.axis == *a)).unwrap_or(0), 1.0)
+        let free = |n: usize, m: &crate::modulation::Modulator| (0..n).find(|a| !m.mods.iter().any(|r| r.axis == *a));
+        let (axis, depth) = match &mut m.kind {
+            // A script into fresh Notes: play its hits (it's routed as the gate).
+            ModKind::Notes(n) if from_script && m.mods.is_empty() => {
+                n.timing = crate::notes::Timing::Hits;
+                (1, 1.0)
+            }
+            // Notes take their first free input (pitch, gate, velocity, length) at full depth.
+            ModKind::Notes(_) => (free(4, m).unwrap_or(0), 1.0),
+            ModKind::Script(s) => {
+                let n = s.interface().0.len();
+                if n == 0 {
+                    return Err("that script has no uniforms to drive");
+                }
+                (free(n, m).unwrap_or(0), 0.5)
             }
             _ => (0, 0.5),
         };
-        m.mods.push(ModRoute { source, depth, axis });
+        m.mods.push(ModRoute { source, depth, axis, output });
         Ok(())
     }
 
-    /// Routes `source` into `param`, or returns false if it already is (on that axis).
-    pub fn add_route(&mut self, source: NodeId, param: ParamId, axis: usize) -> bool {
+    /// Routes output `output` of `source` into `param`, or returns false if it already is
+    /// (on that axis).
+    pub fn add_route(&mut self, source: NodeId, param: ParamId, axis: usize, output: u8) -> bool {
         // A Julia reading this control as its c can't be modulated by its own output.
         let julias = crate::modulation::julias_reading(&self.modulators, param);
         if julias.iter().any(|j| crate::modulation::would_cycle(&self.modulators, &self.params, source, *j)) {
             return false;
         }
         let Some(p) = self.param_mut(param) else { return false };
-        if p.mods.iter().any(|r| r.source == source && r.axis == axis) {
+        if p.mods.iter().any(|r| r.source == source && r.axis == axis && r.output == output) {
             return false;
         }
-        p.mods.push(ModRoute { source, depth: 0.5, axis });
+        p.mods.push(ModRoute { source, depth: 0.5, axis, output });
         true
     }
 
@@ -733,6 +759,14 @@ impl Graph {
             );
             node.rev = 1;
         }
+        for m in &mut graph.modulators {
+            if let ModKind::Script(s) = &mut m.kind {
+                let path = dir.join(&s.file);
+                let source = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+                s.set_source(source);
+                s.dirty = false;
+            }
+        }
         Ok(graph)
     }
 
@@ -743,6 +777,18 @@ impl Graph {
             if node.dirty || !dir.join(&node.shader).exists() {
                 std::fs::write(dir.join(&node.shader), node.source.as_bytes())?;
                 node.dirty = false;
+            }
+        }
+        for m in &mut self.modulators {
+            if let ModKind::Script(s) = &mut m.kind {
+                let path = dir.join(&s.file);
+                if s.dirty || !path.exists() {
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::fs::write(&path, s.source.as_bytes())?;
+                    s.dirty = false;
+                }
             }
         }
         std::fs::write(dir.join(PROJECT_FILE), serde_json::to_string_pretty(self)?)?;
@@ -780,7 +826,7 @@ impl Graph {
         // A slow LFO breathing the aberration, to show modulation off from the start.
         let lfo = g.add_modulator(ModKind::new(0), [320.0, 250.0]);
         if let Some(id) = g.params.iter().find(|p| p.name == "aberration").map(|p| p.id) {
-            g.add_route(lfo, id, 0);
+            g.add_route(lfo, id, 0, 0);
         }
         g
     }

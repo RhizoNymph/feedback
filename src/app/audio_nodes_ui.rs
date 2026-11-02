@@ -124,7 +124,7 @@ pub(super) const AUDIO_COLOR: u32 = 0xe86fb0;
 pub(super) struct AudioSync {
     slots: HashMap<NodeId, (usize, AudioKind)>,
     sent: HashMap<(NodeId, u32), f32>,
-    program: Option<ModProgram>,
+    pub(super) program: Option<ModProgram>,
     /// MIDI output ports of the program on the audio thread, for the notes-out thread.
     pub notes_ports: Arc<std::sync::Mutex<Vec<String>>>,
     /// Loaded VST3 instances (shared with their engine processors).
@@ -305,13 +305,19 @@ impl FeedbackApp {
 
         // Modulation for bound parameters, resent only when it changed.
         let slots: HashMap<NodeId, usize> = sync.slots.iter().map(|(id, (s, _))| (*id, *s)).collect();
-        let program = ModProgram::compile(&self.graph, &slots, &self.mod_band_levels);
+        let mut program = ModProgram::compile(&self.graph, &slots, &self.mod_band_levels);
         let changed = match (&program, &sync.program) {
             (Some(a), Some(b)) => !a.same_as(b),
             (None, None) => false,
             _ => true,
         };
         if changed {
+            if self.audio.engine.is_none() {
+                // Without an engine the UI runs the scripts (`update_scripts`): keep them going.
+                if let (Some(new), Some(old)) = (&mut program, &mut self.audio_sync.program) {
+                    new.adopt(old, |_, _, _| {});
+                }
+            }
             if let Some(engine) = self.audio.engine.as_mut() {
                 // Port names first, so notes from the new program are never sent by index
                 // to the old program's ports.

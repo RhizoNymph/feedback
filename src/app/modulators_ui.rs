@@ -23,8 +23,19 @@ pub(super) enum RouteOwner {
 pub(super) const MOD_COLOR: u32 = 0x3dd6b5;
 const PLOT_H: f32 = 44.0;
 const PLOT_SAMPLES: usize = 96;
-/// Notes timings offered: every N beats, then on change.
-const NOTE_TIMINGS: [Option<f32>; 7] = [Some(0.125), Some(0.25), Some(0.5), Some(1.0), Some(2.0), Some(4.0), None];
+/// Notes timings offered: every N beats, on change, on a script's hits.
+const NOTE_TIMINGS: [Timing; 8] = [
+    Timing::Every(0.125),
+    Timing::Every(0.25),
+    Timing::Every(0.5),
+    Timing::Every(1.0),
+    Timing::Every(2.0),
+    Timing::Every(4.0),
+    Timing::OnChange,
+    Timing::Hits,
+];
+/// Height of one output row on a script node (each has its own port).
+const OUT_ROW_H: f32 = 16.0;
 /// Input names of a Notes modulator, by route axis.
 const NOTE_INPUTS: [&str; 4] = ["pitch", "gate", "vel", "len"];
 /// Manual, then retrigger every N beats.
@@ -32,7 +43,7 @@ const ENVELOPE_TRIGGERS: [Option<f32>; 7] =
     [None, Some(0.5), Some(1.0), Some(2.0), Some(4.0), Some(8.0), Some(16.0)];
 
 /// A numeric modulator setting, changed by dragging its chip sideways.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum ModField {
     Amount,
     Rate,
@@ -60,6 +71,8 @@ pub(super) enum ModField {
     ProbeSmoothing,
     ProbeMin,
     ProbeMax,
+    /// A script's knob (its nth uniform).
+    Uniform(u8),
 }
 
 fn rate_value(r: Rate) -> f32 {
@@ -108,6 +121,7 @@ impl ModField {
             (ModKind::Probe(p), F::ProbeSmoothing) => p.smoothing,
             (ModKind::Probe(p), F::ProbeMin) => p.range[0],
             (ModKind::Probe(p), F::ProbeMax) => p.range[1],
+            (ModKind::Script(s), F::Uniform(k)) => s.value(s.interface().0.get(k as usize)?),
             _ => return None,
         })
     }
@@ -152,6 +166,11 @@ impl ModField {
             (ModKind::Probe(p), F::ProbeSmoothing) => p.smoothing = v,
             (ModKind::Probe(p), F::ProbeMin) => p.range[0] = v,
             (ModKind::Probe(p), F::ProbeMax) => p.range[1] = v,
+            (ModKind::Script(s), F::Uniform(k)) => {
+                if let Some(u) = s.interface().0.get(k as usize) {
+                    s.set_value(&u.name, v);
+                }
+            }
             _ => {}
         }
     }
@@ -190,6 +209,14 @@ impl ModField {
                 let x = start.signum() * start.abs().sqrt() + dx / 100.0;
                 (x * x.abs()).clamp(-100.0, 100.0)
             }
+            // The whole range in 150 px.
+            F::Uniform(k) => match kind {
+                ModKind::Script(s) => match s.interface().0.get(k as usize) {
+                    Some(u) => (start + dx / 150.0 * (u.max - u.min)).clamp(u.min, u.max),
+                    None => start,
+                },
+                _ => start,
+            },
         }
     }
 
@@ -224,11 +251,18 @@ impl ModField {
             F::Cy => format!("c.y {v:+.3}"),
             F::NoteLow => format!("from {}", note_name(v as u8)),
             F::NoteRange => format!("{v} st"),
-            F::NoteLength => format!("len {:.0}%", v * 100.0),
+            F::NoteLength => match kind {
+                ModKind::Notes(n) => n.length_label(),
+                _ => String::new(),
+            },
             F::NoteDynamics => format!("dyn {:.0}%", v * 100.0),
             F::ProbeSmoothing => format!("smooth {v:.2}"),
             F::ProbeMin => format!("min {}", num(v)),
             F::ProbeMax => format!("max {}", num(v)),
+            F::Uniform(k) => match kind {
+                ModKind::Script(s) => s.interface().0.get(k as usize).map_or_else(String::new, |u| format!("{} {}", u.name, num(v))),
+                _ => String::new(),
+            },
         }
     }
 }
@@ -245,6 +279,8 @@ enum Plot {
     /// `cycle`: the points are one turn of the orbit's cycle (joined in a loop) rather than
     /// its first steps from 0.
     Orbit { points: Vec<[f32; 2]>, current: Option<usize>, c: [f32; 2], level: f32, cycle: bool },
+    /// What a script's `plot()` drew (-1..1 on both axes, square and centred).
+    Points(Vec<[f32; 2]>),
 }
 
 impl FeedbackApp {
@@ -271,6 +307,10 @@ impl FeedbackApp {
 
     pub(super) fn delete_modulator(&mut self, id: NodeId, cx: &mut Context<Self>) {
         self.checkpoint();
+        if self.selected == Some(id) {
+            // Its script was open in the editor.
+            self.selected = None;
+        }
         self.graph.remove_modulator(id);
         self.selection.remove(&id);
         self.mod_band_levels.remove(&id);
@@ -310,26 +350,31 @@ impl FeedbackApp {
         }
     }
 
-    /// Port centre in graph-local coordinates.
-    fn mod_port_pos(&self, id: NodeId) -> Option<Point<Pixels>> {
+    /// Centre of output `output`'s port in graph-local coordinates.
+    fn mod_port_pos(&self, id: NodeId, output: u8) -> Option<Point<Pixels>> {
         let m = self.graph.modulator(id)?;
         let p = m.pos_in(self.graph_view);
-        Some(point(px(p[0] + NODE_W), px(p[1] + HEADER_H + PLOT_H / 2.0)) + self.pan)
+        Some(point(px(p[0] + NODE_W), px(p[1] + port_y(m, output))) + self.pan)
     }
 
     /// Finishes a modulation wire dropped on another modulator: it drives that one's amount.
     pub(super) fn drop_mod_wire_on_mod(&mut self, target: NodeId, cx: &mut Context<Self>) {
         self.checkpoint();
-        let Some(Drag::ModWire { from, .. }) = self.drag else { return };
+        let Some(Drag::ModWire { from, output, .. }) = self.drag else { return };
         self.drag = None;
         if from == target {
             cx.notify();
             return;
         }
-        let name = |id| self.graph.modulator(id).map(|m| m.name.clone()).unwrap_or_default();
-        let (source, dest) = (name(from), name(target));
-        self.status = Some(match self.graph.add_mod_route(from, target) {
-            Ok(()) => format!("{source} → {dest}'s amount; drag the chip on {dest} to set depth").into(),
+        let source = self.output_name(from, output);
+        let dest = self.graph.modulator(target).map(|m| m.name.clone()).unwrap_or_default();
+        let what = match self.graph.modulator(target).map(|m| &m.kind) {
+            Some(ModKind::Script(_)) => "a knob",
+            Some(ModKind::Notes(_)) => "an input",
+            _ => "the amount",
+        };
+        self.status = Some(match self.graph.add_mod_route(from, target, output) {
+            Ok(()) => format!("{source} → {dest} ({what}); click the chip's label on {dest} to pick another, drag it for depth").into(),
             Err(e) => format!("{source} → {dest}: {e}").into(),
         });
         self.push_scene();
@@ -357,11 +402,11 @@ impl FeedbackApp {
     /// Finishes a modulation wire dropped on a control card.
     pub(super) fn drop_mod_wire(&mut self, param: ParamId, cx: &mut Context<Self>) {
         self.checkpoint();
-        let Some(Drag::ModWire { from, .. }) = self.drag else { return };
+        let Some(Drag::ModWire { from, output, .. }) = self.drag else { return };
         self.drag = None;
-        let source = self.graph.modulator(from).map(|m| m.name.clone()).unwrap_or_default();
+        let source = self.output_name(from, output);
         let target = self.graph.param(param).map(|p| p.name.clone()).unwrap_or_default();
-        self.status = Some(if self.graph.add_route(from, param, 0) {
+        self.status = Some(if self.graph.add_route(from, param, 0, output) {
             format!("{source} → {target}; drag the chip on the control sideways to set depth").into()
         } else {
             format!("{source} already modulates {target}").into()
@@ -373,7 +418,28 @@ impl FeedbackApp {
     /// What `m` reads besides the clock, from the latest rendered frame's outputs.
     fn mod_inputs(&self, m: &Modulator) -> crate::modulation::Inputs {
         let level = self.mod_band_levels.get(&m.id).copied().unwrap_or(0.0);
-        crate::modulation::inputs_of(m, &self.graph.params, level, |s| self.mod_outputs.get(&s).copied().unwrap_or(0.0))
+        crate::modulation::inputs_of(m, &self.graph.params, level, |r| self.route_value(r))
+    }
+
+    /// What a route reads, as of the last frame.
+    fn route_value(&self, r: &ModRoute) -> f32 {
+        if r.output == 0 {
+            return self.mod_outputs.get(&r.source).copied().unwrap_or(0.0);
+        }
+        let amount = self.graph.modulator(r.source).map_or(1.0, |m| m.amount.clamp(0.0, 1.0));
+        self.script_snaps.get(&r.source).map_or(0.0, |s| s.outputs[(r.output as usize).min(s.outputs.len() - 1)] * amount)
+    }
+
+    /// "name" for a modulator's only output, "name.output" for a script's.
+    fn output_name(&self, id: NodeId, output: u8) -> String {
+        let Some(m) = self.graph.modulator(id) else { return "?".into() };
+        match &m.kind {
+            ModKind::Script(s) => match s.interface().1.get(output as usize) {
+                Some(o) => format!("{}.{o}", m.name),
+                None => m.name.clone(),
+            },
+            _ => m.name.clone(),
+        }
     }
 
     fn plot_for(&self, m: &Modulator) -> Plot {
@@ -382,6 +448,14 @@ impl FeedbackApp {
         match &m.kind {
             ModKind::AudioBand(_) | ModKind::Probe(_) => {
                 Plot::Level(self.mod_band_levels.get(&m.id).copied().unwrap_or(0.0))
+            }
+            ModKind::Script(s) => {
+                let snap = self.script_snaps.get(&m.id);
+                if s.compiled().is_some_and(|c| c.has_plot()) {
+                    Plot::Points(snap.map(|s| s.points[..s.n_points].to_vec()).unwrap_or_default())
+                } else {
+                    Plot::Level(snap.map_or(0.0, |s| s.outputs[0]))
+                }
             }
             ModKind::Julia(j) => {
                 let c = inputs.c.unwrap_or(j.c);
@@ -431,6 +505,31 @@ impl FeedbackApp {
             .and_then(|s| self.graph.audio_node(s).map(|n| (s, n.name.clone())));
         let editing_steps = matches!(m.kind, ModKind::Steps(_));
         let plot_bounds = self.mod_plot_bounds.clone();
+        // A script's outputs, each a row with its own port; and why it isn't running, if so.
+        let script_outputs: Vec<(String, f32, bool)> = match &m.kind {
+            ModKind::Script(s) => {
+                let snap = self.script_snaps.get(&id);
+                s.interface()
+                    .1
+                    .iter()
+                    .enumerate()
+                    .map(|(k, name)| {
+                        let routed = self.graph.params.iter().any(|p| p.mods.iter().any(|r| r.source == id && r.output as usize == k))
+                            || self.graph.modulators.iter().any(|o| o.mods.iter().any(|r| r.source == id && r.output as usize == k));
+                        (name.clone(), snap.map_or(0.0, |s| s.outputs[k.min(s.outputs.len() - 1)]), routed)
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        let script_error: Option<String> = match &m.kind {
+            ModKind::Script(s) => s
+                .error()
+                .map(|e| e.lines().next().unwrap_or("").to_string())
+                .or_else(|| self.script_snaps.get(&id).and_then(|s| s.error).map(|e| format!("stopped: {e}"))),
+            _ => None,
+        };
+        let is_script = matches!(m.kind, ModKind::Script(_));
 
         let header = div()
             .h(px(HEADER_H))
@@ -555,6 +654,24 @@ impl FeedbackApp {
                     .pb_1()
                     .child(header)
                     .child(plot_el)
+                    .children(script_outputs.iter().map(|(name, v, routed)| {
+                        div()
+                            .h(px(OUT_ROW_H))
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(rgb(if *routed { MOD_COLOR } else { colors::MUTED }))
+                            .child(div().child(name.clone()))
+                            .child(div().w(px(34.)).text_right().child(format!("{v:.2}")))
+                            .child(div().w(px(PORT / 2.0)))
+                            .into_any_element()
+                    }))
+                    .children(script_error.map(|e| {
+                        div().px_2().pt_1().text_xs().text_color(rgb(colors::ERROR)).overflow_hidden().whitespace_nowrap().child(e)
+                    }))
                     .child(
                         div()
                             .px_2()
@@ -568,12 +685,26 @@ impl FeedbackApp {
                         self.render_routes(
                             RouteOwner::Mod(id),
                             &m.mods,
-                            if matches!(m.kind, ModKind::Notes(_)) { &NOTE_INPUTS } else { &[] },
+                            route_axes(m),
                             cx,
                         )
                         .map(|r| div().px_2().pt_1().child(r)),
                     ),
             )
+            .children((0..script_outputs.len()).map(|k| {
+                let k = k as u8;
+                port_dot(MOD_COLOR, script_outputs[k as usize].2)
+                    .left(px(NODE_W - PORT / 2.0))
+                    .top(px(port_y(m, k) - PORT / 2.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.drag = Some(Drag::ModWire { from: id, output: k, mouse: ev.position });
+                            cx.notify();
+                        }),
+                    )
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -585,19 +716,21 @@ impl FeedbackApp {
                     }
                 }),
             )
-            .child(
-                port_dot(MOD_COLOR, targets > 0)
-                    .left(px(NODE_W - PORT / 2.0))
-                    .top(px(HEADER_H + PLOT_H / 2.0 - PORT / 2.0))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.drag = Some(Drag::ModWire { from: id, mouse: ev.position });
-                            cx.notify();
-                        }),
-                    ),
-            )
+            .when(!is_script, |d| {
+                d.child(
+                    port_dot(MOD_COLOR, targets > 0)
+                        .left(px(NODE_W - PORT / 2.0))
+                        .top(px(HEADER_H + PLOT_H / 2.0 - PORT / 2.0))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.drag = Some(Drag::ModWire { from: id, output: 0, mouse: ev.position });
+                                cx.notify();
+                            }),
+                        ),
+                )
+            })
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered {
                     this.hover_mod = Some(id);
@@ -642,7 +775,7 @@ impl FeedbackApp {
         let field = |f: ModField, cx: &mut Context<Self>| {
             let start = f.get(m).unwrap_or(0.0);
             let dragging = matches!(self.drag, Some(Drag::ModField { id: d, field, .. }) if d == id && field == f);
-            chip(format!("mod-{id}-{}", f as u8), f.label(m, bpb), dragging)
+            chip(format!("mod-{id}-{f:?}"), f.label(m, bpb), dragging)
                 .cursor_ew_resize()
                 .on_mouse_down(
                     MouseButton::Left,
@@ -860,6 +993,7 @@ impl FeedbackApp {
                 let timing = match n.timing {
                     Timing::Every(b) => format!("every {}", beats_label(b, bpb)),
                     Timing::OnChange => "on change".into(),
+                    Timing::Hits => "on hits".into(),
                 };
                 let targets: Vec<Target> = std::iter::once(Target::None)
                     .chain(
@@ -898,12 +1032,8 @@ impl FeedbackApp {
                         cx,
                         Box::new(|m| {
                             if let ModKind::Notes(n) = &mut m.kind {
-                                let now = match n.timing {
-                                    Timing::Every(b) => Some(b),
-                                    Timing::OnChange => None,
-                                };
-                                let i = NOTE_TIMINGS.iter().position(|t| *t == now).unwrap_or(0);
-                                n.timing = NOTE_TIMINGS[(i + 1) % NOTE_TIMINGS.len()].map_or(Timing::OnChange, Timing::Every);
+                                let i = NOTE_TIMINGS.iter().position(|t| *t == n.timing).unwrap_or(0);
+                                n.timing = NOTE_TIMINGS[(i + 1) % NOTE_TIMINGS.len()];
                             }
                         }),
                     ),
@@ -936,10 +1066,10 @@ impl FeedbackApp {
                 // Only what has an effect: length when not routed (and stepping), dynamics when
                 // velocity is routed.
                 let routed = |axis: usize| m.mods.iter().any(|r| r.axis == axis);
-                if matches!(n.timing, Timing::Every(_)) && !routed(3) {
+                if matches!(n.timing, Timing::Every(_) | Timing::Hits) && !routed(3) {
                     chips.push(field(ModField::NoteLength, cx));
                 }
-                if routed(2) {
+                if routed(2) || n.timing == Timing::Hits {
                     chips.push(field(ModField::NoteDynamics, cx));
                 }
                 chips
@@ -990,6 +1120,31 @@ impl FeedbackApp {
                 }
                 chips
             }
+            ModKind::Script(s) => {
+                let mut chips = vec![
+                    chip(format!("mod-{id}-edit"), "edit".into(), self.selected == Some(id))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.select(Some(id), window, cx);
+                            }),
+                        )
+                        .into_any_element(),
+                    chip(format!("mod-{id}-restart"), "restart".into(), false)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.restart_script(id, cx);
+                            }),
+                        )
+                        .into_any_element(),
+                ];
+                let n = s.interface().0.len().min(crate::script::MAX_UNIFORMS);
+                chips.extend((0..n).map(|k| field(ModField::Uniform(k as u8), cx)));
+                chips
+            }
         });
         chips
     }
@@ -1017,8 +1172,8 @@ impl FeedbackApp {
     /// The modulation wire being dragged, drawn over everything so it can reach the
     /// control bar.
     pub(super) fn render_mod_wire(&self) -> Option<AnyElement> {
-        let Some(Drag::ModWire { from, mouse }) = self.drag else { return None };
-        let start = self.graph_bounds.get().origin + self.mod_port_pos(from)?;
+        let Some(Drag::ModWire { from, output, mouse }) = self.drag else { return None };
+        let start = self.graph_bounds.get().origin + self.mod_port_pos(from, output)?;
         Some(
             canvas(
                 |_, _, _| {},
@@ -1051,7 +1206,8 @@ impl FeedbackApp {
     }
 
     pub(super) fn render_param_routes(&self, p: &Param, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.render_routes(RouteOwner::Param(p.id), &p.mods, if p.kind == ControlKind::XyPad { &["x", "y"] } else { &[] }, cx)
+        let axes = if p.kind == ControlKind::XyPad { vec!["x".into(), "y".into()] } else { Vec::new() };
+        self.render_routes(RouteOwner::Param(p.id), &p.mods, axes, cx)
     }
 
     /// One chip per modulation route: drag sideways for depth, double-click to flip, × removes.
@@ -1059,7 +1215,7 @@ impl FeedbackApp {
         &self,
         owner: RouteOwner,
         routes: &[ModRoute],
-        axes: &'static [&'static str],
+        axes: Vec<SharedString>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if routes.is_empty() {
@@ -1070,8 +1226,10 @@ impl FeedbackApp {
             RouteOwner::Mod(id) => format!("m{id}"),
         };
         let chips = routes.iter().enumerate().map(|(index, route)| {
-            let name = self.graph.modulator(route.source).map_or("?".into(), |m| m.name.clone());
+            let name = self.output_name(route.source, route.output);
             let depth = route.depth;
+            let axes = axes.clone();
+            let count = axes.len();
             let hot = self.hover_mod == Some(route.source);
             div()
                 .flex()
@@ -1087,13 +1245,13 @@ impl FeedbackApp {
                             .px_1()
                             .cursor_pointer()
                             .hover(|s| s.text_color(rgb(colors::TEXT)))
-                            .child(axes[route.axis.min(axes.len() - 1)])
+                            .child(axes[route.axis.min(count - 1)].clone())
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     if let Some(r) = this.routes_mut(owner).and_then(|r| r.get_mut(index)) {
-                                        r.axis = (r.axis + 1) % axes.len();
+                                        r.axis = (r.axis + 1) % count;
                                     }
                                     this.push_scene();
                                     cx.notify();
@@ -1157,6 +1315,24 @@ impl FeedbackApp {
                 .children(chips)
                 .into_any_element(),
         )
+    }
+}
+
+/// Names for the axes of routes into a modulator: Notes inputs, a script's knobs.
+fn route_axes(m: &Modulator) -> Vec<SharedString> {
+    match &m.kind {
+        ModKind::Notes(_) => NOTE_INPUTS.iter().map(|s| SharedString::from(*s)).collect(),
+        ModKind::Script(s) => s.interface().0.into_iter().map(|u| SharedString::from(u.name)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Height of output `output`'s port on a modulator node: the plot's middle, or a script's
+/// output row.
+fn port_y(m: &Modulator, output: u8) -> f32 {
+    match &m.kind {
+        ModKind::Script(_) => HEADER_H + PLOT_H + OUT_ROW_H * (output as f32 + 0.5),
+        _ => HEADER_H + PLOT_H / 2.0,
     }
 }
 
@@ -1269,6 +1445,23 @@ fn paint_plot(window: &mut Window, b: Bounds<Pixels>, plot: &Plot) {
                 Bounds::new(point(b.origin.x, b.origin.y + px(h - 2.0)), size(px(level.clamp(0.0, 1.0) * w), px(2.0))),
                 rgb(MOD_COLOR),
             ));
+        }
+        Plot::Points(points) => {
+            let side = h - 4.0;
+            let x0 = (w - side) / 2.0;
+            let to = |p: [f32; 2]| {
+                let u = (p[0].clamp(-1.0, 1.0) + 1.0) / 2.0;
+                let v = (p[1].clamp(-1.0, 1.0) + 1.0) / 2.0;
+                point(b.origin.x + px(x0 + u * side), b.origin.y + px(2.0 + (1.0 - v) * side))
+            };
+            window.paint_quad(fill(Bounds::new(to([-1.0, 0.0]), size(px(side), px(1.0))), rgb(colors::BORDER)));
+            window.paint_quad(fill(Bounds::new(to([0.0, 1.0]), size(px(1.0), px(side))), rgb(colors::BORDER)));
+            for p in points {
+                let c = to(*p);
+                window.paint_quad(
+                    fill(Bounds::new(c - point(px(2.0), px(2.0)), size(px(4.0), px(4.0))), rgb(MOD_COLOR)).corner_radii(px(2.0)),
+                );
+            }
         }
     }
 }

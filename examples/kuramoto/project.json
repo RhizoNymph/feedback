@@ -1,0 +1,371 @@
+{
+  "nodes": [
+    {
+      "id": 0,
+      "name": "swarm1",
+      "pos": [
+        40.0,
+        60.0
+      ],
+      "inputs": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\swarm1.glsl"
+    },
+    {
+      "id": 1,
+      "name": "trails1",
+      "pos": [
+        320.0,
+        60.0
+      ],
+      "inputs": [
+        0,
+        1,
+        null,
+        null
+      ],
+      "shader": "shaders\\trails1.glsl"
+    }
+  ],
+  "next_id": 8,
+  "resolution": [
+    1280,
+    720
+  ],
+  "params": [
+    {
+      "id": 0,
+      "name": "sync",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          0
+        ]
+      },
+      "mods": [
+        {
+          "source": 2,
+          "depth": 1.0,
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "name": "mean",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          0
+        ]
+      },
+      "mods": [
+        {
+          "source": 2,
+          "depth": 1.0,
+          "axis": 0,
+          "output": 1
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "pulse",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          0
+        ]
+      },
+      "mods": [
+        {
+          "source": 2,
+          "depth": 1.0,
+          "axis": 0,
+          "output": 2
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "cutoff",
+      "kind": "Knob",
+      "value": [
+        0.25,
+        0.0
+      ],
+      "default": [
+        0.25,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [
+        {
+          "source": 2,
+          "depth": 0.45,
+          "axis": 0
+        }
+      ],
+      "audio": [
+        {
+          "node": 4,
+          "index": 4
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "space",
+      "kind": "Knob",
+      "value": [
+        0.55,
+        0.0
+      ],
+      "default": [
+        0.55,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [
+        {
+          "source": 2,
+          "depth": -0.35,
+          "axis": 0
+        }
+      ],
+      "audio": [
+        {
+          "node": 6,
+          "index": 3
+        }
+      ]
+    }
+  ],
+  "next_param_id": 5,
+  "modulators": [
+    {
+      "id": 2,
+      "name": "kuramoto",
+      "pos": [
+        320.0,
+        300.0
+      ],
+      "kind": {
+        "Script": {
+          "file": "scripts\\kuramoto.glsl",
+          "values": [
+            [
+              "coupling",
+              0.1
+            ],
+            [
+              "detune",
+              0.15
+            ],
+            [
+              "rate",
+              0.5
+            ]
+          ]
+        }
+      },
+      "amount": 1.0,
+      "mods": [
+        {
+          "source": 3,
+          "depth": 0.12,
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "tide",
+      "pos": [
+        40.0,
+        300.0
+      ],
+      "kind": {
+        "Lfo": {
+          "shape": "Sine",
+          "rate": {
+            "Beats": 64.0
+          },
+          "phase": 0.0,
+          "bipolar": false
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    },
+    {
+      "id": 7,
+      "name": "notes",
+      "pos": [
+        600.0,
+        300.0
+      ],
+      "kind": {
+        "Notes": {
+          "timing": "Hits",
+          "scale": "PentatonicMinor",
+          "root": 9,
+          "low": 57,
+          "range": 24,
+          "length": 0.3,
+          "channel": 0,
+          "dynamics": 0.7,
+          "target": {
+            "Instrument": 4
+          }
+        }
+      },
+      "amount": 1.0,
+      "mods": [
+        {
+          "source": 2,
+          "depth": 1.0,
+          "axis": 1
+        }
+      ]
+    }
+  ],
+  "tempo": {
+    "bpm": 100.0,
+    "beats_per_bar": 4
+  },
+  "link": false,
+  "audio_nodes": [
+    {
+      "id": 4,
+      "name": "synth1",
+      "pos": [
+        900.0,
+        300.0
+      ],
+      "kind": {
+        "Native": "Synth"
+      },
+      "inputs": [],
+      "output": false,
+      "params": [
+        0.25,
+        0.34,
+        0.52,
+        0.5,
+        0.55,
+        0.25,
+        0.65,
+        0.005,
+        0.4,
+        0.1,
+        0.5,
+        0.55,
+        0.6
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 5,
+      "name": "delay1",
+      "pos": [
+        1140.0,
+        300.0
+      ],
+      "kind": {
+        "Native": "Delay"
+      },
+      "inputs": [
+        4
+      ],
+      "output": false,
+      "params": [
+        0.45,
+        0.45,
+        1.0,
+        0.35
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 6,
+      "name": "reverb1",
+      "pos": [
+        1380.0,
+        300.0
+      ],
+      "kind": {
+        "Native": "Reverb"
+      },
+      "inputs": [
+        5
+      ],
+      "output": true,
+      "params": [
+        0.7,
+        0.4,
+        1.0,
+        0.3
+      ],
+      "midi": "All"
+    }
+  ],
+  "perform": {
+    "takes": [],
+    "scenes": [],
+    "quantize": "Bar",
+    "arrangement": {
+      "slots": []
+    },
+    "cues": {}
+  },
+  "midi": {
+    "mappings": [],
+    "next_id": 0,
+    "clock_out": [],
+    "disabled_inputs": []
+  },
+  "snapshots": []
+}

@@ -7,11 +7,170 @@ use std::path::PathBuf;
 
 use crate::engine::NodeKind;
 use crate::graph::{AudioBinding, ControlKind, Graph, Scope};
-use crate::modulation::{Julia, JuliaFeature, Lfo, ModKind, ProbeFeature, Rate, Shape};
+use crate::modulation::{Julia, JuliaFeature, Lfo, ModKind, ProbeFeature, Rate, Script, Shape};
 use crate::notes::{Scale, Target, Timing};
 
 const JULIA: &str = include_str!("../examples/julia-music/shaders/julia1.glsl");
 const TRAILS: &str = include_str!("../examples/julia-music/shaders/trails1.glsl");
+const SWARM: &str = include_str!("../examples/kuramoto/shaders/swarm1.glsl");
+const SWARM_TRAILS: &str = include_str!("../examples/kuramoto/shaders/trails1.glsl");
+
+fn param(g: &mut Graph, kind: ControlKind, name: &str, value: [f32; 2], range: [f32; 2], scope: Scope) -> crate::graph::ParamId {
+    let id = g.add_param(kind, scope);
+    let p = g.param_mut(id).unwrap();
+    p.name = name.into();
+    p.value = value;
+    p.default = value;
+    [p.min, p.max] = range;
+    id
+}
+
+/// Kuramoto sync, with nothing built in for it: a script modulator (ADR-56) integrates eight
+/// coupled oscillators and plays a note each time one completes a cycle. A slow LFO raises
+/// their coupling and lowers it again: a loose polyrhythm draws together into flams, then
+/// locks into one chord on the pulse, then comes apart. The script's outputs (sync, mean
+/// phase, pulse) drive a ring of lights and the synth's filter and reverb.
+pub fn kuramoto() -> Graph {
+    let mut g = Graph { resolution: [1280, 720], ..Default::default() };
+    g.tempo.bpm = 100.0;
+    let swarm = g.add_node("swarm", [40.0, 60.0], SWARM);
+    let trails = g.add_node("trails", [320.0, 60.0], SWARM_TRAILS);
+    g.connect(swarm, trails, 0);
+    g.connect(trails, trails, 1);
+
+    let script = Script::new(PathBuf::from(crate::graph::SCRIPT_DIR).join("kuramoto.glsl"), crate::script::KURAMOTO);
+    let kura = g.add_modulator(ModKind::Script(script), [320.0, 300.0]);
+    let m = g.modulator_mut(kura).unwrap();
+    m.name = "kuramoto".into();
+    if let ModKind::Script(s) = &mut m.kind {
+        s.set_value("coupling", 0.1);
+        s.set_value("detune", 0.15);
+        s.set_value("rate", 0.5);
+    }
+    // Coupling rises from 0.1 to about 0.46 and back every 64 beats (16 bars): it crosses the
+    // threshold where the group locks on the way up and comes apart on the way down.
+    let tide = g.add_modulator(ModKind::Lfo(Lfo { shape: Shape::Sine, rate: Rate::Beats(64.0), phase: 0.0, bipolar: false }), [40.0, 300.0]);
+    g.modulator_mut(tide).unwrap().name = "tide".into();
+    g.add_mod_route(tide, kura, 0).unwrap(); // the first knob: coupling
+    g.modulator_mut(kura).unwrap().mods[0].depth = 0.12; // of the 0..3 range
+
+    // The outputs, as controls the swarm shader reads.
+    let sync = param(&mut g, ControlKind::Knob, "sync", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![swarm]));
+    let mean = param(&mut g, ControlKind::Knob, "mean", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![swarm]));
+    let pulse = param(&mut g, ControlKind::Knob, "pulse", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![swarm]));
+    for (p, output) in [(sync, 0), (mean, 1), (pulse, 2)] {
+        g.add_route(kura, p, 0, output);
+        g.param_mut(p).unwrap().mods[0].depth = 1.0;
+    }
+
+    // Audio: synth → delay → reverb → speakers, played by the oscillators' hits.
+    let synth = g.add_audio_node(NodeKind::Synth, [900.0, 300.0]);
+    let delay = g.add_audio_node(NodeKind::Delay, [1140.0, 300.0]);
+    let reverb = g.add_audio_node(NodeKind::Reverb, [1380.0, 300.0]);
+    g.connect_audio(synth, delay).unwrap();
+    g.connect_audio(delay, reverb).unwrap();
+    for n in &mut g.audio_nodes {
+        n.output = n.id == reverb;
+    }
+    if let Some(n) = g.audio_node_mut(synth) {
+        n.params[0] = 0.25; // wave 1: towards triangle
+        n.params[7] = 0.005; // attack
+        n.params[8] = 0.4; // decay
+        n.params[9] = 0.1; // sustain
+        n.params[10] = 0.5; // release
+    }
+    let notes = g.add_modulator(ModKind::new(6), [600.0, 300.0]);
+    if let Some(m) = g.modulator_mut(notes) {
+        m.name = "notes".into();
+        if let ModKind::Notes(n) = &mut m.kind {
+            n.scale = Scale::PentatonicMinor;
+            n.root = 9;
+            n.low = 57;
+            n.range = 24;
+            n.length = 0.3;
+            n.dynamics = 0.7;
+            n.target = Target::Instrument(synth);
+        }
+    }
+    // A script into fresh Notes plays its hits.
+    g.add_mod_route(kura, notes, 0).unwrap();
+
+    // In step: a brighter filter and a drier sound; scattered: darker and washier.
+    let cutoff = param(&mut g, ControlKind::Knob, "cutoff", [0.25, 0.0], [0.0, 1.0], Scope::Nodes(vec![]));
+    g.param_mut(cutoff).unwrap().audio.push(AudioBinding { node: synth, index: 4 });
+    g.add_route(kura, cutoff, 0, 0);
+    g.param_mut(cutoff).unwrap().mods[0].depth = 0.45;
+    let space = param(&mut g, ControlKind::Knob, "space", [0.55, 0.0], [0.0, 1.0], Scope::Nodes(vec![]));
+    g.param_mut(space).unwrap().audio.push(AudioBinding { node: reverb, index: 3 });
+    g.add_route(kura, space, 0, 0);
+    g.param_mut(space).unwrap().mods[0].depth = -0.35;
+    g
+}
+
+/// (beat, note) for every note `g` plays over `beats`, in 10 ms blocks.
+fn play(g: &Graph, beats: f64) -> Vec<(f64, u8)> {
+    let slots: HashMap<_, _> = g.audio_order().into_iter().enumerate().map(|(i, id)| (id, i)).collect();
+    let mut prog = crate::engine::modprog::ModProgram::compile(g, &slots, &HashMap::new()).unwrap();
+    let bpm = g.tempo.bpm;
+    let dt = 0.01;
+    let mut out = Vec::new();
+    for i in 0..(beats * 60.0 / bpm / dt).round() as usize {
+        let seconds = i as f64 * dt;
+        let clock = crate::modulation::Clock { beat: seconds * bpm / 60.0, seconds };
+        let block = crate::engine::modprog::Block { span_beats: dt * bpm / 60.0, frames: 480, playing: true, seconds: dt };
+        prog.run(clock, block, |_, _, _| {}, |_, m, o| {
+            if m[0] & 0xf0 == 0x90 {
+                out.push((clock.beat + o as f64 / 480.0 * dt * bpm / 60.0, m[1]));
+            }
+        });
+    }
+    out
+}
+
+#[test]
+fn kuramoto_compiles_and_locks() {
+    let g = kuramoto();
+    for n in &g.nodes {
+        let params: Vec<crate::shaders::ParamDecl> = g
+            .params_for(n.id)
+            .map(|p| crate::shaders::ParamDecl { name: p.name.clone(), ty: p.kind.glsl_type() })
+            .collect();
+        crate::shaders::compile_entry(&n.source, &params, false).unwrap_or_else(|e| panic!("{}: {e}", n.name));
+    }
+    let notes = play(&g, 64.0);
+    // Notes that start within a 32nd of another: chords and flams rather than lone hits.
+    let together = |from: f64, to: f64| {
+        let span: Vec<f64> = notes.iter().map(|n| n.0).filter(|b| (from..to).contains(b)).collect();
+        let close = span.iter().filter(|b| span.iter().filter(|c| (*c - *b).abs() < 0.125).count() >= 3).count();
+        (span.len(), close as f64 / span.len().max(1) as f64)
+    };
+    let (loose_n, loose) = together(0.0, 8.0);
+    let (locked_n, locked) = together(28.0, 36.0);
+    assert!(loose_n > 20 && locked_n > 20, "it plays throughout: {loose_n}, {locked_n}");
+    assert!(loose < 0.5, "weak coupling: scattered hits ({loose:.2} land together)");
+    assert!(locked > 0.9, "strong coupling: chords ({locked:.2} land together)");
+    let pitches: std::collections::HashSet<u8> = notes.iter().map(|n| n.1).collect();
+    assert_eq!(pitches.len(), 8, "one pitch per oscillator: {pitches:?}");
+}
+
+#[test]
+#[ignore]
+fn print_kuramoto() {
+    let notes = play(&kuramoto(), 64.0);
+    for bar in 0..16 {
+        let line: String = (0..32)
+            .map(|k| {
+                let (a, b) = (bar as f64 * 4.0 + k as f64 / 8.0, bar as f64 * 4.0 + (k + 1) as f64 / 8.0);
+                match notes.iter().filter(|n| (a..b).contains(&n.0)).count() {
+                    0 => '.',
+                    n if n < 10 => char::from_digit(n as u32, 10).unwrap(),
+                    _ => '+',
+                }
+            })
+            .collect();
+        println!("bar {:>2}: {line}", bar + 1);
+    }
+}
 
 /// Julia music: a Julia set whose c (the `seed` pad) circles in and out of the Mandelbrot set.
 /// Its critical orbit, stepped in 16ths, plays a melody (angle → pitch, radius → velocity) with
@@ -28,15 +187,6 @@ pub fn julia_music() -> Graph {
     g.connect(julia, trails, 0);
     g.connect(trails, trails, 1);
 
-    let param = |g: &mut Graph, kind, name: &str, value: [f32; 2], range: [f32; 2], scope: Scope| {
-        let id = g.add_param(kind, scope);
-        let p = g.param_mut(id).unwrap();
-        p.name = name.into();
-        p.value = value;
-        p.default = value;
-        [p.min, p.max] = range;
-        id
-    };
     let seed = param(&mut g, ControlKind::XyPad, "seed", [-0.5, 0.0], [-1.5, 1.5], Scope::Nodes(vec![julia]));
     let glow = param(&mut g, ControlKind::Knob, "glow", [0.3, 0.0], [0.0, 1.0], Scope::Nodes(vec![julia]));
     // The orbit point being played, for the shader to draw (set by orbit_x / orbit_y below).
@@ -49,8 +199,8 @@ pub fn julia_music() -> Graph {
     };
     let cx = lfo(&mut g, 0.0, [40.0, 300.0]);
     let cy = lfo(&mut g, 0.25, [40.0, 450.0]);
-    g.add_route(cx, seed, 0);
-    g.add_route(cy, seed, 1);
+    g.add_route(cx, seed, 0, 0);
+    g.add_route(cy, seed, 1, 0);
     for (i, r) in g.param_mut(seed).unwrap().mods.iter_mut().enumerate() {
         r.axis = i;
         r.depth = 0.24; // 0.24 of the 3-wide range = 0.72
@@ -75,8 +225,8 @@ pub fn julia_music() -> Graph {
     let orbit_y = julia_mod(&mut g, JuliaFeature::OrbitY, "orbit_y", [40.0, 760.0]);
     // orbit x/y are -2..2 mapped to 0..1; at depth 100% from the bottom of the pad's -2..2
     // range they land on the point itself.
-    g.add_route(orbit_x, step, 0);
-    g.add_route(orbit_y, step, 1);
+    g.add_route(orbit_x, step, 0, 0);
+    g.add_route(orbit_y, step, 1, 0);
     for (i, r) in g.param_mut(step).unwrap().mods.iter_mut().enumerate() {
         r.axis = i;
         r.depth = 1.0;
@@ -113,18 +263,18 @@ pub fn julia_music() -> Graph {
             n.target = Target::Instrument(synth);
         }
     }
-    g.add_mod_route(melody, notes).unwrap(); // pitch
-    g.add_mod_route(rhythm, notes).unwrap(); // gate
-    g.add_mod_route(accent, notes).unwrap(); // velocity: far from the origin plays louder
-    g.add_mod_route(tension, notes).unwrap(); // length: legato while connected
+    g.add_mod_route(melody, notes, 0).unwrap(); // pitch
+    g.add_mod_route(rhythm, notes, 0).unwrap(); // gate
+    g.add_mod_route(accent, notes, 0).unwrap(); // velocity: far from the origin plays louder
+    g.add_mod_route(tension, notes, 0).unwrap(); // length: legato while connected
     // Velocity reaches down to 40% (the notes' dyn setting), so points near 0 still sound.
     g.modulator_mut(notes).unwrap().mods[3].depth = 0.9;
 
     // Tension → filter cutoff and glow.
     let cutoff = param(&mut g, ControlKind::Knob, "cutoff", [0.3, 0.0], [0.0, 1.0], Scope::Nodes(vec![]));
     g.param_mut(cutoff).unwrap().audio.push(AudioBinding { node: synth, index: 4 });
-    g.add_route(tension, cutoff, 0);
-    g.add_route(tension, glow, 0);
+    g.add_route(tension, cutoff, 0, 0);
+    g.add_route(tension, glow, 0, 0);
     for p in [cutoff, glow] {
         g.param_mut(p).unwrap().mods[0].depth = 0.6;
     }
@@ -132,7 +282,7 @@ pub fn julia_music() -> Graph {
     // Period → oscillator mix: longer cycles sound richer (0.2 + period / 16).
     let richness = param(&mut g, ControlKind::Knob, "richness", [0.2, 0.0], [0.0, 1.0], Scope::Nodes(vec![]));
     g.param_mut(richness).unwrap().audio.push(AudioBinding { node: synth, index: 3 });
-    g.add_route(period, richness, 0);
+    g.add_route(period, richness, 0, 0);
     g.param_mut(richness).unwrap().mods[0].depth = 1.0;
 
     // Probes: the shader's interior fraction → resonance; the trails' motion → reverb.
@@ -151,10 +301,10 @@ pub fn julia_music() -> Graph {
     let motion = probe(&mut g, trails, ProbeFeature::Motion, 0.9, "motion", [600.0, 780.0]);
     let body = param(&mut g, ControlKind::Knob, "body", [0.15, 0.0], [0.0, 1.0], Scope::Nodes(vec![]));
     g.param_mut(body).unwrap().audio.push(AudioBinding { node: synth, index: 5 });
-    g.add_route(interior, body, 0);
+    g.add_route(interior, body, 0, 0);
     let space = param(&mut g, ControlKind::Knob, "space", [0.2, 0.0], [0.0, 1.0], Scope::Nodes(vec![]));
     g.param_mut(space).unwrap().audio.push(AudioBinding { node: reverb, index: 3 });
-    g.add_route(motion, space, 0);
+    g.add_route(motion, space, 0, 0);
     for p in [body, space] {
         g.param_mut(p).unwrap().mods[0].depth = 0.7;
     }
@@ -186,7 +336,7 @@ fn julia_music_compiles_and_plays() {
     for i in 0..128 {
         let beat = i as f64 * 0.25;
         let clock = crate::modulation::Clock { beat, seconds: beat * 60.0 / g.tempo.bpm };
-        let block = crate::engine::modprog::Block { span_beats: 0.25, frames: 64, playing: true };
+        let block = crate::engine::modprog::Block { span_beats: 0.25, frames: 64, playing: true, seconds: 15.0 / g.tempo.bpm };
         steps += 1;
         prog.run(clock, block, |_, _, _| {}, |_, m, o| {
             let at = i * 64 + o;
@@ -211,6 +361,7 @@ fn julia_music_compiles_and_plays() {
 fn write_examples() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
     julia_music().save(&root.join("julia-music")).unwrap();
+    kuramoto().save(&root.join("kuramoto")).unwrap();
 }
 
 #[test]
@@ -236,7 +387,7 @@ fn print_julia_music() {
     for i in 0..128 {
         let beat = i as f64 * 0.25;
         let clock = crate::modulation::Clock { beat, seconds: beat * 60.0 / g.tempo.bpm };
-        let block = crate::engine::modprog::Block { span_beats: 0.25, frames: 64, playing: true };
+        let block = crate::engine::modprog::Block { span_beats: 0.25, frames: 64, playing: true, seconds: 15.0 / g.tempo.bpm };
         let mut cell = "  .    ".to_string();
         prog.run(clock, block, |_, _, _| {}, |_, m, _| {
             if m[0] & 0xf0 == 0x90 {

@@ -15,6 +15,7 @@ mod ndi;
 mod notes;
 mod modulation;
 mod renderer;
+mod script;
 mod settings;
 mod shader_export;
 mod shaders;

@@ -2,7 +2,9 @@
 //! like any other modulator's, sorted into four slots by the route's `axis`: pitch (0),
 //! gate (1), velocity (2) and length (3, overriding the `length` setting; ADR-55). Pitch picks a degree of a scale across a range; the gate decides
 //! whether a step sounds. Notes are generated on the audio thread (sample-accurate, identical
-//! in offline export) and go to an instrument in the graph or out of a MIDI port.
+//! in offline export) and go to an instrument in the graph or out of a MIDI port. With
+//! `Timing::Hits` they come from a script's `hit(pitch, velocity)` calls instead (ADR-57),
+//! polyphonically.
 
 use serde::{Deserialize, Serialize};
 
@@ -93,7 +95,13 @@ pub enum Timing {
     Every(f32),
     /// A new note whenever the quantised pitch changes, held until the next one.
     OnChange,
+    /// A note for every `hit(pitch, velocity)` of the script routed in, lasting `length`
+    /// beats, up to `POLY` at once.
+    Hits,
 }
+
+/// Notes a generator can hold at once (`Timing::Hits`).
+pub const POLY: usize = 16;
 
 /// Where the notes go.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
@@ -116,7 +124,7 @@ pub struct Notes {
     pub low: u8,
     /// Range in semitones above `low`.
     pub range: u8,
-    /// `Every` only: fraction of the step a note lasts.
+    /// Fraction of the step a note lasts (`Every`), or beats (`Hits`).
     pub length: f32,
     /// MIDI channel, 0..15.
     pub channel: u8,
@@ -169,6 +177,14 @@ impl Notes {
         input.unwrap_or(self.length).clamp(0.05, 1.0)
     }
 
+    /// How long a note lasts, for display.
+    pub fn length_label(&self) -> String {
+        match self.timing {
+            Timing::Hits => format!("len {:.2} beat", self.length.clamp(0.05, 1.0)),
+            _ => format!("len {:.0}%", self.length * 100.0),
+        }
+    }
+
     /// The output as a modulator: a decaying hit on each note (`Every`), or the gate
     /// (`OnChange`). Uses the gate as it is now.
     pub fn envelope(&self, beat: f64, gate: Option<f32>, length: Option<f32>) -> f32 {
@@ -182,6 +198,7 @@ impl Notes {
                 if f < len { 1.0 - f / len } else { 0.0 }
             }
             Timing::OnChange => 1.0,
+            Timing::Hits => 0.0,
         }
     }
 }
@@ -212,11 +229,13 @@ pub struct NoteState {
     pub last_step: i64,
     /// Where the previous block ended, to notice transport jumps.
     pub prev_end: f64,
+    /// `Hits`: sounding notes and the beat each one's note-off is due.
+    pub voices: [Option<(u8, f64)>; POLY],
 }
 
 impl NoteState {
     pub fn new(id: NodeId, dest: Dest, channel: u8) -> Self {
-        Self { id, dest, channel, held: None, last_step: i64::MIN, prev_end: f64::NAN }
+        Self { id, dest, channel, held: None, last_step: i64::MIN, prev_end: f64::NAN, voices: [None; POLY] }
     }
 
     fn off(&mut self, offset: usize, emit: &mut impl FnMut(Dest, [u8; 3], usize)) {
@@ -228,6 +247,75 @@ impl NoteState {
     /// Releases whatever is sounding.
     pub fn silence(&mut self, emit: &mut impl FnMut(Dest, [u8; 3], usize)) {
         self.off(0, emit);
+        for v in &mut self.voices {
+            if let Some((note, _)) = v.take() {
+                emit(self.dest, [0x80 | self.channel, note, 0], 0);
+            }
+        }
+    }
+
+    /// Releases the voices due before `beat`, earliest first.
+    fn release_due(&mut self, beat: f64, at: &impl Fn(f64) -> usize, emit: &mut impl FnMut(Dest, [u8; 3], usize)) {
+        loop {
+            let due = self
+                .voices
+                .iter()
+                .enumerate()
+                .filter_map(|(i, v)| v.filter(|v| v.1 < beat).map(|v| (i, v)))
+                .min_by(|a, b| a.1 .1.total_cmp(&b.1 .1));
+            let Some((i, (note, off))) = due else { return };
+            emit(self.dest, [0x80 | self.channel, note, 0], at(off));
+            self.voices[i] = None;
+        }
+    }
+
+    /// `Timing::Hits`: plays one block's hits, each (frame offset, pitch 0..1, velocity 0..1).
+    /// A negative pitch uses the pitch input instead.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hits_block(
+        &mut self,
+        notes: &Notes,
+        inputs: [Option<f32>; 4],
+        hits: &[(usize, f32, f32)],
+        beat: f64,
+        span: f64,
+        frames: usize,
+        playing: bool,
+        emit: &mut impl FnMut(Dest, [u8; 3], usize),
+    ) {
+        let end = beat + span;
+        let at = |b: f64| -> usize {
+            if span <= 0.0 { 0 } else { (((b - beat) / span) * frames as f64).clamp(0.0, frames.saturating_sub(1) as f64) as usize }
+        };
+        let jumped = !(beat - self.prev_end).abs().le(&(span.max(1e-9) * 0.5 + 1e-9));
+        self.prev_end = end;
+        // Left over from another timing, a stop or a jump.
+        if self.held.is_some() || !playing || jumped {
+            self.silence(emit);
+        }
+        if !playing {
+            return;
+        }
+        let len = notes.length_with(inputs[3]).max(0.02) as f64;
+        for &(offset, pitch, velocity) in hits {
+            let t = beat + span * offset as f64 / frames.max(1) as f64;
+            self.release_due(t, &at, emit);
+            let note = notes.quantize(if pitch < 0.0 { inputs[0].unwrap_or(0.0) } else { pitch });
+            // The same note again restarts it; otherwise a free voice, or the one ending soonest.
+            let slot = match self.voices.iter().position(|v| v.is_some_and(|v| v.0 == note)) {
+                Some(i) => i,
+                None => match self.voices.iter().position(Option::is_none) {
+                    Some(i) => i,
+                    None => (0..POLY).min_by(|a, b| self.voices[*a].unwrap().1.total_cmp(&self.voices[*b].unwrap().1)).unwrap(),
+                },
+            };
+            if let Some((old, _)) = self.voices[slot].take() {
+                emit(self.dest, [0x80 | self.channel, old, 0], offset);
+            }
+            emit(self.dest, [0x90 | self.channel, note, notes.velocity(Some(velocity))], offset);
+            self.voices[slot] = Some((note, t + len));
+        }
+        self.release_due(end, &at, emit);
     }
 
     /// Plays one block `[beat, beat + span)` of `frames` frames, with the generator's inputs
@@ -257,6 +345,8 @@ impl NoteState {
         let pitch = inputs[0].unwrap_or(0.0);
         let velocity = notes.velocity(inputs[2]);
         match notes.timing {
+            // Played by `hits_block`; nothing to do without hits.
+            Timing::Hits => self.silence(emit),
             Timing::OnChange => {
                 if !gate {
                     self.off(0, emit);
@@ -376,6 +466,41 @@ mod tests {
         assert_eq!(offs, vec![250], "a quarter of the step, not half");
         assert_eq!(notes.envelope(0.3, None, Some(0.25)), 0.0);
         assert!(notes.envelope(0.3, None, None) > 0.0);
+    }
+
+    #[test]
+    fn hits_are_polyphonic_with_lengths() {
+        let notes = Notes { timing: Timing::Hits, length: 0.5, scale: Scale::Chromatic, root: 0, low: 60, range: 12, ..Default::default() };
+        let mut st = NoteState::new(1, Dest::Slot(0), 0);
+        let mut ev = Vec::new();
+        // A beat of 1000 frames: a chord of two at frame 0, the first note again at 250.
+        let hits = [(0, 0.0, 1.0), (0, 1.0, 0.5), (250, 0.0, 1.0)];
+        st.hits_block(&notes, [None; 4], &hits, 0.0, 1.0, 1000, true, &mut |_, m, o| ev.push((m[0] & 0xf0, m[1], o)));
+        assert_eq!(
+            ev,
+            vec![
+                (0x90, 60, 0),
+                (0x90, 72, 0),
+                (0x80, 60, 250), // restarted
+                (0x90, 60, 250),
+                (0x80, 72, 500), // half a beat
+                (0x80, 60, 750),
+            ]
+        );
+        // Stopping releases whatever still sounds.
+        ev.clear();
+        st.hits_block(&notes, [None; 4], &[(900, 0.5, 1.0)], 1.0, 1.0, 1000, true, &mut |_, m, o| ev.push((m[0] & 0xf0, m[1], o)));
+        st.hits_block(&notes, [None; 4], &[], 2.0, 1.0, 1000, false, &mut |_, m, o| ev.push((m[0] & 0xf0, m[1], o)));
+        assert_eq!(ev.last().map(|e| e.0), Some(0x80));
+        assert!(st.voices.iter().all(Option::is_none));
+        // More hits than voices steal the one ending soonest.
+        let many: Vec<_> = (0..POLY + 2).map(|i| (i, i as f32 / 20.0, 1.0)).collect();
+        let notes = Notes { range: 48, ..notes };
+        let mut st = NoteState::new(1, Dest::Slot(0), 0);
+        let mut ons = 0;
+        st.hits_block(&notes, [None; 4], &many, 0.0, 0.01, 1000, true, &mut |_, m, _| ons += (m[0] & 0xf0 == 0x90) as usize);
+        assert_eq!(ons, POLY + 2);
+        assert_eq!(st.voices.iter().filter(|v| v.is_some()).count(), POLY);
     }
 
     #[test]

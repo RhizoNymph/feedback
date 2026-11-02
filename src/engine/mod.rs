@@ -827,6 +827,7 @@ impl Rt {
                 span_beats: n as f64 / ctx.sample_rate as f64 * ctx.bpm / 60.0,
                 frames: n,
                 playing: ctx.playing,
+                seconds: n as f64 / ctx.sample_rate as f64,
             };
             let slots = std::cell::RefCell::new(&mut self.slots);
             let out = &self.notes_out;

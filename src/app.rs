@@ -10,6 +10,7 @@ mod modulators_ui;
 mod output_ui;
 mod perform_ui;
 mod rename_ui;
+mod scripts_ui;
 mod settings_ui;
 mod undo;
 mod timeline_ui;
@@ -99,7 +100,8 @@ enum Drag {
     Control { param: ParamId, mode: ControlDrag },
     ModNode { id: NodeId, grab: Point<Pixels> },
     /// Dragging a modulator's output toward a control card; `mouse` is in window coordinates.
-    ModWire { from: NodeId, mouse: Point<Pixels> },
+    /// From output `output` of modulator `from`.
+    ModWire { from: NodeId, output: u8, mouse: Point<Pixels> },
     ModField { id: NodeId, field: ModField, start_x: Pixels, start: f32 },
     /// Route depth on a control card or modulator.
     Depth { owner: RouteOwner, index: usize, start_x: Pixels, start: f32 },
@@ -145,6 +147,10 @@ pub struct FeedbackApp {
     mod_outputs: HashMap<NodeId, f32>,
     /// Smoothed 0..1 level per audio-band modulator.
     mod_band_levels: HashMap<NodeId, f32>,
+    /// What each script modulator last published (outputs, picture, errors).
+    script_snaps: HashMap<NodeId, crate::engine::modprog::Snapshot>,
+    /// When the UI last ran the scripts itself (only without an audio engine).
+    scripts_run_at: Option<Instant>,
     hover_mod: Option<NodeId>,
     graph_view: GraphView,
     /// Periodic fps and timing log, when `FEEDBACK_STATS` is set.
@@ -258,6 +264,12 @@ impl FeedbackApp {
                     node.set_source(text);
                     this.push_scene();
                     cx.notify();
+                } else if let Some(crate::modulation::ModKind::Script(s)) =
+                    this.selected.and_then(|id| this.graph.modulator_mut(id)).map(|m| &mut m.kind)
+                {
+                    s.set_source(text);
+                    this.push_scene();
+                    cx.notify();
                 }
             }
         })
@@ -301,6 +313,8 @@ impl FeedbackApp {
             modulated: HashMap::new(),
             mod_outputs: HashMap::new(),
             mod_band_levels: HashMap::new(),
+            script_snaps: HashMap::new(),
+            scripts_run_at: None,
             hover_mod: None,
             graph_view: GraphView::All,
             stats: std::env::var_os("FEEDBACK_STATS").map(|_| Stats::new()),
@@ -443,6 +457,7 @@ impl FeedbackApp {
         }
         self.update_audio();
         self.sync_audio();
+        self.update_scripts();
         self.service_plugins();
         self.tick_learn(cx);
         self.perform_frame(cx);
@@ -542,6 +557,7 @@ impl FeedbackApp {
             params: self.graph.params.clone().into(),
             modulators: self.graph.modulators.clone().into(),
             band_levels: self.mod_band_levels.clone(),
+            script_outputs: self.script_snaps.iter().map(|(id, s)| (*id, s.outputs)).collect(),
             param_values: HashMap::new(),
             audio: self.audio_texture.clone(),
         };
@@ -569,6 +585,9 @@ impl FeedbackApp {
         self.selected = id;
         if let Some(node) = id.and_then(|id| self.graph.node(id)) {
             let source = node.source.to_string();
+            self.editor.update(cx, |e, cx| e.set_value(source, window, cx));
+        } else if let Some(crate::modulation::ModKind::Script(s)) = id.and_then(|id| self.graph.modulator(id)).map(|m| &m.kind) {
+            let source = s.source.to_string();
             self.editor.update(cx, |e, cx| e.set_value(source, window, cx));
         }
         cx.notify();
@@ -851,9 +870,9 @@ impl FeedbackApp {
             }
             // The window-level mouse-up runs before the control bar's own handlers, so a
             // modulation wire is dropped on whatever card or modulator is hovered here.
-            Some(Drag::ModWire { from, mouse }) => {
+            Some(Drag::ModWire { from, output, mouse }) => {
                 let target = (self.hover_param, self.hover_mod.filter(|m| *m != from));
-                self.drag = Some(Drag::ModWire { from, mouse });
+                self.drag = Some(Drag::ModWire { from, output, mouse });
                 match target {
                     (Some(param), _) => self.drop_mod_wire(param, cx),
                     (None, Some(m)) => self.drop_mod_wire_on_mod(m, cx),
@@ -1530,7 +1549,13 @@ impl Render for FeedbackApp {
                     .when(self.show_perform, |d| d.child(self.render_perform_panel(cx)))
                     .child(self.render_graph(cx))
                     .children(self.pane.map(|id| self.render_pane(id, cx)))
-                    .children(self.selected.map(|id| self.render_editor(id, cx))),
+                    .children(self.selected.map(|id| {
+                        if self.graph.node(id).is_some() {
+                            self.render_editor(id, cx).into_any_element()
+                        } else {
+                            self.render_script_editor(id, cx).into_any_element()
+                        }
+                    })),
             )
             .children(self.render_timeline(cx))
             .children(self.render_mod_wire())

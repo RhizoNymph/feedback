@@ -3,9 +3,13 @@
 //! Every modulator is a pure function of the transport position (plus, for audio bands, the
 //! current band level). The render thread evaluates them once per frame from its own clock,
 //! export evaluates them from the exact frame time, and the UI evaluates them to draw their
-//! plots, so all three agree without exchanging values.
+//! plots, so all three agree without exchanging values. Script modulators (ADR-56) are the
+//! exception: they have state, so they run in one place (the audio program) and their outputs
+//! are handed to everything else, like measured levels.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -417,6 +421,89 @@ fn unit_range() -> [f32; 2] {
     [0.0, 1.0]
 }
 
+/// A script's compiled code, or why it doesn't compile (`None` until compiled).
+#[derive(Clone, Default, Debug)]
+pub struct ScriptCode(pub Option<Result<Arc<crate::script::Compiled>, String>>);
+
+impl PartialEq for ScriptCode {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(Ok(a)), Some(Ok(b))) => Arc::ptr_eq(a, b),
+            (Some(Err(a)), Some(Err(b))) => a == b,
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+/// A script modulator (ADR-56): a program in the project's `scripts` folder, written in a
+/// subset of GLSL, with its own state, knobs (uniforms) and outputs. See `crate::script`.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Script {
+    /// File relative to the project directory.
+    pub file: PathBuf,
+    /// Knob values by uniform name, so they survive edits to the file.
+    #[serde(default)]
+    pub values: Vec<(String, f32)>,
+    #[serde(skip)]
+    pub source: Arc<String>,
+    #[serde(skip)]
+    pub code: ScriptCode,
+    /// Unsaved edits since the file was last written.
+    #[serde(skip)]
+    pub dirty: bool,
+    /// Bumped to start the script over from `init()`.
+    #[serde(skip)]
+    pub generation: u32,
+}
+
+impl Script {
+    pub fn new(file: PathBuf, source: &str) -> Self {
+        let mut s = Script { file, values: Vec::new(), source: Arc::new(String::new()), code: ScriptCode(None), dirty: false, generation: 0 };
+        s.set_source(source.to_string());
+        s
+    }
+
+    /// Replaces the source and recompiles it.
+    pub fn set_source(&mut self, source: String) {
+        if *self.source == source && self.code.0.is_some() {
+            return;
+        }
+        self.code = ScriptCode(Some(crate::script::compile(&source).map(Arc::new)));
+        self.source = Arc::new(source);
+        self.dirty = true;
+    }
+
+    pub fn compiled(&self) -> Option<&Arc<crate::script::Compiled>> {
+        self.code.0.as_ref()?.as_ref().ok()
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.code.0.as_ref()?.as_ref().err().map(String::as_str)
+    }
+
+    /// The knobs and outputs: from the compiled code, or read from the source while it has
+    /// errors (so routes keep their labels).
+    pub fn interface(&self) -> (Vec<crate::script::Uniform>, Vec<String>) {
+        match self.compiled() {
+            Some(c) => (c.uniforms.clone(), c.outputs.clone()),
+            None => crate::script::interface(&self.source).unwrap_or_default(),
+        }
+    }
+
+    /// A knob's value: as set, or the uniform's default.
+    pub fn value(&self, u: &crate::script::Uniform) -> f32 {
+        self.values.iter().find(|(n, _)| *n == u.name).map_or(u.default, |(_, v)| v.clamp(u.min, u.max))
+    }
+
+    pub fn set_value(&mut self, name: &str, v: f32) {
+        match self.values.iter_mut().find(|(n, _)| n == name) {
+            Some(slot) => slot.1 = v,
+            None => self.values.push((name.to_string(), v)),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub enum ModKind {
     Lfo(Lfo),
@@ -431,10 +518,12 @@ pub enum ModKind {
     Notes(crate::notes::Notes),
     /// Measured from a node's image (computed by the renderer, per frame).
     Probe(Probe),
+    /// A program with state and named outputs (run by the audio program, ADR-56).
+    Script(Script),
 }
 
 impl ModKind {
-    pub const NAMES: [&str; 8] = ["LFO", "Envelope", "Steps", "Random", "Audio band", "Julia", "Notes", "Probe"];
+    pub const NAMES: [&str; 9] = ["LFO", "Envelope", "Steps", "Random", "Audio band", "Julia", "Notes", "Probe", "Script"];
 
     pub fn new(index: usize) -> ModKind {
         match index {
@@ -468,6 +557,8 @@ impl ModKind {
                 smoothing: 0.5,
                 range: unit_range(),
             }),
+            // The file is named after the modulator when it's added to the graph.
+            8 => ModKind::Script(Script::new(PathBuf::new(), crate::script::NEW_SCRIPT)),
             _ => ModKind::AudioBand(crate::audio::BAND_PRESETS[0].1),
         }
     }
@@ -482,6 +573,7 @@ impl ModKind {
             ModKind::Julia(_) => "Julia",
             ModKind::Notes(_) => "Notes",
             ModKind::Probe(_) => "Probe",
+            ModKind::Script(_) => "Script",
         }
     }
 
@@ -495,6 +587,7 @@ impl ModKind {
             ModKind::Julia(_) => "julia",
             ModKind::Notes(_) => "notes",
             ModKind::Probe(_) => "probe",
+            ModKind::Script(_) => "script",
         }
     }
 
@@ -599,7 +692,7 @@ impl Modulator {
                 let (a, b) = (hash(self.id, i - 1), hash(self.id, i));
                 a + (b - a) * t
             }
-            ModKind::AudioBand(_) | ModKind::Probe(_) => inputs.level,
+            ModKind::AudioBand(_) | ModKind::Probe(_) | ModKind::Script(_) => inputs.level,
             ModKind::Julia(j) => j.value(inputs.c.unwrap_or(j.c), clock.beat),
             ModKind::Notes(n) => n.envelope(clock.beat, inputs.notes[1], inputs.notes[3]),
         };
@@ -639,9 +732,9 @@ impl Modulator {
             ModKind::Julia(j) if j.feature.steps_orbit() => j.pattern(j.c).1 as f64 * j.rate as f64,
             ModKind::Notes(n) => match n.timing {
                 crate::notes::Timing::Every(b) => 4.0 * b as f64,
-                crate::notes::Timing::OnChange => return None,
+                crate::notes::Timing::OnChange | crate::notes::Timing::Hits => return None,
             },
-            ModKind::AudioBand(_) | ModKind::Probe(_) | ModKind::Julia(_) => return None,
+            ModKind::AudioBand(_) | ModKind::Probe(_) | ModKind::Julia(_) | ModKind::Script(_) => return None,
         };
         let span = span.max(1e-3);
         Some(((clock.beat / span).floor() * span, span))
@@ -668,20 +761,55 @@ impl Modulator {
 pub struct ModRoute {
     pub source: NodeId,
     pub depth: f32,
-    /// Which component of a `vec2` param it moves.
+    /// Which component of a `vec2` param it moves (or which input of a Notes or Script
+    /// modulator it feeds).
     #[serde(default)]
     pub axis: usize,
+    /// Which of the source's outputs it reads (scripts have several; 0 for everything else).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub output: u8,
+}
+
+fn is_zero(v: &u8) -> bool {
+    *v == 0
+}
+
+impl ModRoute {
+    pub fn new(source: NodeId, depth: f32, axis: usize) -> Self {
+        Self { source, depth, axis, output: 0 }
+    }
+}
+
+/// Scripts' outputs by modulator (before their amount), as published by whoever runs them.
+pub type ScriptOutputs = HashMap<NodeId, [f32; crate::script::MAX_OUTPUTS]>;
+
+/// Every modulator's output, plus scripts' further outputs.
+#[derive(Clone, Debug, Default)]
+pub struct Outputs {
+    pub primary: HashMap<NodeId, f32>,
+    pub extra: HashMap<(NodeId, u8), f32>,
+}
+
+impl Outputs {
+    /// What a route reads.
+    pub fn route(&self, r: &ModRoute) -> Option<f32> {
+        if r.output == 0 {
+            self.primary.get(&r.source).copied()
+        } else {
+            self.extra.get(&(r.source, r.output)).copied()
+        }
+    }
 }
 
 /// A param's value after modulation, in its own units: the base value plus every route's
-/// contribution, clamped to the range.
-pub fn modulated(p: &Param, outputs: &HashMap<NodeId, f32>) -> [f32; 2] {
+/// contribution (`value` reads a route's source), clamped to the range.
+pub fn modulated(p: &Param, mut value: impl FnMut(&ModRoute) -> Option<f32>) -> [f32; 2] {
     if p.mods.is_empty() {
         return p.value;
     }
     let mut t = [p.normalized(0), p.normalized(1)];
     for route in &p.mods {
-        if let Some(v) = outputs.get(&route.source) {
+        if let Some(v) = value(route) {
             t[route.axis.min(1)] += route.depth * v;
         }
     }
@@ -695,10 +823,11 @@ pub fn evaluate(
     modulators: &[Modulator],
     clock: Clock,
     band_levels: &HashMap<NodeId, f32>,
+    scripts: &ScriptOutputs,
 ) -> (HashMap<String, [f32; 2]>, HashMap<NodeId, f32>) {
-    let outputs = modulator_outputs(modulators, params, clock, band_levels);
-    let values = params.iter().map(|p| (p.name.clone(), modulated(p, &outputs))).collect();
-    (values, outputs)
+    let outputs = modulator_outputs(modulators, params, clock, band_levels, scripts);
+    let values = params.iter().map(|p| (p.name.clone(), modulated(p, |r| outputs.route(r)))).collect();
+    (values, outputs.primary)
 }
 
 /// Every modulator's output: its shape times its (possibly modulated) amount. Sources are
@@ -708,13 +837,15 @@ pub fn modulator_outputs(
     params: &[Param],
     clock: Clock,
     band_levels: &HashMap<NodeId, f32>,
-) -> HashMap<NodeId, f32> {
+    scripts: &ScriptOutputs,
+) -> Outputs {
     let mut eval = Evaluator {
         index: modulators.iter().map(|m| (m.id, m)).collect(),
         params,
         clock,
         band_levels,
-        out: HashMap::with_capacity(modulators.len()),
+        scripts,
+        out: Outputs { primary: HashMap::with_capacity(modulators.len()), extra: HashMap::new() },
         visiting: Vec::new(),
     };
     for m in modulators {
@@ -723,21 +854,19 @@ pub fn modulator_outputs(
     eval.out
 }
 
-/// The inputs a modulator reads besides the clock, given a way to get other modulators'
-/// outputs.
-pub fn inputs_of(m: &Modulator, params: &[Param], level: f32, mut output: impl FnMut(NodeId) -> f32) -> Inputs {
+/// The inputs a modulator reads besides the clock, given a way to get what a route reads.
+pub fn inputs_of(m: &Modulator, params: &[Param], level: f32, mut output: impl FnMut(&ModRoute) -> f32) -> Inputs {
     let mut inputs = Inputs { level, ..Default::default() };
     match &m.kind {
         ModKind::Julia(Julia { control: Some(pid), .. }) => {
             if let Some(p) = params.iter().find(|p| p.id == *pid) {
-                let outputs: HashMap<NodeId, f32> = p.mods.iter().map(|r| (r.source, output(r.source))).collect();
-                inputs.c = Some(modulated(p, &outputs));
+                inputs.c = Some(modulated(p, |r| Some(output(r))));
             }
         }
         ModKind::Notes(_) => {
             for r in &m.mods {
                 let slot = &mut inputs.notes[r.axis.min(3)];
-                *slot = Some(slot.unwrap_or(0.0) + r.depth * output(r.source));
+                *slot = Some(slot.unwrap_or(0.0) + r.depth * output(r));
             }
         }
         _ => {}
@@ -750,32 +879,59 @@ struct Evaluator<'a> {
     params: &'a [Param],
     clock: Clock,
     band_levels: &'a HashMap<NodeId, f32>,
-    out: HashMap<NodeId, f32>,
+    scripts: &'a ScriptOutputs,
+    out: Outputs,
     visiting: Vec<NodeId>,
 }
 
 impl Evaluator<'_> {
+    /// What a route reads, evaluating its source first.
+    fn route(&mut self, r: &ModRoute) -> f32 {
+        let v = self.visit(r.source);
+        if r.output == 0 { v } else { self.out.extra.get(&(r.source, r.output)).copied().unwrap_or(0.0) }
+    }
+
     fn visit(&mut self, id: NodeId) -> f32 {
-        if let Some(v) = self.out.get(&id) {
+        if let Some(v) = self.out.primary.get(&id) {
             return *v;
         }
         let Some(m) = self.index.get(&id).copied() else { return 0.0 };
         if self.visiting.contains(&id) {
             return 0.0;
         }
+        if let ModKind::Script(s) = &m.kind {
+            // Run elsewhere (its routes feed its uniforms there); here it reads as published.
+            let amount = m.amount.clamp(0.0, 1.0);
+            let o = self.scripts.get(&id).copied().unwrap_or_default();
+            let n = s.compiled().map_or(1, |c| c.outputs.len());
+            for (k, v) in o.iter().enumerate().take(n).skip(1) {
+                self.out.extra.insert((id, k as u8), v * amount);
+            }
+            self.out.primary.insert(id, o[0] * amount);
+            return o[0] * amount;
+        }
         self.visiting.push(id);
         let mut amount = m.amount;
         if !matches!(m.kind, ModKind::Notes(_)) {
             for r in &m.mods {
-                amount += r.depth * self.visit(r.source);
+                amount += r.depth * self.route(r);
             }
         }
         let level = self.band_levels.get(&id).copied().unwrap_or(0.0);
         let params = self.params;
-        let inputs = inputs_of(m, params, level, |s| self.visit(s));
+        // What the inputs read, evaluated first (inputs_of can't call back into self).
+        let routes: Vec<&ModRoute> = match &m.kind {
+            ModKind::Julia(Julia { control: Some(pid), .. }) => {
+                params.iter().find(|p| p.id == *pid).map(|p| p.mods.iter().collect()).unwrap_or_default()
+            }
+            ModKind::Notes(_) => m.mods.iter().collect(),
+            _ => Vec::new(),
+        };
+        let values: Vec<f32> = routes.iter().map(|r| self.route(r)).collect();
+        let inputs = inputs_of(m, params, level, |r| routes.iter().position(|q| std::ptr::eq(*q, r)).map_or(0.0, |i| values[i]));
         self.visiting.pop();
         let v = m.value_with(self.clock, inputs) * amount.clamp(0.0, 1.0);
-        self.out.insert(id, v);
+        self.out.primary.insert(id, v);
         v
     }
 }
@@ -844,9 +1000,9 @@ mod tests {
         let mut a = saw(1, 8.0);
         a.amount = 1.0;
         let mut b = saw(2, 2.0);
-        b.mods.push(ModRoute { source: 1, depth: 1.0, axis: 0 });
+        b.mods.push(ModRoute::new(1, 1.0, 0));
         let mods = vec![b.clone(), a.clone()];
-        let out = modulator_outputs(&mods, &[], at(4.5), &HashMap::new());
+        let out = modulator_outputs(&mods, &[], at(4.5), &HashMap::new(), &HashMap::new()).primary;
         assert!((out[&1] - 4.5 / 8.0).abs() < 1e-5);
         assert!((out[&2] - 0.25 * (4.5 / 8.0)).abs() < 1e-5, "{out:?}");
         // a -> b exists, so b -> a would be a cycle; a self-route too.
@@ -855,8 +1011,8 @@ mod tests {
         assert!(!would_cycle(&mods, &[], 1, 2));
         // A cycle that sneaks in anyway (e.g. hand-edited file) doesn't hang.
         let mut a2 = a.clone();
-        a2.mods.push(ModRoute { source: 2, depth: 1.0, axis: 0 });
-        let out = modulator_outputs(&[a2, b], &[], at(1.0), &HashMap::new());
+        a2.mods.push(ModRoute::new(2, 1.0, 0));
+        let out = modulator_outputs(&[a2, b], &[], at(1.0), &HashMap::new(), &HashMap::new()).primary;
         assert_eq!(out.len(), 2);
     }
 
@@ -937,12 +1093,9 @@ mod tests {
         let p = g.param_mut(id).unwrap();
         [p.min, p.max] = [0.0, 10.0];
         p.value = [5.0, 0.0];
-        p.mods = vec![
-            ModRoute { source: 1, depth: 0.5, axis: 0 },
-            ModRoute { source: 2, depth: -0.25, axis: 0 },
-        ];
+        p.mods = vec![ModRoute::new(1, 0.5, 0), ModRoute::new(2, -0.25, 0)];
         let p = g.param(id).unwrap().clone();
-        let out = |a: f32, b: f32| modulated(&p, &HashMap::from([(1, a), (2, b)]))[0];
+        let out = |a: f32, b: f32| modulated(&p, |r| HashMap::from([(1, a), (2, b)]).get(&r.source).copied())[0];
         assert!((out(0.0, 0.0) - 5.0).abs() < 1e-5);
         assert!((out(0.5, 0.0) - 7.5).abs() < 1e-5);
         assert!((out(0.5, 1.0) - 5.0).abs() < 1e-5);

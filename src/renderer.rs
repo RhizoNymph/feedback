@@ -96,6 +96,8 @@ pub struct Scene {
     pub modulators: Arc<[Modulator]>,
     /// Current 0..1 level of each audio-band modulator.
     pub band_levels: HashMap<NodeId, f32>,
+    /// Script modulators' outputs, as the audio program last published them.
+    pub script_outputs: modulation::ScriptOutputs,
     /// Final uniform values by name. Filled in by the renderer each frame (base value plus
     /// modulation at that frame's clock); anything the UI puts here is overwritten.
     pub param_values: HashMap<String, [f32; 2]>,
@@ -511,7 +513,7 @@ impl Renderer {
             // Probes are measured here, so the render thread's own levels are the freshest.
             scene.band_levels.extend(self.probes.levels.iter().map(|(k, v)| (*k, *v)));
             let (values, mod_outputs) =
-                modulation::evaluate(&scene.params, &scene.modulators, clock, &scene.band_levels);
+                modulation::evaluate(&scene.params, &scene.modulators, clock, &scene.band_levels, &scene.script_outputs);
             scene.param_values = values;
             let compiled = self.sync_nodes(&scene);
             let time = FrameTime { dt: dt as f32, fps, clock, tempo: transport.tempo };

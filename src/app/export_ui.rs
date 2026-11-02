@@ -167,6 +167,8 @@ impl FeedbackApp {
         let job = ExportJob {
             performance,
             offline_audio,
+            scripts: crate::engine::modprog::ModProgram::compile(&self.graph, &HashMap::new(), &self.mod_band_levels)
+                .filter(|p| !p.scripts.is_empty()),
             start_seconds: 0.0,
             write_from: 0,
             scene,
@@ -315,6 +317,7 @@ impl FeedbackApp {
             cancel: cancel.clone(),
             performance: None,
             offline_audio: None,
+            scripts: None,
             start_seconds: now - warm as f64 / fps as f64,
             write_from: warm,
         };
