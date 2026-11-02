@@ -1,12 +1,12 @@
 # Roadmap
 
-> **Status (2026-11-01): every phase, the Later list and Phase 8 (fractal music) are
-> cleared.** Each phase's final code is on its own branch (`phase-1-transport-modulation` to
-> `phase-8-fractal-music`), and `main` holds all of it. What's left:
-> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-12, each
+> **Status (2026-11-01): every phase, the Later list, Phase 8 (fractal music) and Phase 9
+> (script modulators) are cleared.** Each phase's final code is on its own branch
+> (`phase-1-transport-modulation` to `phase-9-script-modulators`), and `main` holds all of it. What's left:
+> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-13, each
 >   with a `done` field).
-> - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-24).
-> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-55, each with an
+> - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-29).
+> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-58, each with an
 >   `overruled` field).
 > - **Performance (2026-10-31):** on the RTX 3050 Ti laptop, the heavy benchmark (38 nodes at
 >   1080p plus a 9-node audio chain) holds 60.00 fps over 95 s with a 2560×1440 output window
@@ -380,6 +380,24 @@ Follow-ups: FU-20 to FU-24. To try: UA-12.
   → velocity, tension → note length, period → oscillator mix (ADR-55).
 - Performance: the example holds 60 fps with ~1 ms render work. The orbit plot first used a
   stroked path, which made frames late; it is now drawn with quads (FU-22 checks other plots).
+
+## Phase 9: Script modulators (new systems without new code)
+
+Status (2026-11-01): **done** (branch `phase-9-script-modulators`). Decisions: ADR-56 to
+ADR-58. Follow-ups: FU-25 to FU-29. To try: UA-13.
+
+- ~~A language for modulators~~: a GLSL subset parsed by naga, compiled to a register bytecode
+  that never allocates and has an instruction budget per call (ADR-56).
+- ~~Stateful scripts~~: run in one place (the audio program) at 1 kHz along play time, restart
+  with the transport, survive program swaps, and publish outputs and a picture (ADR-56).
+- ~~Several outputs and knob inputs~~: routes name an output; routes into a script drive its
+  uniforms.
+- ~~Events~~: `hit(pitch, velocity)` into a Notes modulator `on hits`, 16 voices (ADR-57).
+- ~~Export~~: scripts run once and are recorded; picture and soundtrack replay it (ADR-58).
+- ~~Example~~: `examples/kuramoto`. Holds 60.00 fps with 0 late frames, ~0.9 ms render work and
+  audio callback peaks of 3–6% of the deadline.
+- Found on the way: the delay could index one past its buffer (f32 wrap) and kill the audio
+  thread; fixed, with a test. FU-29 covers isolating such panics.
 
 ## Licensing
 

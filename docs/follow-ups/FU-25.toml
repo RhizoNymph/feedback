@@ -1,0 +1,7 @@
+id = 25
+title = "Script arrays to shaders"
+phase = "9"
+priority = "high"
+why = """A shader can only see a script's few scalar outputs, so the Kuramoto example's lights approximate the oscillators from sync and mean phase."""
+details = """Let a script declare `out float theta[8];` and pass such arrays to shaders as uniform arrays (or a small texture), so a shader can draw every oscillator, particle or agent."""
+status = "open"

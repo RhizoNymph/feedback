@@ -1,0 +1,17 @@
+id = 56
+title = "Script modulators: a GLSL subset, interpreted, run once on the audio thread"
+status = "accepted"
+date = "2026-11-01"
+phase = "9"
+context = """The user wants to define systems like the Julia setup (for example Kuramoto sync) without adding a new built-in modulator each time. Such systems have state, need several outputs, should produce note events at exact times, and must run on the audio thread without allocating or stalling."""
+decision = """A Script modulator kind runs a file from the project's scripts folder. The language is GLSL without textures (floats, ints, bools, vectors, fixed arrays, loops, functions), parsed and validated by naga's GLSL frontend, then compiled to a register bytecode over one flat f32 memory. Every function has fixed slots (no recursion), so running never allocates. Each call has an instruction budget (60,000 for update); a script over budget stops and shows why. Declarations: `uniform float x; // min..max = default` are knobs (and route targets), `out float y;` are outputs (up to 8, each routable through a new route `output` field). init(), update(dt) at 1 kHz of play time, and plot() with point(x, y). Because scripts have state, they run in one place: the audio program, or the UI thread when no device is open. They restart when the transport goes back, carry their state across program swaps (unless the code changed or restart was pressed), and publish outputs and a picture on a lock-free-for-audio board (try_lock) that the render thread and UI read a frame later."""
+alternatives = [
+  "Lua or Luau: friendlier for messy logic, but it has a garbage collector, so it would need its own thread with lookahead, which complicates sample-accurate events and live inputs.",
+  "Rhai: pure Rust, but slow and allocates.",
+  "WASM modules: fast and sandboxed, but you'd need a compiler toolchain to write one.",
+  "Shaders with feedback and probes (already possible): fine for slow modulation of visuals, but a frame or more late and jittery for rhythm, and exact only in export.",
+  "A JIT (Cranelift): faster, but a large dependency; the interpreter costs about 2 µs per Kuramoto update, about 0.2% of a core at 1 kHz.",
+]
+consequences = """A script's outputs reach shaders one frame late. Inputs are sampled once per audio block live (per tick in export), so a chaotic script can drift slightly between a live run and an export. Editing a script restarts it. The template for new scripts is a bouncing ball documenting the format."""
+overruled = false
+overrule_notes = ""

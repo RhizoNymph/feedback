@@ -1,0 +1,7 @@
+id = 29
+title = "Survive a panic on the audio thread"
+phase = "9"
+priority = "high"
+why = """A delay-buffer index bug (now fixed) panicked the audio callback, which silently stopped all sound until restart."""
+details = """Wrap each processor (and the modulation program) in catch_unwind on the audio thread; on a panic, silence and disable that node, report it in the UI, and keep the rest playing."""
+status = "open"

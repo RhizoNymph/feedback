@@ -100,6 +100,7 @@ library, then drag a modulator's teal **●** output onto any control card to ro
     motion, centre x/y, or one of the shader's outputs (see `mainOutputs` under Shader
     format). Live it lags a frame or two; exports measure every frame exactly, and when probes
     drive audio the export renders the picture twice so the soundtrack follows it exactly.
+  - **Script:** your own system, written in a few lines of GLSL (see Script modulators below).
 - **Example:** `examples/julia-music` wires all of this together: a Julia set circling in and
   out of the Mandelbrot set plays its own orbit as a melody (angle → pitch, radius →
   velocity, rests where it escapes, patterns as long as its cycle). Tension sets note length
@@ -121,6 +122,42 @@ library, then drag a modulator's teal **●** output onto any control card to ro
   Hand-fired and control-fired envelopes aren't recorded yet and stay silent in exports.
 - **Views:** ALL, VISUAL and AUDIO each keep their own node layout; moving a node in one view
   doesn't move it in the others.
+
+## Script modulators
+
+When none of the built-in kinds fits, write the system yourself. Add **Script** from the
+library: it starts as a bouncing ball, and its **edit** chip opens the file in the editor
+(edits apply live; Ctrl+S writes `scripts/<name>.glsl`). A script is GLSL without textures:
+floats, ints, bools, vectors, fixed-size arrays, `if`, loops and functions. Globals keep their
+values between calls, so they are the script's state.
+
+```glsl
+uniform float coupling; // 0..3 = 0.8   a knob on the node; modulators can drive it
+out float sync;         //              an output with its own ● port (up to 8)
+float theta[8];         //              state
+void init() { ... }     // optional: on load, when the transport restarts, and on `restart`
+void update(float dt) { ... } // 1000 times a second of play, dt = 0.001
+void plot() { point(x, y); }  // optional: the node's picture, -1..1
+```
+
+- **Predeclared:** `iTime`, `iBeat`, `iBPM`, `PI`, `TAU`, `rand()` (0..1, the same sequence
+  every run), `hit(pitch, velocity)` and `point(x, y)`.
+- **Notes:** `hit(pitch, velocity)` (both 0..1) plays a note through a Notes modulator set to
+  `on hits`. Dragging a script onto a fresh Notes modulator sets that up for you. Hits are
+  polyphonic (16 voices); `len` is in beats.
+- **Routing:** each output has its own port. Drag a modulator onto the script to drive a knob;
+  click the route chip's label to pick which one.
+- **Where it runs:** on the audio thread (or the UI thread when no audio device is open), so
+  hits are sample-accurate. The picture reads its outputs a frame later. Export runs the
+  scripts once from the start and replays that run in both the picture and the soundtrack.
+- **Limits:** no recursion, `out` parameters, matrices, structs or `switch`. Each `update` call
+  may run about 60,000 instructions; a script that runs longer stops and shows why, until you
+  restart it.
+- **Example:** `examples/kuramoto` is Kuramoto sync with nothing built in for it: eight coupled
+  oscillators, each playing a note when its phase wraps. A slow LFO raises their coupling and
+  lowers it again, so a loose polyrhythm draws into flams, locks into one chord on the pulse,
+  and comes apart. Its `sync`, `phase` and `pulse` outputs drive a ring of lights, the filter
+  and the reverb.
 
 ## MIDI
 

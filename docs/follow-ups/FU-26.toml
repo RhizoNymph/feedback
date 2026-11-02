@@ -1,0 +1,7 @@
+id = 26
+title = "Script language gaps"
+phase = "9"
+priority = "medium"
+why = """Scripts can't use switch, out/inout parameters, matrices or structs."""
+details = """Add switch (a chain of compares), out parameters (copy-in/copy-out), mat2/mat3 (needed for rotations) and simple structs, in that order of usefulness."""
+status = "open"

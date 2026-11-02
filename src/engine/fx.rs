@@ -131,7 +131,8 @@ impl Processor for Delay {
         for i in 0..ctx.frames {
             self.time += (target - self.time) * 0.0005;
             let read = (self.pos as f32 - self.time).rem_euclid(len as f32);
-            let (a, frac) = (read as usize, read.fract());
+            // In f32 a tiny negative position wraps to exactly `len`: wrap the index too.
+            let (a, frac) = ((read as usize) % len, read.fract());
             let tap = |b: &Vec<f32>| b[a] + (b[(a + 1) % len] - b[a]) * frac;
             let (dl, dr) = (tap(&self.buf[0]), tap(&self.buf[1]));
             let (xl, xr) = (input[0].get(i).copied().unwrap_or(0.0), input[1].get(i).copied().unwrap_or(0.0));
@@ -337,6 +338,18 @@ mod tests {
         let ctx = Ctx { sample_rate: 48_000.0, frames: input.len(), bpm: 120.0, ..Default::default() };
         p.process(&ctx, [input, input], [&mut l, &mut r]);
         l
+    }
+
+    #[test]
+    fn delay_read_position_never_runs_off_the_end() {
+        // Reading a hair behind the write position wraps, in f32, to exactly the length.
+        let mut d = Delay::new(48_000.0);
+        d.pos = 24_000;
+        d.time = 24_000.004;
+        d.p[0] = 0.7; // one beat at 120 BPM: 24000 samples, so the glide barely moves
+        let input = vec![0.5; 64];
+        let out = run(&mut d, &input);
+        assert!(out.iter().all(|v| v.is_finite()));
     }
 
     #[test]

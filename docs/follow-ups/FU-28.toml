@@ -1,0 +1,7 @@
+id = 28
+title = "Sample-accurate script inputs live"
+phase = "9"
+priority = "low"
+why = """Live, a script's routed inputs are sampled once per audio block (1–10 ms); export samples them every tick."""
+details = """Evaluate the modulators feeding a script per tick when the block is longer than a few ticks, so live and export match exactly even for chaotic scripts."""
+status = "open"

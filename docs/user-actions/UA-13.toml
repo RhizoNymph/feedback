@@ -1,0 +1,16 @@
+id = 13
+title = "Try the Kuramoto example and write a script"
+phase = "9"
+blocking = false
+why = """Script modulators are new; only you can judge how they sound and whether the language is comfortable."""
+steps = [
+  "Close the running app and rebuild (or run target\\alt\\release\\feedback.exe).",
+  "Open examples/kuramoto and press play: listen for scattered hits drawing into flams and a chord over 16 bars, then coming apart.",
+  "Drag the kuramoto node's `scatter` knob past half to throw the phases apart; drag `coupling` and `detune`.",
+  "Click `edit` and change N or the hit() pitch; add a Script from the library and try your own system.",
+  "Note anything the language can't express (see FU-26).",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

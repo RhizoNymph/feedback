@@ -1,0 +1,14 @@
+id = 57
+title = "Notes play script hits polyphonically ('on hits')"
+status = "accepted"
+date = "2026-11-01"
+phase = "9"
+context = """A script's oscillators, particles or agents fire events at their own times, often several at once. Notes only played one note at a time, on a grid or on pitch change."""
+decision = """Notes get a third timing, `on hits`: every hit(pitch, velocity) of the script routed in (the gate route, by preference) becomes a note at its exact frame, pitch quantised to the Notes scale (a negative pitch uses the pitch input instead), velocity through `dyn`, lasting `len` beats. Up to 16 voices; the same note again restarts it, and a 17th steals the voice ending soonest. Routing a script into a Notes modulator with no routes sets this up (hits on the gate)."""
+alternatives = [
+  "Scripts sending notes straight to an instrument (they'd need their own scale, range and target settings, duplicating Notes).",
+  "One gate output per oscillator (no exact timing, and N Notes modulators).",
+]
+consequences = """In this mode the Notes modulator's own output (the envelope) is 0."""
+overruled = false
+overrule_notes = ""

@@ -1,0 +1,13 @@
+id = 58
+title = "Export records scripts once and replays the run in picture and sound"
+status = "accepted"
+date = "2026-11-01"
+phase = "9"
+context = """A stateful script run separately for the picture and for the offline soundtrack could diverge (different block sizes sample its inputs at different times), so sound and picture would disagree."""
+decision = """Before an export, the scripts run once from the start in 1 ms blocks (inputs sampled every tick) and every tick's outputs and hits are recorded. Video frames read the outputs at their time, and the offline soundtrack replays the recorded hits. When probes exist, the scripts are recorded again after the measuring pass, so scripts reading probes follow what the picture measured."""
+alternatives = [
+  "Run scripts independently in the video pass and in the offline audio render (simpler, but they can drift apart).",
+]
+consequences = """Audio-band modulators feeding scripts hold their live level during the recording (the soundtrack they'd analyse doesn't exist yet). Recording costs one modulation pass per millisecond of export, which is negligible next to rendering."""
+overruled = false
+overrule_notes = ""

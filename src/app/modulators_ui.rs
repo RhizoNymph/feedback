@@ -1226,7 +1226,14 @@ impl FeedbackApp {
             RouteOwner::Mod(id) => format!("m{id}"),
         };
         let chips = routes.iter().enumerate().map(|(index, route)| {
-            let name = self.output_name(route.source, route.output);
+            // A script playing a Notes modulator's hits: the hits aren't one of its outputs.
+            let hits = matches!(owner, RouteOwner::Mod(m) if matches!(self.graph.modulator(m).map(|m| &m.kind), Some(ModKind::Notes(n)) if n.timing == Timing::Hits))
+                && matches!(self.graph.modulator(route.source).map(|m| &m.kind), Some(ModKind::Script(_)));
+            let name = if hits {
+                self.graph.modulator(route.source).map_or("?".into(), |m| m.name.clone())
+            } else {
+                self.output_name(route.source, route.output)
+            };
             let depth = route.depth;
             let axes = axes.clone();
             let count = axes.len();
@@ -1321,6 +1328,10 @@ impl FeedbackApp {
 /// Names for the axes of routes into a modulator: Notes inputs, a script's knobs.
 fn route_axes(m: &Modulator) -> Vec<SharedString> {
     match &m.kind {
+        // On hits, the gate route is where the hits come from.
+        ModKind::Notes(n) if n.timing == Timing::Hits => {
+            NOTE_INPUTS.iter().map(|s| SharedString::from(if *s == "gate" { "hits" } else { *s })).collect()
+        }
         ModKind::Notes(_) => NOTE_INPUTS.iter().map(|s| SharedString::from(*s)).collect(),
         ModKind::Script(s) => s.interface().0.into_iter().map(|u| SharedString::from(u.name)).collect(),
         _ => Vec::new(),

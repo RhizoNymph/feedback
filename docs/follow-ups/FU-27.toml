@@ -1,0 +1,7 @@
+id = 27
+title = "Script library and more examples"
+phase = "9"
+priority = "medium"
+why = """Only the bouncing ball (template) and Kuramoto exist."""
+details = """Add scripts to the library as presets (Lorenz attractor, logistic map, elementary cellular automaton, boids, Markov melody, Euclidean rhythms), each with a short example."""
+status = "open"
