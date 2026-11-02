@@ -1,0 +1,7 @@
+id = 30
+title = "Live values of script variables in the editor"
+phase = "10"
+priority = "high"
+why = """You can't see what a script's variables are doing without declaring outputs."""
+details = """Show each global's current value (or a sparkline) beside its declaration and on lines that assign it, read cheaply from the interpreter's flat memory via the board; clicking one makes it an output (`out float ...` plus an assignment) with a port to drag from."""
+status = "open"

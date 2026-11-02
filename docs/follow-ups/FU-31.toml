@@ -1,0 +1,7 @@
+id = 31
+title = "Shader values at the cursor"
+phase = "10"
+priority = "low"
+why = """Shader expressions can't be inspected while the picture runs."""
+details = """Hold a key over the preview to show what a chosen expression equals at that pixel (a debug pass rendering the expression into a 1x1 target)."""
+status = "open"

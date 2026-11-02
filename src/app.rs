@@ -15,6 +15,7 @@ mod settings_ui;
 mod undo;
 mod timeline_ui;
 mod transport_ui;
+mod tweak_ui;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -40,7 +41,7 @@ use controls::{ControlDrag, ParamEdit};
 use export_ui::{ExportDialog, ExportProgress};
 use modulators_ui::{MOD_COLOR, ModField, RouteOwner};
 
-gpui_kit::actions!(feedback, [Save, TogglePause, Restart, AddNode, DeleteNode, CloseEditor, Undo, Redo]);
+gpui_kit::actions!(feedback, [Save, TogglePause, Restart, AddNode, DeleteNode, CloseEditor, Undo, Redo, MakeKnob]);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -53,6 +54,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-p", Restart, None),
         KeyBinding::new("ctrl-delete", DeleteNode, None),
         KeyBinding::new("escape", CloseEditor, None),
+        KeyBinding::new("alt-k", MakeKnob, None),
     ]);
 }
 
@@ -116,6 +118,8 @@ enum Drag {
     Mouse { view: ViewSlot },
     /// A keyframe in the timeline drawer (`index` into the take's events).
     Keyframe { take: usize, param: ParamId, index: usize },
+    /// A number in the code editor (the state is in `tweak`).
+    Tweak,
 }
 
 pub struct FeedbackApp {
@@ -151,6 +155,9 @@ pub struct FeedbackApp {
     script_snaps: HashMap<NodeId, crate::engine::modprog::Snapshot>,
     /// When the UI last ran the scripts itself (only without an audio engine).
     scripts_run_at: Option<Instant>,
+    /// The number being Ctrl-dragged in the editor, and the one Ctrl hovers.
+    tweak: Option<tweak_ui::Tweak>,
+    tweak_hover: Option<Bounds<Pixels>>,
     hover_mod: Option<NodeId>,
     graph_view: GraphView,
     /// Periodic fps and timing log, when `FEEDBACK_STATS` is set.
@@ -315,6 +322,8 @@ impl FeedbackApp {
             mod_band_levels: HashMap::new(),
             script_snaps: HashMap::new(),
             scripts_run_at: None,
+            tweak: None,
+            tweak_hover: None,
             hover_mod: None,
             graph_view: GraphView::All,
             stats: std::env::var_os("FEEDBACK_STATS").map(|_| Stats::new()),
@@ -532,14 +541,14 @@ impl FeedbackApp {
                 .nodes
                 .iter()
                 .map(|n| {
-                    let (params, rev) = self.compile_key(n.id);
-                    NodeDesc {
-                        id: n.id,
-                        source: n.source.clone(),
-                        rev,
-                        inputs: n.inputs,
-                        params: params.into(),
+                    let (mut params, mut rev) = self.compile_key(n.id);
+                    let mut source = n.source.clone();
+                    if let Some((live, key)) = self.live_tweak(n.id) {
+                        source = live;
+                        params.push(ParamDecl { name: crate::tweak::UNIFORM.into(), ty: crate::graph::ParamType::Float });
+                        rev ^= key;
                     }
+                    NodeDesc { id: n.id, source, rev, inputs: n.inputs, params: params.into() }
                 })
                 .collect(),
             order: self.graph.render_order(),
@@ -559,6 +568,7 @@ impl FeedbackApp {
             band_levels: self.mod_band_levels.clone(),
             script_outputs: self.script_snaps.iter().map(|(id, s)| (*id, s.outputs)).collect(),
             param_values: HashMap::new(),
+            tweak_value: self.tweak_value(),
             audio: self.audio_texture.clone(),
         };
         *self.renderer.scene.lock().unwrap() = scene;
@@ -762,7 +772,7 @@ impl FeedbackApp {
     fn on_drag_move(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let local = self.local(position);
         match &mut self.drag {
-            None => return,
+            None | Some(Drag::Tweak) => return,
             Some(Drag::Pan { last }) => {
                 let delta = position - *last;
                 *last = position;
@@ -1290,13 +1300,26 @@ impl FeedbackApp {
                         let this = entity.clone();
                         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                             if phase == DispatchPhase::Bubble {
-                                this.update(cx, |this, cx| this.on_drag_move(ev.position, cx));
+                                this.update(cx, |this, cx| {
+                                    if matches!(this.drag, Some(Drag::Tweak)) {
+                                        this.move_tweak(ev.position, ev.modifiers.shift);
+                                        cx.notify();
+                                    } else {
+                                        this.on_drag_move(ev.position, cx);
+                                    }
+                                });
                             }
                         });
                         let this = entity.clone();
-                        window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                        window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
                             if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
-                                this.update(cx, |this, cx| this.end_drag(cx));
+                                this.update(cx, |this, cx| {
+                                    if matches!(this.drag, Some(Drag::Tweak)) {
+                                        this.end_tweak(window, cx);
+                                    } else {
+                                        this.end_drag(cx);
+                                    }
+                                });
                             }
                         });
                     },
@@ -1494,7 +1517,7 @@ impl FeedbackApp {
                     ),
             )
             .child(self.render_node_uniforms(id, cx))
-            .child(div().flex_1().min_h_0().child(Editor::new(&self.editor).h_full().bordered(false)))
+            .child(self.tweakable_editor(cx))
             .child(
                 div()
                     .max_h(px(160.))
@@ -1529,6 +1552,7 @@ impl Render for FeedbackApp {
             .on_action(cx.listener(Self::toggle_pause))
             .on_action(cx.listener(Self::restart))
             .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::make_knob))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::close_editor))
             .size_full()

@@ -1,0 +1,15 @@
+id = 59
+title = "Tweak numbers in the editor live; Alt+K makes a knob; script edits keep state"
+status = "accepted"
+date = "2026-11-01"
+phase = "10"
+context = """Finding a number in a shader or script, turning it into a control and wiring it took several steps (rename, declare, set a range, route) before you could hear or see whether it mattered, which breaks the flow of experimenting."""
+decision = """Ctrl-drag any numeric literal in the code editor (Shift for fine). For shaders, the literal is swapped for a hidden uniform (`feedback_tweak`) when the drag starts, so one recompile happens and dragging only changes a uniform; if that wouldn't compile (a `const`, an array size), the source is rewritten instead, at most every 120 ms. Scripts are rewritten every 30 ms. Speed is fixed per drag: 100 px moves the leading digit by one; ints step every 5 px. On release the value is written into the editor as one undo step. Alt+K on the number under the cursor (or the Ctrl-hovered one) makes it a knob: `float NAME = 0.3;` that's never reassigned becomes the knob NAME (the declaration goes; a script global becomes `uniform float NAME; // 0 .. 0.6 = 0.3`); any other literal becomes `<assigned variable>_k` (or `k`). Range: 0 to twice the value, rounded up to 1, 2 or 5 times a power of ten. Shader knobs are scoped to that node. And: editing a script no longer restarts it. The new code runs init(), then every global with the same name, size and kind as before keeps its value (and the random sequence carries on); Restart still starts over."""
+alternatives = [
+  "Rewrite the text on every drag step for shaders too (simple, but each step recompiles the pipeline on the render thread and stutters heavy shaders).",
+  "Plain K or a context menu to make knobs (K types in the editor; the editor component has no hook for its context menu).",
+  "Keep restarting scripts on every edit (predictable, but tweaking a constant in a locked Kuramoto group would scatter it every time).",
+]
+consequences = """Script globals that change size or type start from init's values after an edit, and init() runs on the audio thread during the swap (as it already did at start). Knob names are guesses; rename them on the control card. Numbers in comments aren't tweakable (a script knob's range comment is edited by hand)."""
+overruled = false
+overrule_notes = ""

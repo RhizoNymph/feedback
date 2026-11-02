@@ -104,7 +104,7 @@ impl FeedbackApp {
                                     .on_click(cx.listener(|this, _, window, cx| this.close_editor(&CloseEditor, window, cx))),
                             ),
                     )
-                    .child(div().flex_1().min_h_0().child(Editor::new(&self.editor).h_full().bordered(false)))
+                    .child(self.tweakable_editor(cx))
                     .child(
                         div()
                             .max_h(px(160.))
@@ -118,7 +118,7 @@ impl FeedbackApp {
                             .map(|d| match error {
                                 Some(e) => d.text_color(rgb(colors::ERROR)).child(e),
                                 None => d.text_color(rgb(colors::MUTED)).child(
-                                    "compiled ✓  — runs 1000×/s while playing; edits restart it; Ctrl+S writes the file",
+                                    "compiled ✓  — runs 1000×/s while playing; edits keep its state; Ctrl-drag a number to tweak it, Alt+K makes it a knob",
                                 ),
                             }),
                     ),

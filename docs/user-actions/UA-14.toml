@@ -1,0 +1,16 @@
+id = 14
+title = "Try Ctrl-drag and Alt+K"
+phase = "10"
+blocking = false
+why = """Only you can say whether the gesture, speed and knob naming feel right."""
+steps = [
+  "Rebuild and open any project; open a shader or script in the editor.",
+  "Hold Ctrl over a number: it's outlined. Drag left/right (Shift for fine) and watch or listen; release writes it into the code (Ctrl+Z undoes).",
+  "Put the cursor on a number (or hold Ctrl over it) and press Alt+K: it becomes a knob on the node; drag a modulator onto it.",
+  "In examples/kuramoto, edit the script while the group is locked: it should stay locked.",
+  "Note anything that feels slow, jumpy or badly named.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

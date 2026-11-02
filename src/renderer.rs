@@ -101,6 +101,8 @@ pub struct Scene {
     /// Final uniform values by name. Filled in by the renderer each frame (base value plus
     /// modulation at that frame's clock); anything the UI puts here is overwritten.
     pub param_values: HashMap<String, [f32; 2]>,
+    /// The value of a number being dragged in the editor (`tweak::UNIFORM`).
+    pub tweak_value: Option<f32>,
     /// `AUDIO_TEXTURE_WIDTH` spectrum bytes followed by as many waveform bytes.
     pub audio: Option<Arc<[u8]>>,
 }
@@ -515,6 +517,9 @@ impl Renderer {
             let (values, mod_outputs) =
                 modulation::evaluate(&scene.params, &scene.modulators, clock, &scene.band_levels, &scene.script_outputs);
             scene.param_values = values;
+            if let Some(v) = scene.tweak_value {
+                scene.param_values.insert(crate::tweak::UNIFORM.into(), [v, 0.0]);
+            }
             let compiled = self.sync_nodes(&scene);
             let time = FrameTime { dt: dt as f32, fps, clock, tempo: transport.tempo };
             let mut frame = self.render(&scene, &time, compiled);

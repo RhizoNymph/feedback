@@ -79,7 +79,9 @@ pub struct Compiled {
     update_dt: u32,
     plot: Option<u32>,
     depth: usize,
-    /// Hash of the source: instances only carry state over to identical code.
+    /// Each named global: (name, slot, slots, kind), for carrying state into edited code.
+    state: Vec<(String, u32, u32, K)>,
+    /// Hash of the source: a changed hash means the code was edited.
     pub hash: u64,
 }
 
@@ -148,6 +150,19 @@ impl Instance {
                 hit(p, v)
             }
         });
+    }
+
+    /// After an edit: keeps the values of every global that `old` also has, with the same name,
+    /// size and kind (and its random sequence). Globals that are new, resized or retyped keep
+    /// what `reset` gave them. Allocation-free.
+    pub fn carry_from(&mut self, old: &Instance) {
+        for (name, slot, n, k) in &self.code.state {
+            if let Some((_, from, _, _)) = old.code.state.iter().find(|(m, _, on, ok)| m == name && on == n && ok == k) {
+                let (a, b, n) = (*slot as usize, *from as usize, *n as usize);
+                self.mem[a..a + n].copy_from_slice(&old.mem[b..b + n]);
+            }
+        }
+        self.rng = old.rng;
     }
 
     /// Output `k`, with NaN and infinities read as 0.
@@ -714,6 +729,15 @@ pub fn compile(source: &str) -> Result<Compiled, String> {
             .ok_or_else(|| format!("internal: no global `{name}`"))
     };
     let uniform_slots = uniforms.iter().map(|u| global(&u.name)).collect::<Result<Vec<_>, _>>()?;
+    let mut state = Vec::new();
+    for (h, g) in module.global_variables.iter() {
+        if let Some(name) = &g.name {
+            if !matches!(name.as_str(), "iTime" | "iBeat" | "iBPM") && !uniforms.iter().any(|u| &u.name == name) {
+                let (n, k) = c.size_of(g.ty)?;
+                state.push((name.clone(), c.globals[&h], n, k));
+            }
+        }
+    }
     let output_slots = outputs.iter().map(|o| global(o)).collect::<Result<Vec<_>, _>>()?;
     let time_slots = [global("iTime")?, global("iBeat")?, global("iBPM")?];
     let (update_h, update_f) = module
@@ -753,6 +777,7 @@ pub fn compile(source: &str) -> Result<Compiled, String> {
         update_dt,
         plot,
         depth,
+        state,
         hash: hasher.finish(),
     })
 }
@@ -1593,6 +1618,28 @@ mod tests {
         }
         assert_eq!(i.output(0), 5.0);
         assert_eq!(i.error, None);
+    }
+
+    #[test]
+    fn edits_carry_matching_state() {
+        let mut old = run("out float n;
+float xs[2];
+void update(float dt) { n += 1.0; xs[1] += 1.0; }");
+        for _ in 0..5 {
+            old.update(0.001, &mut |_, _| {});
+        }
+        // `n` keeps its value; `xs` changed size, so it starts over; `m` is new and initialised.
+        let code = Arc::new(compile("out float n;
+out float x1;
+out float m;
+float xs[3];
+void init() { m = 3.0; }
+void update(float dt) { n += 2.0; xs[1] += 1.0; x1 = xs[1]; }").unwrap());
+        let mut new = Instance::new(code);
+        new.reset(1);
+        new.carry_from(&old);
+        new.update(0.001, &mut |_, _| {});
+        assert_eq!([new.output(0), new.output(1), new.output(2)], [7.0, 1.0, 3.0]);
     }
 
     #[test]

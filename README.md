@@ -147,6 +147,8 @@ void plot() { point(x, y); }  // optional: the node's picture, -1..1
   polyphonic (16 voices); `len` is in beats.
 - **Routing:** each output has its own port. Drag a modulator onto the script to drive a knob;
   click the route chip's label to pick which one.
+- **Editing:** edits keep the script running; globals that still exist keep their values
+  (Restart starts over). See Tweaking numbers live below.
 - **Where it runs:** on the audio thread (or the UI thread when no audio device is open), so
   hits are sample-accurate. The picture reads its outputs a frame later. Export runs the
   scripts once from the start and replays that run in both the picture and the soundtrack.
@@ -158,6 +160,24 @@ void plot() { point(x, y); }  // optional: the node's picture, -1..1
   lowers it again, so a loose polyrhythm draws into flams, locks into one chord on the pulse,
   and comes apart. Its `sync`, `phase` and `pulse` outputs drive a ring of lights, the filter
   and the reverb.
+
+## Tweaking numbers live
+
+In the code editor, hold **Ctrl** over any number in a shader or script: it's outlined. Drag
+left or right to change it while the picture and sound follow (**Shift** for fine steps);
+let go and the new value is written into the code (Ctrl+Z undoes it). Shaders don't
+recompile while you drag, so even heavy ones stay smooth.
+
+When a number turns out to matter, press **Alt+K** with the cursor on it (or while holding
+Ctrl over it) and it becomes a knob, ready for modulators:
+
+- `float r0 = 0.32;` becomes the knob `r0` (the line goes away; in a script, a global like
+  that becomes `uniform float r0; // 0 .. 1 = 0.32`).
+- Any other number becomes a knob named after what it's assigned to (`col_k`), or `k`.
+- The range is 0 to about twice the value; change it on the control card.
+
+Editing a script no longer restarts it: variables that still exist keep their values, so a
+locked Kuramoto group stays locked while you tweak it. **Restart** starts it over.
 
 ## MIDI
 

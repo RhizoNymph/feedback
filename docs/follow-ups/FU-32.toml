@@ -1,0 +1,7 @@
+id = 32
+title = "Tweaking polish"
+phase = "10"
+priority = "low"
+why = """First version of Ctrl-drag and Alt+K."""
+details = """Show the new value in place of the number while dragging (the label currently floats above it); an ew-resize cursor when Ctrl hovers a number; drag vector literals component by component; edit knob ranges in script range comments by dragging."""
+status = "open"

@@ -514,10 +514,21 @@ impl ModProgram {
         }
         for s in &mut self.scripts {
             let Some(o) = old.scripts.iter_mut().find(|o| o.id == s.id) else { continue };
-            if o.generation != s.generation || o.hash != s.hash || o.inst.is_none() || s.inst.is_none() {
+            if o.generation != s.generation || o.inst.is_none() || s.inst.is_none() {
                 continue;
             }
-            std::mem::swap(&mut s.inst, &mut o.inst);
+            if o.hash != s.hash {
+                // Edited code: start it fresh (init) and carry over the state it shares with
+                // the old code, so live edits don't restart the system (ADR-59).
+                if !o.started {
+                    continue;
+                }
+                let (Some(new), Some(old)) = (&mut s.inst, &o.inst) else { continue };
+                new.reset(s.id);
+                new.carry_from(old);
+            } else {
+                std::mem::swap(&mut s.inst, &mut o.inst);
+            }
             std::mem::swap(&mut s.points, &mut o.points);
             s.n_points = o.n_points;
             s.tick = o.tick;
