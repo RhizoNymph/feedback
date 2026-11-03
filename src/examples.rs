@@ -6,12 +6,13 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::engine::NodeKind;
-use crate::graph::{AudioBinding, ControlKind, Graph, Scope};
+use crate::graph::{AudioBinding, ControlKind, Graph, ParamId, Scope, ScriptBinding};
 use crate::modulation::{Julia, JuliaFeature, Lfo, ModKind, ProbeFeature, Rate, Script, Shape};
 use crate::notes::{Scale, Target, Timing};
 
 const JULIA: &str = include_str!("../examples/julia-music/shaders/julia1.glsl");
 const TRAILS: &str = include_str!("../examples/julia-music/shaders/trails1.glsl");
+const PATH: &str = include_str!("../examples/julia-music/scripts/path.glsl");
 const SWARM: &str = include_str!("../examples/kuramoto/shaders/swarm1.glsl");
 const SWARM_TRAILS: &str = include_str!("../examples/kuramoto/shaders/trails1.glsl");
 
@@ -172,6 +173,13 @@ fn print_kuramoto() {
     }
 }
 
+/// A control in the bar driving a script's knob (as Alt+K on its `uniform` line makes).
+fn script_knob(g: &mut Graph, script: crate::graph::NodeId, name: &str, value: f32, range: [f32; 2]) -> ParamId {
+    let id = param(g, ControlKind::Knob, name, [value, 0.0], range, Scope::Nodes(Vec::new()));
+    g.param_mut(id).unwrap().scripts.push(ScriptBinding { script, uniform: name.into(), axis: 0 });
+    id
+}
+
 /// Julia music: a Julia set whose c (the `seed` pad) circles in and out of the Mandelbrot set.
 /// Its critical orbit, stepped in 16ths, plays a melody (angle → pitch, radius → velocity) with
 /// rests where the orbit has escaped. Where the orbit settles into a cycle, the pattern is that
@@ -179,6 +187,11 @@ fn print_kuramoto() {
 /// oscillator mix. Tension sets note length (legato while connected, staccato as the set breaks
 /// up), opens the filter and brightens the picture; the shader's interior fraction and the
 /// trails' motion (probes) shape the synth and the reverb.
+///
+/// Laid out for playing: a `path` script draws c's loop (radius, speed and a rose-shaped
+/// wobble are knobs in the bar), the shaders' look is on knobs (view, hue, trail, swirl), and
+/// the bar is ordered so Push's first page of eight is the performance set: seed (x, y),
+/// radius, wobble, glow, cutoff, space, trail. The second page is the deeper one.
 pub fn julia_music() -> Graph {
     let mut g = Graph { resolution: [1280, 720], ..Default::default() };
     g.tempo.bpm = 96.0;
@@ -189,21 +202,26 @@ pub fn julia_music() -> Graph {
 
     let seed = param(&mut g, ControlKind::XyPad, "seed", [-0.5, 0.0], [-1.5, 1.5], Scope::Nodes(vec![julia]));
     let glow = param(&mut g, ControlKind::Knob, "glow", [0.3, 0.0], [0.0, 1.0], Scope::Nodes(vec![julia]));
+    param(&mut g, ControlKind::Knob, "view", [1.6, 0.0], [0.6, 3.0], Scope::Nodes(vec![julia]));
+    param(&mut g, ControlKind::Knob, "hue", [3.0, 0.0], [0.0, 6.28], Scope::Nodes(vec![julia]));
+    param(&mut g, ControlKind::Knob, "trail", [0.94, 0.0], [0.8, 0.99], Scope::Nodes(vec![trails]));
+    param(&mut g, ControlKind::Knob, "swirl", [0.003, 0.0], [-0.02, 0.02], Scope::Nodes(vec![trails]));
     // The orbit point being played, for the shader to draw (set by orbit_x / orbit_y below).
     let step = param(&mut g, ControlKind::XyPad, "step", [-2.0, -2.0], [-2.0, 2.0], Scope::Nodes(vec![julia]));
 
-    // c circles (-0.5, 0) with radius 0.72 every 32 beats: through the period-2 bulb, the
-    // main cardioid and out into dust above and below.
-    let lfo = |g: &mut Graph, phase: f32, pos| {
-        g.add_modulator(ModKind::Lfo(Lfo { shape: Shape::Sine, rate: Rate::Beats(32.0), phase, bipolar: true }), pos)
-    };
-    let cx = lfo(&mut g, 0.0, [40.0, 300.0]);
-    let cy = lfo(&mut g, 0.25, [40.0, 450.0]);
-    g.add_route(cx, seed, 0, 0);
-    g.add_route(cy, seed, 1, 0);
+    // c circles the seed (-0.5, 0) with radius 0.72 every 32 beats: through the period-2
+    // bulb, the main cardioid and out into dust above and below. The path script draws it.
+    let script = Script::new(PathBuf::from(crate::graph::SCRIPT_DIR).join("path.glsl"), PATH);
+    let path = g.add_modulator(ModKind::Script(script), [40.0, 300.0]);
+    g.modulator_mut(path).unwrap().name = "path".into();
+    script_knob(&mut g, path, "radius", 0.72, [0.0, 1.2]);
+    script_knob(&mut g, path, "wobble", 0.0, [0.0, 0.6]);
+    script_knob(&mut g, path, "circle", 32.0, [4.0, 64.0]);
+    g.add_route(path, seed, 0, 0);
+    g.add_route(path, seed, 1, 1);
     for (i, r) in g.param_mut(seed).unwrap().mods.iter_mut().enumerate() {
         r.axis = i;
-        r.depth = 0.24; // 0.24 of the 3-wide range = 0.72
+        r.depth = 1.0 / 3.0; // one unit of output is one unit of c (the pad is 3 wide)
     }
 
     // Orbit patterns follow the period: where the orbit settles into a cycle they play that
@@ -221,8 +239,8 @@ pub fn julia_music() -> Graph {
     let accent = julia_mod(&mut g, JuliaFeature::OrbitRadius, "accent", [320.0, 620.0]);
     let tension = julia_mod(&mut g, JuliaFeature::Tension, "tension", [320.0, 780.0]);
     let period = julia_mod(&mut g, JuliaFeature::Period, "period", [320.0, 920.0]);
-    let orbit_x = julia_mod(&mut g, JuliaFeature::OrbitX, "orbit_x", [40.0, 600.0]);
-    let orbit_y = julia_mod(&mut g, JuliaFeature::OrbitY, "orbit_y", [40.0, 760.0]);
+    let orbit_x = julia_mod(&mut g, JuliaFeature::OrbitX, "orbit_x", [40.0, 640.0]);
+    let orbit_y = julia_mod(&mut g, JuliaFeature::OrbitY, "orbit_y", [40.0, 800.0]);
     // orbit x/y are -2..2 mapped to 0..1; at depth 100% from the bottom of the pad's -2..2
     // range they land on the point itself.
     g.add_route(orbit_x, step, 0, 0);
@@ -308,6 +326,14 @@ pub fn julia_music() -> Graph {
     for p in [body, space] {
         g.param_mut(p).unwrap().mods[0].depth = 0.7;
     }
+
+    // The bar in Push pages of eight (an XY pad takes two encoders). `step` is driven by the
+    // orbit, so it goes last, out of the way.
+    let order = [
+        "seed", "radius", "wobble", "glow", "cutoff", "space", "trail", // page 1
+        "circle", "view", "hue", "swirl", "body", "richness", "step", // page 2
+    ];
+    g.params.sort_by_key(|p| order.iter().position(|n| *n == p.name).unwrap_or(order.len()));
     g
 }
 
@@ -356,12 +382,42 @@ fn julia_music_compiles_and_plays() {
     assert!(lengths.len() >= 2, "note lengths vary: {lengths:?}");
 }
 
+fn examples_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples")
+}
+
 #[test]
 #[ignore]
 fn write_examples() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
-    julia_music().save(&root.join("julia-music")).unwrap();
-    kuramoto().save(&root.join("kuramoto")).unwrap();
+    write_julia_music();
+    write_kuramoto();
+}
+
+#[test]
+#[ignore]
+fn write_julia_music() {
+    julia_music().save(&examples_dir().join("julia-music")).unwrap();
+}
+
+#[test]
+#[ignore]
+fn write_kuramoto() {
+    kuramoto().save(&examples_dir().join("kuramoto")).unwrap();
+}
+
+#[test]
+fn julia_music_pages_are_laid_out_for_push() {
+    let g = julia_music();
+    let names: Vec<&str> = g.params.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names[..7], ["seed", "radius", "wobble", "glow", "cutoff", "space", "trail"]);
+    // Two pages of eight encoder slots exactly (seed and step are two each).
+    let slots: usize = g.params.iter().map(|p| if p.kind == ControlKind::XyPad { 2 } else { 1 }).sum();
+    assert_eq!(slots, 16);
+    // The path's knobs are bound to its script.
+    let path = g.modulators.iter().find(|m| m.name == "path").unwrap().id;
+    for k in ["radius", "wobble", "circle"] {
+        assert!(g.script_control(path, k).is_some(), "{k}");
+    }
 }
 
 #[test]
@@ -402,3 +458,9 @@ fn print_julia_music() {
         }
     }
 }
+
+#[test]
+fn path_script_compiles() {
+    crate::script::compile(PATH).unwrap();
+}
+

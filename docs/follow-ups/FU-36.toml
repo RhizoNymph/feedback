@@ -1,0 +1,7 @@
+id = 36
+title = "Don't resend the whole modulation program for probe levels"
+phase = "10"
+priority = "medium"
+why = """Projects with probes (julia-music) resend the whole modulation program to the audio engine every frame, because the probe levels are part of it. Each resend allocates fresh script instances that adopt() then swaps out. It works (and the script board now carries over, so the UI sees script outputs), but it's wasted work and was the cause of scripts looking dead in that project."""
+details = """Send probe levels through their own lock-free channel (like band levels from a timeline) and leave them out of same_as, so the program is only resent when the graph changes. Add a test that a program resent every block keeps publishing to the board the UI reads."""
+status = "open"

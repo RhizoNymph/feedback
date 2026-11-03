@@ -109,7 +109,11 @@ library, then drag a modulator's teal **●** output onto any control card to ro
   velocity, rests where it escapes, patterns as long as its cycle). Tension sets note length
   and opens the filter, the period sets the oscillator mix, and probes on the shader's
   interior and the trails' motion shape the synth and reverb. The bright dot in the picture
-  is the point being played.
+  is the point being played. It's laid out for playing: the `path` script draws c's loop
+  around the `seed` pad (its `radius`, `wobble` and `circle` knobs are in the bar), the look
+  is on knobs (`view`, `hue`, `trail`, `swirl`), and Push's first page of encoders is the
+  performance set: seed x/y, radius, wobble, glow, cutoff, space, trail. Page right for the
+  rest.
 - **Amount:** every modulator has an `amt` chip (output level). Drop another modulator's
   output on a modulator to drive its amount, e.g. a slow LFO swelling a fast one. Routes that
   would loop back are refused.

@@ -31,7 +31,7 @@
       "shader": "shaders\\trails1.glsl"
     }
   ],
-  "next_id": 17,
+  "next_id": 16,
   "resolution": [
     1280,
     720
@@ -59,13 +59,66 @@
       "mods": [
         {
           "source": 2,
-          "depth": 0.24,
+          "depth": 0.33333334,
           "axis": 0
         },
         {
-          "source": 3,
-          "depth": 0.24,
-          "axis": 1
+          "source": 2,
+          "depth": 0.33333334,
+          "axis": 1,
+          "output": 1
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "radius",
+      "kind": "Knob",
+      "value": [
+        0.72,
+        0.0
+      ],
+      "default": [
+        0.72,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.2,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 2,
+          "uniform": "radius",
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "name": "wobble",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 0.6,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 2,
+          "uniform": "wobble",
+          "axis": 0
         }
       ]
     },
@@ -90,14 +143,248 @@
       },
       "mods": [
         {
-          "source": 7,
+          "source": 6,
           "depth": 0.6,
           "axis": 0
         }
       ]
     },
     {
+      "id": 10,
+      "name": "cutoff",
+      "kind": "Knob",
+      "value": [
+        0.3,
+        0.0
+      ],
+      "default": [
+        0.3,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [
+        {
+          "source": 6,
+          "depth": 0.6,
+          "axis": 0
+        }
+      ],
+      "audio": [
+        {
+          "node": 10,
+          "index": 4
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "name": "space",
+      "kind": "Knob",
+      "value": [
+        0.2,
+        0.0
+      ],
+      "default": [
+        0.2,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [
+        {
+          "source": 15,
+          "depth": 0.7,
+          "axis": 0
+        }
+      ],
+      "audio": [
+        {
+          "node": 12,
+          "index": 3
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "trail",
+      "kind": "Knob",
+      "value": [
+        0.94,
+        0.0
+      ],
+      "default": [
+        0.94,
+        0.0
+      ],
+      "min": 0.8,
+      "max": 0.99,
+      "scope": {
+        "Nodes": [
+          1
+        ]
+      },
+      "mods": []
+    },
+    {
+      "id": 9,
+      "name": "circle",
+      "kind": "Knob",
+      "value": [
+        32.0,
+        0.0
+      ],
+      "default": [
+        32.0,
+        0.0
+      ],
+      "min": 4.0,
+      "max": 64.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 2,
+          "uniform": "circle",
+          "axis": 0
+        }
+      ]
+    },
+    {
       "id": 2,
+      "name": "view",
+      "kind": "Knob",
+      "value": [
+        1.6,
+        0.0
+      ],
+      "default": [
+        1.6,
+        0.0
+      ],
+      "min": 0.6,
+      "max": 3.0,
+      "scope": {
+        "Nodes": [
+          0
+        ]
+      },
+      "mods": []
+    },
+    {
+      "id": 3,
+      "name": "hue",
+      "kind": "Knob",
+      "value": [
+        3.0,
+        0.0
+      ],
+      "default": [
+        3.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 6.28,
+      "scope": {
+        "Nodes": [
+          0
+        ]
+      },
+      "mods": []
+    },
+    {
+      "id": 5,
+      "name": "swirl",
+      "kind": "Knob",
+      "value": [
+        0.003,
+        0.0
+      ],
+      "default": [
+        0.003,
+        0.0
+      ],
+      "min": -0.02,
+      "max": 0.02,
+      "scope": {
+        "Nodes": [
+          1
+        ]
+      },
+      "mods": []
+    },
+    {
+      "id": 12,
+      "name": "body",
+      "kind": "Knob",
+      "value": [
+        0.15,
+        0.0
+      ],
+      "default": [
+        0.15,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [
+        {
+          "source": 14,
+          "depth": 0.7,
+          "axis": 0
+        }
+      ],
+      "audio": [
+        {
+          "node": 10,
+          "index": 5
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "name": "richness",
+      "kind": "Knob",
+      "value": [
+        0.2,
+        0.0
+      ],
+      "default": [
+        0.2,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [
+        {
+          "source": 7,
+          "depth": 1.0,
+          "axis": 0
+        }
+      ],
+      "audio": [
+        {
+          "node": 10,
+          "index": 3
+        }
+      ]
+    },
+    {
+      "id": 6,
       "name": "step",
       "kind": "XyPad",
       "value": [
@@ -117,159 +404,31 @@
       },
       "mods": [
         {
-          "source": 9,
+          "source": 8,
           "depth": 1.0,
           "axis": 0
         },
         {
-          "source": 10,
+          "source": 9,
           "depth": 1.0,
           "axis": 1
         }
       ]
-    },
-    {
-      "id": 3,
-      "name": "cutoff",
-      "kind": "Knob",
-      "value": [
-        0.3,
-        0.0
-      ],
-      "default": [
-        0.3,
-        0.0
-      ],
-      "min": 0.0,
-      "max": 1.0,
-      "scope": {
-        "Nodes": []
-      },
-      "mods": [
-        {
-          "source": 7,
-          "depth": 0.6,
-          "axis": 0
-        }
-      ],
-      "audio": [
-        {
-          "node": 11,
-          "index": 4
-        }
-      ]
-    },
-    {
-      "id": 4,
-      "name": "richness",
-      "kind": "Knob",
-      "value": [
-        0.2,
-        0.0
-      ],
-      "default": [
-        0.2,
-        0.0
-      ],
-      "min": 0.0,
-      "max": 1.0,
-      "scope": {
-        "Nodes": []
-      },
-      "mods": [
-        {
-          "source": 8,
-          "depth": 1.0,
-          "axis": 0
-        }
-      ],
-      "audio": [
-        {
-          "node": 11,
-          "index": 3
-        }
-      ]
-    },
-    {
-      "id": 5,
-      "name": "body",
-      "kind": "Knob",
-      "value": [
-        0.15,
-        0.0
-      ],
-      "default": [
-        0.15,
-        0.0
-      ],
-      "min": 0.0,
-      "max": 1.0,
-      "scope": {
-        "Nodes": []
-      },
-      "mods": [
-        {
-          "source": 15,
-          "depth": 0.7,
-          "axis": 0
-        }
-      ],
-      "audio": [
-        {
-          "node": 11,
-          "index": 5
-        }
-      ]
-    },
-    {
-      "id": 6,
-      "name": "space",
-      "kind": "Knob",
-      "value": [
-        0.2,
-        0.0
-      ],
-      "default": [
-        0.2,
-        0.0
-      ],
-      "min": 0.0,
-      "max": 1.0,
-      "scope": {
-        "Nodes": []
-      },
-      "mods": [
-        {
-          "source": 16,
-          "depth": 0.7,
-          "axis": 0
-        }
-      ],
-      "audio": [
-        {
-          "node": 13,
-          "index": 3
-        }
-      ]
     }
   ],
-  "next_param_id": 7,
+  "next_param_id": 14,
   "modulators": [
     {
       "id": 2,
-      "name": "lfo1",
+      "name": "path",
       "pos": [
         40.0,
         300.0
       ],
       "kind": {
-        "Lfo": {
-          "shape": "Sine",
-          "rate": {
-            "Beats": 32.0
-          },
-          "phase": 0.0,
-          "bipolar": true
+        "Script": {
+          "file": "scripts\\path.glsl",
+          "values": []
         }
       },
       "amount": 1.0,
@@ -277,26 +436,6 @@
     },
     {
       "id": 3,
-      "name": "lfo2",
-      "pos": [
-        40.0,
-        450.0
-      ],
-      "kind": {
-        "Lfo": {
-          "shape": "Sine",
-          "rate": {
-            "Beats": 32.0
-          },
-          "phase": 0.25,
-          "bipolar": true
-        }
-      },
-      "amount": 1.0,
-      "mods": []
-    },
-    {
-      "id": 4,
       "name": "melody",
       "pos": [
         320.0,
@@ -319,7 +458,7 @@
       "mods": []
     },
     {
-      "id": 5,
+      "id": 4,
       "name": "rhythm",
       "pos": [
         320.0,
@@ -342,7 +481,7 @@
       "mods": []
     },
     {
-      "id": 6,
+      "id": 5,
       "name": "accent",
       "pos": [
         320.0,
@@ -365,7 +504,7 @@
       "mods": []
     },
     {
-      "id": 7,
+      "id": 6,
       "name": "tension",
       "pos": [
         320.0,
@@ -388,7 +527,7 @@
       "mods": []
     },
     {
-      "id": 8,
+      "id": 7,
       "name": "period",
       "pos": [
         320.0,
@@ -411,11 +550,11 @@
       "mods": []
     },
     {
-      "id": 9,
+      "id": 8,
       "name": "orbit_x",
       "pos": [
         40.0,
-        600.0
+        640.0
       ],
       "kind": {
         "Julia": {
@@ -434,11 +573,11 @@
       "mods": []
     },
     {
-      "id": 10,
+      "id": 9,
       "name": "orbit_y",
       "pos": [
         40.0,
-        760.0
+        800.0
       ],
       "kind": {
         "Julia": {
@@ -457,7 +596,7 @@
       "mods": []
     },
     {
-      "id": 14,
+      "id": 13,
       "name": "notes",
       "pos": [
         600.0,
@@ -476,36 +615,36 @@
           "channel": 0,
           "dynamics": 0.6,
           "target": {
-            "Instrument": 11
+            "Instrument": 10
           }
         }
       },
       "amount": 1.0,
       "mods": [
         {
-          "source": 4,
+          "source": 3,
           "depth": 1.0,
           "axis": 0
         },
         {
-          "source": 5,
+          "source": 4,
           "depth": 1.0,
           "axis": 1
         },
         {
-          "source": 6,
+          "source": 5,
           "depth": 1.0,
           "axis": 2
         },
         {
-          "source": 7,
+          "source": 6,
           "depth": 0.9,
           "axis": 3
         }
       ]
     },
     {
-      "id": 15,
+      "id": 14,
       "name": "interior",
       "pos": [
         600.0,
@@ -528,7 +667,7 @@
       "mods": []
     },
     {
-      "id": 16,
+      "id": 15,
       "name": "motion",
       "pos": [
         600.0,
@@ -556,7 +695,7 @@
   "link": false,
   "audio_nodes": [
     {
-      "id": 11,
+      "id": 10,
       "name": "synth1",
       "pos": [
         900.0,
@@ -585,7 +724,7 @@
       "midi": "All"
     },
     {
-      "id": 12,
+      "id": 11,
       "name": "delay1",
       "pos": [
         1140.0,
@@ -595,7 +734,7 @@
         "Native": "Delay"
       },
       "inputs": [
-        11
+        10
       ],
       "output": false,
       "params": [
@@ -607,7 +746,7 @@
       "midi": "All"
     },
     {
-      "id": 13,
+      "id": 12,
       "name": "reverb1",
       "pos": [
         1380.0,
@@ -617,7 +756,7 @@
         "Native": "Reverb"
       },
       "inputs": [
-        12
+        11
       ],
       "output": true,
       "params": [

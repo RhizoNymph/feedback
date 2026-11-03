@@ -761,7 +761,8 @@ impl FeedbackApp {
             .when(self.graph.params.is_empty(), |d| {
                 d.child(div().text_xs().text_color(rgb(colors::MUTED)).child("none — add a control"))
             })
-            .children(self.graph.params.iter().map(|p| {
+            // Controls driving a script's knobs belong to the script.
+            .children(self.graph.params.iter().filter(|p| p.scripts.is_empty() || p.applies_to(node)).map(|p| {
                 let (pid, on) = (p.id, p.applies_to(node));
                 div()
                     .id(SharedString::from(format!("use-{pid}")))

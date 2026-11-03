@@ -313,6 +313,14 @@ impl FeedbackApp {
             _ => true,
         };
         if changed {
+            // Same scripts: keep publishing to the board the UI is reading. Programs can be
+            // resent every frame (probe levels), faster than scripts publish, and a fresh
+            // board each time would leave the UI reading an empty one.
+            if let (Some(new), Some(old)) = (&mut program, &self.audio_sync.program) {
+                if new.scripts.iter().map(|s| s.id).eq(old.scripts.iter().map(|s| s.id)) {
+                    new.board = old.board.clone();
+                }
+            }
             if self.audio.engine.is_none() {
                 // Without an engine the UI runs the scripts (`update_scripts`): keep them going.
                 if let (Some(new), Some(old)) = (&mut program, &mut self.audio_sync.program) {
