@@ -5,8 +5,8 @@
 > (`phase-1-transport-modulation` to `phase-10-live-tweaking`), and `main` holds all of it. What's left:
 > - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-15, each
 >   with a `done` field).
-> - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-34).
-> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-61, each with an
+> - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-35).
+> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-62, each with an
 >   `overruled` field).
 > - **Performance (2026-10-31):** on the RTX 3050 Ti laptop, the heavy benchmark (38 nodes at
 >   1080p plus a 9-node audio chain) holds 60.00 fps over 95 s with a 2560×1440 output window
@@ -401,8 +401,8 @@ ADR-58. Follow-ups: FU-25 to FU-29. To try: UA-13.
 
 ## Phase 10: Live tweaking (from a number to a control without breaking flow)
 
-Status (2026-11-02): **done** (branch `phase-10-live-tweaking`). Decisions: ADR-59 to ADR-61.
-Follow-ups: FU-30 to FU-34. To try: UA-14, UA-15.
+Status (2026-11-02): **done** (branch `phase-10-live-tweaking`). Decisions: ADR-59 to ADR-62.
+Follow-ups: FU-30 to FU-35. To try: UA-14, UA-15.
 
 - ~~Ctrl-drag numbers in the editor~~: shaders through a hidden uniform (one recompile per
   drag), scripts by rewriting; written back on release as one undo step.
@@ -413,6 +413,7 @@ Follow-ups: FU-30 to FU-34. To try: UA-14, UA-15.
   Push encoders page through the controls (ADR-60).
 - ~~Script knobs in the bar, XY pads from two knobs~~: Alt+K in scripts makes a bound bar
   control (and its range is read correctly now); shift-click two knobs to combine (ADR-61).
+- ~~Graph zoom, right-click OUT closes outputs~~ (ADR-62).
 - Next: live variable values in the editor, click to make an output (FU-30).
 
 ## Licensing

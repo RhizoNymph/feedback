@@ -25,10 +25,9 @@ impl FeedbackApp {
     fn add_preset(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.checkpoint();
         let Some(preset) = self.library.get(index).cloned() else { return };
-        let bounds = self.graph_bounds.get();
         let pos = [
-            f32::from(bounds.size.width) / 2.0 - f32::from(self.pan.x) - NODE_W / 2.0,
-            f32::from(bounds.size.height) / 2.0 - f32::from(self.pan.y) - 80.0,
+            self.graph_centre()[0] - NODE_W / 2.0,
+            self.graph_centre()[1] - 80.0,
         ];
         let id = self.graph.add_node(&preset.node_name(), self.free_spot(pos), &preset.source);
         if let (Some(from), true) = (self.selected, preset.uses_input0()) {

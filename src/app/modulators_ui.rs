@@ -292,10 +292,9 @@ impl FeedbackApp {
 
     pub(super) fn add_modulator(&mut self, index: usize, cx: &mut Context<Self>) {
         self.checkpoint();
-        let bounds = self.graph_bounds.get();
         let pos = [
-            f32::from(bounds.size.width) / 2.0 - f32::from(self.pan.x) - NODE_W / 2.0,
-            f32::from(bounds.size.height) / 2.0 - f32::from(self.pan.y),
+            self.graph_centre()[0] - NODE_W / 2.0,
+            self.graph_centre()[1],
         ];
         let id = self.graph.add_modulator(ModKind::new(index), self.free_spot(pos));
         self.selection = BTreeSet::from([id]);
@@ -361,7 +360,7 @@ impl FeedbackApp {
     fn mod_port_pos(&self, id: NodeId, output: u8) -> Option<Point<Pixels>> {
         let m = self.graph.modulator(id)?;
         let p = m.pos_in(self.graph_view);
-        Some(point(px(p[0] + NODE_W), px(p[1] + port_y(m, output))) + self.pan)
+        Some(self.screen([p[0] + NODE_W, p[1] + port_y(m, output)]))
     }
 
     /// Finishes a modulation wire dropped on another modulator: it drives that one's amount.
@@ -503,7 +502,9 @@ impl FeedbackApp {
             colors::BORDER
         };
         let p = m.pos_in(self.graph_view);
-        let pos = point(px(p[0]), px(p[1])) + self.pan;
+        let pos = self.screen(p);
+        let z = self.zoom;
+        let zp = move |v: f32| px(v * z);
         let targets = self.graph.params.iter().filter(|p| p.mods.iter().any(|r| r.source == id)).count()
             + self.graph.modulators.iter().filter(|o| o.mods.iter().any(|r| r.source == id)).count();
         let plot = self.plot_for(m);
@@ -539,13 +540,13 @@ impl FeedbackApp {
         let is_script = matches!(m.kind, ModKind::Script(_));
 
         let header = div()
-            .h(px(HEADER_H))
+            .h(zp(HEADER_H))
             .px_2()
             .flex()
             .items_center()
             .gap_1()
             .text_sm()
-            .child(div().size(px(8.)).rounded_full().bg(rgb(MOD_COLOR)))
+            .child(div().size(zp(8.)).rounded_full().bg(rgb(MOD_COLOR)))
             .child(
                 div()
                     .id(SharedString::from(format!("mname-{id}")))
@@ -617,7 +618,7 @@ impl FeedbackApp {
 
         let plot_el = div()
             .relative()
-            .h(px(PLOT_H))
+            .h(zp(PLOT_H))
             .mx_2()
             .rounded_sm()
             .bg(rgb(colors::BG))
@@ -649,7 +650,7 @@ impl FeedbackApp {
             .absolute()
             .left(pos.x)
             .top(pos.y)
-            .w(px(NODE_W))
+            .w(zp(NODE_W))
             .child(
                 div()
                     .rounded_md()
@@ -663,7 +664,7 @@ impl FeedbackApp {
                     .child(plot_el)
                     .children(script_outputs.iter().map(|(name, v, routed)| {
                         div()
-                            .h(px(OUT_ROW_H))
+                            .h(zp(OUT_ROW_H))
                             .px_2()
                             .flex()
                             .items_center()
@@ -672,7 +673,7 @@ impl FeedbackApp {
                             .text_xs()
                             .text_color(rgb(if *routed { MOD_COLOR } else { colors::MUTED }))
                             .child(div().child(name.clone()))
-                            .child(div().w(px(34.)).text_right().child(format!("{v:.2}")))
+                            .child(div().w(zp(34.)).text_right().child(format!("{v:.2}")))
                             .child(div().w(px(PORT / 2.0)))
                             .into_any_element()
                     }))
@@ -701,8 +702,8 @@ impl FeedbackApp {
             .children((0..script_outputs.len()).map(|k| {
                 let k = k as u8;
                 port_dot(MOD_COLOR, script_outputs[k as usize].2)
-                    .left(px(NODE_W - PORT / 2.0))
-                    .top(px(port_y(m, k) - PORT / 2.0))
+                    .left(zp(NODE_W) - px(PORT / 2.0))
+                    .top(zp(port_y(m, k)) - px(PORT / 2.0))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -726,8 +727,8 @@ impl FeedbackApp {
             .when(!is_script, |d| {
                 d.child(
                     port_dot(MOD_COLOR, targets > 0)
-                        .left(px(NODE_W - PORT / 2.0))
-                        .top(px(HEADER_H + PLOT_H / 2.0 - PORT / 2.0))
+                        .left(zp(NODE_W) - px(PORT / 2.0))
+                        .top(zp(HEADER_H + PLOT_H / 2.0) - px(PORT / 2.0))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -764,7 +765,7 @@ impl FeedbackApp {
                         .modulator(id)
                         .map(|m| {
                             let p = m.pos_in(this.graph_view);
-                            point(px(p[0]), px(p[1])) + this.pan
+                            this.screen(p)
                         })
                         .unwrap_or_default();
                     this.checkpoint();

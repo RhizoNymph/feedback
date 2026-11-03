@@ -1,0 +1,7 @@
+id = 35
+title = "Zoom follow-ups"
+phase = "10"
+priority = "low"
+why = """First version of graph zoom."""
+details = """Save zoom and pan per view with the project; render previews at the zoomed size (capped) so they stay sharp; a 'fit all' key; Ctrl+wheel vs plain wheel if cards ever need scrolling."""
+status = "open"

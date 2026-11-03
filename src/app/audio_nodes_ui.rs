@@ -351,10 +351,9 @@ impl FeedbackApp {
     }
 
     fn view_center(&self) -> [f32; 2] {
-        let b = self.graph_bounds.get();
         [
-            f32::from(b.size.width) / 2.0 - f32::from(self.pan.x) - NODE_W / 2.0,
-            f32::from(b.size.height) / 2.0 - f32::from(self.pan.y) - 60.0,
+            self.graph_centre()[0] - NODE_W / 2.0,
+            self.graph_centre()[1] - 60.0,
         ]
     }
 
@@ -413,7 +412,7 @@ impl FeedbackApp {
     pub(super) fn audio_port_pos(&self, id: NodeId, out: bool) -> Option<Point<Pixels>> {
         let n = self.graph.audio_node(id)?;
         let p = n.pos_in(self.graph_view);
-        Some(point(px(p[0] + if out { NODE_W } else { 0.0 }), px(p[1] + HEADER_H / 2.0)) + self.pan)
+        Some(self.screen([p[0] + if out { NODE_W } else { 0.0 }, p[1] + HEADER_H / 2.0]))
     }
 
     /// Which control (if any) is bound to a node parameter.
@@ -551,7 +550,9 @@ impl FeedbackApp {
     pub(super) fn render_audio_node(&self, id: NodeId, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let n = self.graph.audio_node(id).unwrap();
         let p = n.pos_in(self.graph_view);
-        let pos = point(px(p[0]), px(p[1])) + self.pan;
+        let pos = self.screen(p);
+        let z = self.zoom;
+        let zp = move |v: f32| px(v * z);
         let selected = self.selection.contains(&id);
         let native: &'static [crate::engine::ParamDesc] = match &n.kind {
             AudioKind::Native(kind) => kind.params(),
@@ -629,7 +630,7 @@ impl FeedbackApp {
             .absolute()
             .left(pos.x)
             .top(pos.y)
-            .w(px(NODE_W))
+            .w(zp(NODE_W))
             .child(
                 div()
                     .rounded_md()
@@ -641,13 +642,13 @@ impl FeedbackApp {
                     .pb_1()
                     .child(
                         div()
-                            .h(px(HEADER_H))
+                            .h(zp(HEADER_H))
                             .px_2()
                             .flex()
                             .items_center()
                             .gap_1()
                             .text_sm()
-                            .child(div().size(px(8.)).rounded_full().bg(rgb(AUDIO_COLOR)))
+                            .child(div().size(zp(8.)).rounded_full().bg(rgb(AUDIO_COLOR)))
                             .child(
                                 div()
                                     .id(SharedString::from(format!("aname-{id}")))
@@ -761,7 +762,7 @@ impl FeedbackApp {
                 d.child(
                     port_dot(AUDIO_COLOR, !n.inputs.is_empty())
                         .left(px(-PORT / 2.0))
-                        .top(px(HEADER_H / 2.0 - PORT / 2.0))
+                        .top(zp(HEADER_H / 2.0) - px(PORT / 2.0))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -797,8 +798,8 @@ impl FeedbackApp {
             })
             .child(
                 port_dot(AUDIO_COLOR, true)
-                    .left(px(NODE_W - PORT / 2.0))
-                    .top(px(HEADER_H / 2.0 - PORT / 2.0))
+                    .left(zp(NODE_W) - px(PORT / 2.0))
+                    .top(zp(HEADER_H / 2.0) - px(PORT / 2.0))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -826,7 +827,7 @@ impl FeedbackApp {
                         .audio_node(id)
                         .map(|n| {
                             let p = n.pos_in(this.graph_view);
-                            point(px(p[0]), px(p[1])) + this.pan
+                            this.screen(p)
                         })
                         .unwrap_or_default();
                     this.checkpoint();

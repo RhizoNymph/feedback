@@ -64,12 +64,33 @@ impl FeedbackApp {
             Ok((handle, view)) => {
                 self.outputs.push(Output { window: handle, view, node, size });
                 self.status = Some(match target {
-                    Some(_) => format!("{name} is fullscreen on another display (double-click it to close)").into(),
-                    None => format!("{name} is in an output window (only one display; double-click it to close)").into(),
+                    Some(_) => format!("{name} is fullscreen on another display (double-click it, or right-click OUT, to close)").into(),
+                    None => format!("{name} is in an output window (only one display; double-click it, or right-click OUT, to close)").into(),
                 });
             }
             Err(e) => self.status = Some(format!("couldn't open an output window: {e}").into()),
         }
+        self.push_scene();
+        cx.notify();
+    }
+
+    /// Right-click on OUT: closes every output window showing `node`.
+    pub(super) fn close_outputs(&mut self, node: NodeId, cx: &mut Context<Self>) {
+        let mut closed = 0;
+        self.outputs.retain(|o| {
+            if o.node != node {
+                return true;
+            }
+            let _ = o.window.update(cx, |_, window, _| window.remove_window());
+            closed += 1;
+            false
+        });
+        let name = self.graph.node(node).map_or(String::new(), |n| n.name.clone());
+        self.status = Some(match closed {
+            0 => format!("{name} isn't on another screen (click OUT to put it there)").into(),
+            1 => format!("closed {name}'s output window").into(),
+            n => format!("closed {name}'s {n} output windows").into(),
+        });
         self.push_scene();
         cx.notify();
     }

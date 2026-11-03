@@ -1,0 +1,14 @@
+id = 62
+title = "Wheel zooms the graph; right-click OUT closes a node's output windows"
+status = "accepted"
+date = "2026-11-01"
+phase = "10"
+context = """The graph could only be panned, so big patches didn't fit and small cards were hard to read; and closing an output on another screen meant finding that screen and double-clicking it."""
+decision = """The wheel over the graph zooms around the pointer, 30% to 250% (12% per notch; touchpads by pixel distance); double-click empty space returns to 100% keeping the centre. Node, modulator and audio cards are drawn at the zoom: positions and fixed sizes are multiplied by it, and rem-sized text and spacing scale through a wrapper element that lays each card out with a scaled rem size. Port dots stay the same size on screen so they're always easy to hit. New nodes go to the centre of the view. Right-click on a node's OUT closes every output window showing that node."""
+alternatives = [
+  "Scale only positions (cards keep their size and overlap when zoomed out).",
+  "Render the graph to a texture and scale it (blurry text, and every hit test needs mapping).",
+]
+consequences = """Zoom isn't saved with the project. Previews are rendered at their 100% size, so they get soft above 100%. Wheel over a card zooms too (nothing in the cards scrolls)."""
+overruled = false
+overrule_notes = ""

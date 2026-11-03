@@ -16,6 +16,7 @@ mod undo;
 mod timeline_ui;
 mod transport_ui;
 mod tweak_ui;
+mod zoom;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -170,6 +171,8 @@ pub struct FeedbackApp {
     background: Option<NodeId>,
     pane: Option<NodeId>,
     pan: Point<Pixels>,
+    /// Graph zoom (1 = 100%).
+    zoom: f32,
     drag: Option<Drag>,
     editor_width: f32,
     pane_width: f32,
@@ -338,6 +341,7 @@ impl FeedbackApp {
             background: None,
             pane: None,
             pan: point(px(0.), px(0.)),
+            zoom: 1.0,
             drag: None,
             editor_width: EDITOR_W,
             pane_width: PANE_W,
@@ -493,7 +497,8 @@ impl FeedbackApp {
         let audio_view = self.graph_view == GraphView::Audio;
         let size = self.graph_bounds.get().size;
         let (w, h) = (f32::from(size.width), f32::from(size.height));
-        let node_h = HEADER_H + self.preview_height();
+        let z = self.zoom;
+        let node_h = (HEADER_H + self.preview_height()) * z;
         let (px_, py_) = (f32::from(self.pan.x), f32::from(self.pan.y));
         let mut visible: HashSet<NodeId> = self
             .graph
@@ -504,8 +509,8 @@ impl FeedbackApp {
                     return false;
                 }
                 let p = n.pos_in(self.graph_view);
-                let (x, y) = (p[0] + px_, p[1] + py_);
-                x < w && x + NODE_W > 0.0 && y < h && y + node_h > 0.0
+                let (x, y) = (p[0] * z + px_, p[1] * z + py_);
+                x < w && x + NODE_W * z > 0.0 && y < h && y + node_h > 0.0
             })
             .map(|n| n.id)
             .collect();
@@ -624,10 +629,9 @@ impl FeedbackApp {
 
     fn add_node(&mut self, _: &AddNode, window: &mut Window, cx: &mut Context<Self>) {
         self.checkpoint();
-        let bounds = self.graph_bounds.get();
         let center = point(
-            f32::from(bounds.size.width) / 2.0 - f32::from(self.pan.x) - NODE_W / 2.0,
-            f32::from(bounds.size.height) / 2.0 - f32::from(self.pan.y) - 80.0,
+            self.graph_centre()[0] - NODE_W / 2.0,
+            self.graph_centre()[1] - 80.0,
         );
         let id = self.graph.add_node("glsl", self.free_spot([center.x, center.y]), shaders::NEW_NODE);
         // Feed it from whatever is selected, the usual next step in a chain.
@@ -772,7 +776,7 @@ impl FeedbackApp {
             Some(i) => (0.0, HEADER_H + ph * (i + 1) as f32 / (node.port_count() + 1) as f32),
         };
         let p = node.pos_in(self.graph_view);
-        Some(point(px(p[0] + x), px(p[1] + y)) + self.pan)
+        Some(self.screen([p[0] + x, p[1] + y]))
     }
 
     fn local(&self, window_pos: Point<Pixels>) -> Point<Pixels> {
@@ -781,6 +785,11 @@ impl FeedbackApp {
 
     fn on_drag_move(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let local = self.local(position);
+        let (zoom, pan) = (self.zoom, self.pan);
+        let unscreen = move |p: Point<Pixels>| {
+            let q = p - pan;
+            [f32::from(q.x) / zoom, f32::from(q.y) / zoom]
+        };
         match &mut self.drag {
             None | Some(Drag::Tweak) => return,
             Some(Drag::Pan { last }) => {
@@ -789,10 +798,10 @@ impl FeedbackApp {
                 self.pan = self.pan + delta;
             }
             Some(Drag::Node { id, grab }) => {
-                let pos = local - *grab - self.pan;
+                let pos = unscreen(local - *grab);
                 let id = *id;
                 if let Some(node) = self.graph.node_mut(id) {
-                    node.set_pos_in(self.graph_view, [f32::from(pos.x), f32::from(pos.y)]);
+                    node.set_pos_in(self.graph_view, pos);
                 }
             }
             Some(Drag::Wire { mouse, .. }) => *mouse = local,
@@ -815,10 +824,10 @@ impl FeedbackApp {
                 self.push_scene();
             }
             Some(Drag::ModNode { id, grab }) => {
-                let pos = local - *grab - self.pan;
+                let pos = unscreen(local - *grab);
                 let id = *id;
                 if let Some(m) = self.graph.modulator_mut(id) {
-                    m.set_pos_in(self.graph_view, [f32::from(pos.x), f32::from(pos.y)]);
+                    m.set_pos_in(self.graph_view, pos);
                 }
             }
             Some(Drag::ModWire { mouse, .. }) => *mouse = position,
@@ -841,11 +850,11 @@ impl FeedbackApp {
                 self.push_scene();
             }
             Some(Drag::AudioNode { id, grab }) => {
-                let pos = local - *grab - self.pan;
+                let pos = unscreen(local - *grab);
                 let id = *id;
                 let view = self.graph_view;
                 if let Some(n) = self.graph.audio_node_mut(id) {
-                    n.set_pos_in(view, [f32::from(pos.x), f32::from(pos.y)]);
+                    n.set_pos_in(view, pos);
                 }
             }
             Some(Drag::AudioWire { mouse, .. }) => *mouse = local,
@@ -1074,7 +1083,9 @@ impl FeedbackApp {
             colors::BORDER
         };
         let p = node.pos_in(self.graph_view);
-        let pos = point(px(p[0]), px(p[1])) + self.pan;
+        let pos = self.screen(p);
+        let z = self.zoom;
+        let zp = move |v: f32| px(v * z);
         let ports = node.port_count();
         let inputs = node.inputs;
 
@@ -1110,18 +1121,27 @@ impl FeedbackApp {
                         cx.notify();
                     }),
                 )
+                .when(matches!(tooltip_slot, ViewSlot::Output(_)), |d| {
+                    d.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.close_outputs(id, cx);
+                        }),
+                    )
+                })
         };
 
         let preview = match self.previews.get(&id) {
-            Some(image) => img(image.clone()).w(px(NODE_W)).h(px(ph)).into_any_element(),
-            None => div().w(px(NODE_W)).h(px(ph)).bg(rgb(0x000000)).into_any_element(),
+            Some(image) => img(image.clone()).w(zp(NODE_W)).h(zp(ph)).into_any_element(),
+            None => div().w(zp(NODE_W)).h(zp(ph)).bg(rgb(0x000000)).into_any_element(),
         };
 
         div()
             .absolute()
             .left(pos.x)
             .top(pos.y)
-            .w(px(NODE_W))
+            .w(zp(NODE_W))
             .child(
                 div()
                     .rounded_md()
@@ -1132,7 +1152,7 @@ impl FeedbackApp {
                     .shadow_md()
                     .child(
                         div()
-                            .h(px(HEADER_H))
+                            .h(zp(HEADER_H))
                             .px_2()
                             .flex()
                             .items_center()
@@ -1171,7 +1191,7 @@ impl FeedbackApp {
                 let connected = inputs[i];
                 port_dot(colors::PORT_IN, connected.is_some())
                     .left(px(-PORT / 2.0))
-                    .top(px(y))
+                    .top(zp(y + PORT / 2.0) - px(PORT / 2.0))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -1201,8 +1221,8 @@ impl FeedbackApp {
             // Output on the right edge.
             .child(
                 port_dot(colors::PORT_OUT, true)
-                    .left(px(NODE_W - PORT / 2.0))
-                    .top(px(HEADER_H + ph / 2.0 - PORT / 2.0))
+                    .left(zp(NODE_W) - px(PORT / 2.0))
+                    .top(zp(HEADER_H + ph / 2.0) - px(PORT / 2.0))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -1234,10 +1254,7 @@ impl FeedbackApp {
                     let node_pos = this
                         .graph
                         .node(id)
-                        .map(|n| {
-                            let p = n.pos_in(this.graph_view);
-                            point(px(p[0]), px(p[1])) + this.pan
-                        })
+                        .map(|n| this.screen(n.pos_in(this.graph_view)))
                         .unwrap_or_default();
                     this.checkpoint();
                     this.drag = Some(Drag::Node { id, grab: local - node_pos });
@@ -1279,7 +1296,7 @@ impl FeedbackApp {
         for m in self.graph.modulators.iter().filter(|_| show_audio) {
             if let Some(a) = m.source.and_then(|s| self.audio_port_pos(s, true)) {
                 let p = m.pos_in(self.graph_view);
-                audio_wires.push((a, point(px(p[0]), px(p[1] + HEADER_H / 2.0)) + self.pan));
+                audio_wires.push((a, self.screen([p[0], p[1] + HEADER_H / 2.0])));
             }
         }
         if let Some(Drag::AudioWire { from, mouse }) = &self.drag {
@@ -1353,9 +1370,10 @@ impl FeedbackApp {
                 .absolute()
                 .size_full(),
             )
-            .children(node_ids.into_iter().map(|id| self.render_node(id, cx)))
-            .children(audio_ids.into_iter().map(|id| self.render_audio_node(id, cx)))
-            .children(mod_ids.into_iter().map(|id| self.render_modulator(id, cx)))
+            .children(node_ids.into_iter().map(|id| zoom::zoomed(self.render_node(id, cx), self.zoom)))
+            .children(audio_ids.into_iter().map(|id| zoom::zoomed(self.render_audio_node(id, cx), self.zoom)))
+            .children(mod_ids.into_iter().map(|id| zoom::zoomed(self.render_modulator(id, cx), self.zoom)))
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| this.wheel_zoom(ev, cx)))
             .child(self.render_view_chips(cx))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1367,6 +1385,10 @@ impl FeedbackApp {
                         this.set_mouse(ViewSlot::Background, ev.position, true);
                         this.push_scene();
                         cx.notify();
+                        return;
+                    }
+                    if ev.click_count >= 2 && this.zoom != 1.0 {
+                        this.reset_zoom(cx);
                         return;
                     }
                     if !(ev.modifiers.control || ev.modifiers.shift) {
@@ -1387,7 +1409,7 @@ impl FeedbackApp {
                     .child(if self.graph_view == GraphView::Audio {
                         "AUDIO view: instruments and effects (add them from the library); modulators show in every view"
                     } else {
-                        "drag empty space to pan · alt-drag: iMouse on the background · ctrl-click to multi-select · drag ● output → ● input to wire · wiring a node into itself reads its last frame · drag a modulator's output onto a control · ctrl+Z undo"
+                        "drag empty space to pan · wheel zooms · alt-drag: iMouse on the background · ctrl-click to multi-select · drag ● output → ● input to wire · wiring a node into itself reads its last frame · drag a modulator's output onto a control · ctrl+Z undo"
                     }),
             )
     }

@@ -16,6 +16,8 @@ cargo run --release -- [project-dir]   # defaults to the current directory
 - **Wiring:** drag from an orange output to a green input. Grab a connected input to move or
   remove its wire. Wiring a node into itself (or any cycle) reads the previous frame, so that
   is how you build feedback loops.
+- **Zoom:** the mouse wheel over the graph zooms around the pointer (30% to 250%);
+  double-click empty space to go back to 100%.
 - **Resizing:** drag the left edge of the editor or the pane.
 - **Ctrl+N** adds a node fed by the selected one, **Ctrl+P** plays/stops the transport,
   **Ctrl+Shift+P** restarts it, **Ctrl+Delete** deletes the selected node (or selected
@@ -335,7 +337,8 @@ instruments and effects placed in the graph.
 
 - **OUT** on a node header opens an output window showing that node. It goes fullscreen on
   another display when there is one, otherwise it opens as a window. Open as many as you like;
-  double-click one to close it.
+  double-click one to close it, or **right-click OUT** to close every output window showing
+  that node.
 - **NDI** on a node header publishes it as an NDI source (`feedback · <node>`) for Resolume,
   OBS and others. This needs an NDI runtime installed (NDI Tools, or apps like TouchDesigner
   that include it).

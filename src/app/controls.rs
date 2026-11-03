@@ -53,10 +53,9 @@ impl FeedbackApp {
         let id = self.graph.add_param(kind, scope);
         // An audio band control comes with its band modulator; put that where it's visible.
         if let Some(source) = self.graph.param(id).and_then(|p| p.mods.first()).map(|r| r.source) {
-            let b = self.graph_bounds.get();
             let pos = [
-                f32::from(b.size.width) / 2.0 - f32::from(self.pan.x) - NODE_W / 2.0,
-                f32::from(b.size.height) / 2.0 - f32::from(self.pan.y),
+                self.graph_centre()[0] - NODE_W / 2.0,
+                self.graph_centre()[1],
             ];
             if let Some(m) = self.graph.modulator_mut(source) {
                 m.pos = pos;
