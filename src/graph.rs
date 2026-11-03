@@ -188,6 +188,20 @@ pub struct Param {
     /// Audio node parameters this control drives (with its normalised, modulated value).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audio: Vec<AudioBinding>,
+    /// Script knobs this control drives.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<ScriptBinding>,
+}
+
+/// A control driving a script's knob (`uniform float`): the knob follows the control's
+/// position, mapped into the knob's own range, plus the control's modulation.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct ScriptBinding {
+    pub script: NodeId,
+    pub uniform: String,
+    /// Which axis of the control (an XY pad has two).
+    #[serde(default)]
+    pub axis: usize,
 }
 
 /// A control driving one parameter of an audio node.
@@ -293,6 +307,30 @@ impl Param {
 }
 
 /// A usable GLSL identifier that can't collide with built-ins or our own prelude names.
+/// `source` with every whole-word `old` (not a field like `v.old`) replaced by `new`.
+pub fn rename_identifier(source: &str, old: &str, new: &str) -> String {
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(source.len());
+    let mut last = 0;
+    for (i, _) in source.match_indices(old) {
+        let before = source[..i].chars().next_back();
+        let after = source[i + old.len()..].chars().next();
+        if before.is_some_and(|c| is_ident(c) || c == '.') || after.is_some_and(is_ident) {
+            continue;
+        }
+        out.push_str(&source[last..i]);
+        out.push_str(new);
+        last = i + old.len();
+    }
+    out.push_str(&source[last..]);
+    out
+}
+
+/// A float as a GLSL literal (`2.0`, not `2`).
+fn glsl_float(v: f32) -> String {
+    if v.fract() == 0.0 && v.abs() < 1e7 { format!("{v:.1}") } else { format!("{v}") }
+}
+
 pub fn valid_param_name(name: &str) -> bool {
     let mut chars = name.chars();
     let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
@@ -418,6 +456,7 @@ impl Graph {
             band: band.map(|(_, b)| b),
             mods: Vec::new(),
             audio: Vec::new(),
+            scripts: Vec::new(),
         });
         self.migrate_audio_param(id);
         id
@@ -562,6 +601,124 @@ impl Graph {
         let mut midi = std::mem::take(&mut self.midi);
         midi.retain_valid(self);
         self.midi = midi;
+    }
+
+    /// The control axis bound to a script's knob, if any.
+    pub fn script_control(&self, script: NodeId, uniform: &str) -> Option<(&Param, usize)> {
+        self.params.iter().find_map(|p| {
+            p.scripts.iter().find(|b| b.script == script && b.uniform == uniform).map(|b| (p, b.axis))
+        })
+    }
+
+    /// Copies bound controls into their scripts' knob values, so the script's card, the saved
+    /// project and the audio engine agree.
+    pub fn sync_script_knobs(&mut self) {
+        let sets: Vec<(NodeId, String, f32)> = self
+            .params
+            .iter()
+            .flat_map(|p| p.scripts.iter().map(move |b| (b.script, b.uniform.clone(), p.normalized(b.axis))))
+            .collect();
+        for (script, name, t) in sets {
+            let Some(ModKind::Script(s)) = self.modulator_mut(script).map(|m| &mut m.kind) else { continue };
+            let Some(u) = s.interface().0.into_iter().find(|u| u.name == name) else { continue };
+            let v = u.min + (u.max - u.min) * t;
+            if s.value(&u) != v {
+                s.set_value(&name, v);
+            }
+        }
+    }
+
+    /// A script knob was moved on the script's card: move the control bound to it too.
+    pub fn script_knob_moved(&mut self, script: NodeId, uniform: &str, v: f32) {
+        let Some(ModKind::Script(s)) = self.modulator(script).map(|m| &m.kind) else { return };
+        let Some(u) = s.interface().0.into_iter().find(|u| u.name == uniform) else { return };
+        let t = if u.max == u.min { 0.0 } else { (v - u.min) / (u.max - u.min) };
+        for p in &mut self.params {
+            let axes: Vec<usize> =
+                p.scripts.iter().filter(|b| b.script == script && b.uniform == uniform).map(|b| b.axis).collect();
+            for axis in axes {
+                p.set_normalized(axis, t);
+            }
+        }
+    }
+
+    /// Two knobs or sliders become one XY pad (x from `a`, y from `b`), taking over their
+    /// modulation, MIDI mappings and script knobs; shaders that read them read the pad's
+    /// components instead. Returns the pad.
+    pub fn combine_xy(&mut self, a: ParamId, b: ParamId) -> Result<ParamId, String> {
+        let pa = self.param(a).cloned().ok_or("that control is gone")?;
+        let pb = self.param(b).cloned().ok_or("that control is gone")?;
+        if a == b {
+            return Err("pick two different controls".into());
+        }
+        for p in [&pa, &pb] {
+            if !matches!(p.kind, ControlKind::Knob | ControlKind::Slider) {
+                return Err(format!("`{}` isn't a knob or slider", p.name));
+            }
+            if !p.audio.is_empty() {
+                return Err(format!("`{}` drives an audio node parameter, which an XY pad can't yet", p.name));
+            }
+        }
+        // Same range: the pad uses it and shaders read `pad.x`. Different ranges: the pad
+        // goes 0..1 and shaders read `mix(min, max, pad.x)`, so values stay exactly as they were.
+        let same = pa.min == pb.min && pa.max == pb.max;
+        let mut name = format!("{}_{}", pa.name, pb.name);
+        let mut n = 2;
+        while self.params.iter().any(|p| p.name == name) {
+            name = format!("{}_{}{n}", pa.name, pb.name);
+            n += 1;
+        }
+        let scope = match (&pa.scope, &pb.scope) {
+            (Scope::Nodes(x), Scope::Nodes(y)) => {
+                let mut ids = x.clone();
+                ids.extend(y.iter().filter(|id| !x.contains(id)));
+                Scope::Nodes(ids)
+            }
+            _ => Scope::All,
+        };
+        let id = self.add_param(ControlKind::XyPad, scope);
+        let unit = |q: &Param, v: f32| if same { v } else if q.max == q.min { 0.0 } else { (v - q.min) / (q.max - q.min) };
+        let axis = |routes: &[ModRoute], axis: usize| routes.iter().map(move |r| ModRoute { axis, ..r.clone() }).collect::<Vec<_>>();
+        {
+            let p = self.param_mut(id).unwrap();
+            p.name = name.clone();
+            (p.min, p.max) = if same { (pa.min, pa.max) } else { (0.0, 1.0) };
+            p.value = [unit(&pa, pa.value[0]), unit(&pb, pb.value[0])];
+            p.default = [unit(&pa, pa.default[0]), unit(&pb, pb.default[0])];
+            p.mods = axis(&pa.mods, 0);
+            p.mods.extend(axis(&pb.mods, 1));
+            p.scripts = pa.scripts.iter().map(|s| ScriptBinding { axis: 0, ..s.clone() }).collect();
+            p.scripts.extend(pb.scripts.iter().map(|s| ScriptBinding { axis: 1, ..s.clone() }));
+        }
+        let read = |q: &Param, c: &str| {
+            if same { format!("{name}.{c}") } else { format!("mix({}, {}, {name}.{c})", glsl_float(q.min), glsl_float(q.max)) }
+        };
+        for node in &mut self.nodes {
+            let mut src = node.source.to_string();
+            if pa.applies_to(node.id) {
+                src = rename_identifier(&src, &pa.name, &read(&pa, "x"));
+            }
+            if pb.applies_to(node.id) {
+                src = rename_identifier(&src, &pb.name, &read(&pb, "y"));
+            }
+            if *node.source != src {
+                node.set_source(src);
+            }
+        }
+        for m in &mut self.midi.mappings {
+            if let crate::mapping::Target::Param { id: t, axis: 0 } = m.target {
+                if t == a || t == b {
+                    m.target = crate::mapping::Target::Param { id, axis: usize::from(t == b) };
+                }
+            }
+        }
+        // The pad takes the first control's place in the bar.
+        let at = self.params.iter().position(|p| p.id == a).unwrap();
+        let pad = self.params.pop().unwrap();
+        self.params.insert(at, pad);
+        self.remove_param(a);
+        self.remove_param(b);
+        Ok(id)
     }
 
     pub fn remove_param(&mut self, id: ParamId) {
@@ -865,6 +1022,76 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn knob(g: &mut Graph, name: &str, value: f32, range: [f32; 2], scope: Scope) -> ParamId {
+        let id = g.add_param(ControlKind::Knob, scope);
+        let p = g.param_mut(id).unwrap();
+        p.name = name.into();
+        (p.value, p.default, p.min, p.max) = ([value, 0.0], [value, 0.0], range[0], range[1]);
+        id
+    }
+
+    #[test]
+    fn knobs_combine_into_an_xy_pad() {
+        let mut g = Graph::default();
+        let n = g.add_node("a", [0.0, 0.0], "void mainImage(out vec4 c, vec2 p) { c = vec4(speed, speedy, v.size, size); }");
+        let lfo = g.add_modulator(ModKind::new(0), [0.0, 0.0]);
+        let speed = knob(&mut g, "speed", 0.5, [0.0, 1.0], Scope::Nodes(vec![n]));
+        let size = knob(&mut g, "size", 3.0, [2.0, 4.0], Scope::Nodes(vec![n]));
+        let other = knob(&mut g, "other", 0.1, [0.0, 1.0], Scope::All);
+        g.param_mut(size).unwrap().mods.push(ModRoute::new(lfo, 0.5, 0));
+        g.midi.add(crate::mapping::Mapping {
+            id: 0,
+            device: "d".into(),
+            any_device: true,
+            channel: 0,
+            source: crate::mapping::Source::Cc(1),
+            target: crate::mapping::Target::Param { id: size, axis: 0 },
+            mode: crate::mapping::Mode::Absolute,
+            steps: 128,
+            range: [0.0, 1.0],
+            takeover: crate::mapping::Takeover::Jump,
+            velocity: false,
+            led: None,
+        });
+        let pad = g.combine_xy(speed, size).unwrap();
+        let p = g.param(pad).unwrap();
+        assert_eq!((p.kind, p.name.as_str()), (ControlKind::XyPad, "speed_size"));
+        // Different ranges: a 0..1 pad, read back through mix().
+        assert_eq!((p.min, p.max, p.value), (0.0, 1.0, [0.5, 0.5]));
+        assert_eq!(p.mods[0].axis, 1);
+        assert_eq!(
+            *g.node(n).unwrap().source,
+            "void mainImage(out vec4 c, vec2 p) { c = vec4(mix(0.0, 1.0, speed_size.x), speedy, v.size, mix(2.0, 4.0, speed_size.y)); }"
+        );
+        assert_eq!(g.midi.mappings[0].target, crate::mapping::Target::Param { id: pad, axis: 1 });
+        assert_eq!(g.params.iter().map(|p| p.id).collect::<Vec<_>>(), vec![pad, other]);
+        assert!(g.combine_xy(pad, other).is_err(), "pads don't combine");
+    }
+
+    #[test]
+    fn controls_drive_script_knobs() {
+        let mut g = Graph::default();
+        let s = crate::modulation::Script::new(
+            std::path::PathBuf::new(),
+            "uniform float rate; // 2..4 = 3
+out float y;
+void update(float dt) { y = rate; }
+",
+        );
+        let m = g.add_modulator(ModKind::Script(s), [0.0, 0.0]);
+        let k = knob(&mut g, "rate", 0.75, [0.0, 1.0], Scope::Nodes(Vec::new()));
+        g.param_mut(k).unwrap().scripts.push(ScriptBinding { script: m, uniform: "rate".into(), axis: 0 });
+        g.sync_script_knobs();
+        let value = |g: &Graph| {
+            let ModKind::Script(s) = &g.modulator(m).unwrap().kind else { unreachable!() };
+            s.value(&s.interface().0[0])
+        };
+        assert_eq!(value(&g), 3.5);
+        // Moving the knob on the script's card moves the control.
+        g.script_knob_moved(m, "rate", 2.5);
+        assert_eq!(g.param(k).unwrap().value[0], 0.25);
+    }
 
     #[test]
     fn views_keep_their_own_layout() {

@@ -178,6 +178,15 @@ pub enum Target {
     Cue(usize),
     /// Start/stop recording a take.
     Record,
+    /// Encoder `n` of the bank: the n-th control in the current page of eight (the control
+    /// bar's order; an XY pad takes two). Paging moves every bank mapping together.
+    Bank(usize),
+    /// The button under encoder `n`: presses a button or toggle, resets anything else.
+    BankButton(usize),
+    /// Touching encoder `n` (Push encoders are touch-sensitive): highlights its control.
+    BankTouch(usize),
+    /// The next or previous page of eight.
+    BankPage { next: bool },
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -253,10 +262,15 @@ impl MidiMap {
     pub fn add(&mut self, mut m: Mapping) -> u64 {
         m.id = self.next_id;
         self.next_id += 1;
-        // One mapping per physical control and target: relearning replaces.
+        // One mapping per physical control and target: relearning replaces. Bank targets
+        // can have one per device (Push and another controller paging together).
+        let shared = matches!(
+            m.target,
+            Target::Bank(_) | Target::BankButton(_) | Target::BankTouch(_) | Target::BankPage { .. }
+        );
         self.mappings.retain(|o| {
             !(o.device == m.device && o.channel == m.channel && o.source == m.source)
-                && o.target != m.target
+                && (o.target != m.target || (shared && o.device != m.device))
         });
         let id = m.id;
         self.mappings.push(m);
@@ -303,6 +317,8 @@ pub enum Action {
     Scene(usize),
     Cue(usize),
     Record,
+    BankPage(i32),
+    BankTouch { slot: usize, down: bool },
 }
 
 #[derive(Clone, Copy, Default)]
@@ -323,6 +339,9 @@ pub struct Engine {
     held: HashMap<u64, bool>,
     /// A "fine" button is held.
     pub fine: bool,
+    /// What bank encoders drive right now: the current page's controls (`Target::Param`s),
+    /// set by the app before each message.
+    pub bank: Vec<Target>,
 }
 
 impl Engine {
@@ -380,6 +399,52 @@ impl Engine {
         };
 
         match m.target {
+            Target::Bank(slot) => {
+                let Some(&target @ Target::Param { id, .. }) = self.bank.get(slot) else { return };
+                let Some(p) = graph.param(id) else { return };
+                match (p.kind, &input) {
+                    // An encoder turns a toggle on (right) or off (left).
+                    (ControlKind::Toggle, Input::Rel(d)) => {
+                        if (*d > 0) != (p.value[0] > 0.5) && *d != 0 {
+                            out.push(Action::Press { id, down: true });
+                        }
+                    }
+                    (ControlKind::Button, Input::Rel(_)) => {}
+                    _ => {
+                        let resolved = Mapping { target, ..m.clone() };
+                        self.apply(&resolved, graph, device, msg, out);
+                    }
+                }
+            }
+            Target::BankButton(slot) => {
+                let Some(down) = pressed(&mut self.held, &input) else { return };
+                let Some(&Target::Param { id, axis }) = self.bank.get(slot) else { return };
+                let Some(p) = graph.param(id) else { return };
+                match p.kind {
+                    ControlKind::Button | ControlKind::Toggle => out.push(Action::Press { id, down }),
+                    _ if down => {
+                        let t = if p.max == p.min { 0.0 } else { (p.default[axis] - p.min) / (p.max - p.min) };
+                        out.push(Action::Param { id, axis, t: t.clamp(0.0, 1.0) });
+                    }
+                    _ => {}
+                }
+            }
+            Target::BankTouch(slot) => {
+                if let Some(down) = pressed(&mut self.held, &input) {
+                    out.push(Action::BankTouch { slot, down });
+                }
+            }
+            Target::BankPage { next } => {
+                let step = if next { 1 } else { -1 };
+                match input {
+                    Input::Rel(d) if d != 0 => out.push(Action::BankPage(d.signum())),
+                    _ => {
+                        if pressed(&mut self.held, &input) == Some(true) {
+                            out.push(Action::BankPage(step));
+                        }
+                    }
+                }
+            }
             Target::Param { id, axis } => {
                 let Some(p) = graph.param(id) else { return };
                 match p.kind {
@@ -493,6 +558,9 @@ pub struct FeedbackState<'a> {
     pub snapshots: &'a [bool],
     pub fine: bool,
     pub audio_playing: bool,
+    /// The bank's current page of targets, and (page, pages).
+    pub bank: &'a [Target],
+    pub page: (usize, usize),
 }
 
 /// The raw MIDI message that shows a mapping's current state on the hardware, if it has one.
@@ -523,6 +591,16 @@ pub fn feedback(m: &Mapping, s: &FeedbackState) -> Option<[u8; 3]> {
         Target::Snapshot { store: true, .. } => on,
         Target::Fine => switch(s.fine),
         Target::Audio(AudioAction::PlayPause) => switch(s.audio_playing),
+        // Lit while there's a page to go to.
+        Target::BankPage { next } => switch(if next { s.page.0 + 1 < s.page.1 } else { s.page.0 > 0 }),
+        // Dark when nothing's there; lit (on) for a toggle that's on.
+        Target::BankButton(slot) => match s.bank.get(slot) {
+            Some(Target::Param { id, .. }) => {
+                let p = s.graph.param(*id)?;
+                switch(matches!(p.kind, ControlKind::Toggle | ControlKind::Button) && p.value[0] > 0.5)
+            }
+            _ => 0,
+        },
         _ => return None,
     };
     let ch = m.channel & 0x0f;
@@ -774,12 +852,35 @@ mod tests {
         let (mut g, id) = graph_with(ControlKind::Slider);
         g.param_mut(id).unwrap().value = [1.0, 0.0];
         let map = map_to(Target::Param { id, axis: 0 }, Source::Cc(7), Mode::Absolute);
-        let s = FeedbackState { graph: &g, playing: true, background: None, snapshots: &[], fine: false, audio_playing: false };
+        let s = FeedbackState { graph: &g, playing: true, background: None, snapshots: &[], fine: false, audio_playing: false, bank: &[], page: (0, 1) };
         assert_eq!(feedback(&map.mappings[0], &s), Some([0xb0, 7, 127]));
         let mut play = map_to(Target::Transport(TransportAction::PlayStop), Source::Note(85), Mode::Absolute);
         play.mappings[0].led = Some([1, 122]);
         assert_eq!(feedback(&play.mappings[0], &s), Some([0x90, 85, 122]));
         let rel = map_to(Target::Param { id, axis: 0 }, Source::Cc(7), Mode::Relative(Encoding::TwosComplement));
         assert_eq!(feedback(&rel.mappings[0], &s), None);
+    }
+
+    #[test]
+    fn bank_encoders_follow_the_page() {
+        let mut g = Graph::default();
+        let a = g.add_param(ControlKind::Slider, Scope::All);
+        let b = g.add_param(ControlKind::Toggle, Scope::All);
+        let map = map_to(Target::Bank(0), Source::Cc(71), Mode::Relative(Encoding::TwosComplement));
+        let mut e = Engine { bank: vec![Target::Param { id: a, axis: 0 }], ..Default::default() };
+        let out = e.process(&map, &g, "dev", &cc(71, 1));
+        assert!(matches!(out[..], [Action::Param { id, axis: 0, .. }] if id == a));
+        // Next page: the same encoder now drives the toggle; turning right switches it on.
+        e.bank = vec![Target::Param { id: b, axis: 0 }];
+        let out = e.process(&map, &g, "dev", &cc(71, 1));
+        assert_eq!(out, vec![Action::Press { id: b, down: true }]);
+        // Already off: turning left does nothing.
+        assert!(e.process(&map, &g, "dev", &cc(71, 127)).is_empty());
+        // Nothing in that slot.
+        e.bank.clear();
+        assert!(e.process(&map, &g, "dev", &cc(71, 1)).is_empty());
+        let page = map_to(Target::BankPage { next: true }, Source::Cc(63), Mode::Absolute);
+        assert_eq!(e.process(&page, &g, "dev", &cc(63, 127)), vec![Action::BankPage(1)]);
+        assert!(e.process(&page, &g, "dev", &cc(63, 0)).is_empty());
     }
 }

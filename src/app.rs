@@ -188,8 +188,14 @@ pub struct FeedbackApp {
     show_midi: bool,
     show_perform: bool,
     perform: perform_ui::PerformState,
-    /// Control bar wraps onto extra rows instead of scrolling sideways.
+    /// The control bar grows to two rows (scrolling vertically past that), or stays at one.
     bar_expanded: bool,
+    bar_scroll: ScrollHandle,
+    /// The page of eight controls bank encoders (Push) drive, and the encoder being touched.
+    push_page: usize,
+    push_touch: Option<usize>,
+    /// Controls shift-clicked in the bar (to combine two into an XY pad).
+    bar_selection: Vec<ParamId>,
     /// Shadertoy iMouse, sent with the scene.
     mouse: [f32; 4],
     /// Graph snapshots for undo/redo.
@@ -349,7 +355,11 @@ impl FeedbackApp {
             outputs: Vec::new(),
             history: Default::default(),
             mouse: [0.0; 4],
-            bar_expanded: false,
+            bar_expanded: true,
+            bar_scroll: ScrollHandle::new(),
+            push_page: 0,
+            push_touch: None,
+            bar_selection: Vec::new(),
             rename: None,
             ndi: Vec::new(),
             timeline_bounds: Rc::default(),
@@ -1006,12 +1016,28 @@ impl FeedbackApp {
                         this.add_control(kind, window, cx)
                     }))
             }))
+            .when(self.bar_selection.len() == 2, |d| {
+                d.child(
+                    Button::new("make-xy")
+                        .small()
+                        .label("make XY pad")
+                        .tooltip("Combine the two shift-clicked controls into one XY pad (first is x)")
+                        .on_click(cx.listener(|this, _, window, cx| this.combine_picked(window, cx))),
+                )
+            })
             .child(
                 Button::new("bar-rows")
                     .small()
                     .ghost()
-                    .label(if self.bar_expanded { "controls: rows" } else { "controls: strip" })
-                    .tooltip("Wrap the control bar onto several rows, or keep one scrolling strip")
+                    .label({
+                        let (needed, shown) = self.bar_rows();
+                        match (self.bar_expanded, needed > shown) {
+                            (true, false) => "controls: 2 rows".to_string(),
+                            (false, false) => "controls: 1 row".to_string(),
+                            (_, true) => format!("controls: {shown} of {needed} rows ↕"),
+                        }
+                    })
+                    .tooltip("Let the control bar grow to two rows, or keep it to one. Scroll over it for the rest")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.bar_expanded = !this.bar_expanded;
                         cx.notify();

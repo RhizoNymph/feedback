@@ -1,0 +1,15 @@
+id = 60
+title = "Control bar wraps to two rows; Push encoders page through the controls"
+status = "accepted"
+date = "2026-11-01"
+phase = "10"
+context = """The control bar scrolled sideways, so with more than a handful of controls most were out of sight, and Map Push 2 pinned encoders 1-8 to the first eight controls for good."""
+decision = """The bar wraps its cards and grows to two rows, scrolling vertically past that (the toolbar toggle keeps it to one row; its label says when rows are hidden). New mapping targets make a bank: Bank(n) is the n-th control in the current page of eight, in bar order (an XY pad takes two slots; Audio-band controls are skipped); BankButton(n) presses a button or toggle and resets anything else to its default; BankTouch(n) highlights a card; BankPage next/previous moves the page. Map Push 2 now maps encoders 1-8 (CC 71-78) to the bank, encoder touches (notes 0-7) to touch, the buttons under the display (CC 20-27) to bank buttons and Page left/right (CC 62/63) to paging, with LEDs lit while there's a page to go to. Cards on the encoders show E1..E8; clicking a card's E chip puts its page on Push; paging scrolls the bar to it and the Push display title shows the page. Encoders turn toggles on (right) and off (left). Bank targets are also in the MIDI panel's learn list, so other controllers (Arturia) can page the same bank; one mapping per device per bank slot."""
+alternatives = [
+  "Pin encoders to controls as before and remap by hand (what there was; it stops at eight).",
+  "Pages that follow the bar's rows (rows change with window width, so encoder numbers would move).",
+  "A horizontal strip with paging arrows (the user asked for rows and vertical scrolling).",
+]
+consequences = """Encoders follow whichever page is current, so reordering controls changes what each encoder drives. Projects mapped with the old Map Push 2 keep their fixed encoders until it's clicked again. Not tried on hardware here (no Push connected): the engine is unit-tested and the display/LED messages follow Ableton's published Push 2 MIDI spec."""
+overruled = false
+overrule_notes = ""

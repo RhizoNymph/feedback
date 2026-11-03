@@ -342,8 +342,16 @@ impl ModProgram {
         for (i, m) in mods.iter().enumerate() {
             let ModKind::Script(s) = &m.kind else { continue };
             let (uniforms, outputs) = s.interface();
-            let knobs = uniforms.iter().map(|u| ((s.value(u) - u.min) / (u.max - u.min), u.min, u.max)).collect();
-            let routes = routes(&m.mods, &flat).into_iter().filter(|r| r.2 < uniforms.len()).collect();
+            let mut knobs: Vec<(f32, f32, f32)> =
+                uniforms.iter().map(|u| ((s.value(u) - u.min) / (u.max - u.min), u.min, u.max)).collect();
+            let mut routes: Vec<Route> = routes(&m.mods, &flat).into_iter().filter(|r| r.2 < uniforms.len()).collect();
+            // Knobs driven by a control in the bar follow it, modulation included.
+            for (k, u) in uniforms.iter().enumerate() {
+                if let Some((p, axis)) = graph.script_control(m.id, &u.name) {
+                    knobs[k].0 = p.normalized(axis);
+                    routes.extend(self::routes(&p.mods, &flat).into_iter().filter(|r| r.2 == axis).map(|(s, d, _)| (s, d, k)));
+                }
+            }
             script_of[i] = Some(scripts.len());
             scripts.push(ScriptSlot {
                 id: m.id,

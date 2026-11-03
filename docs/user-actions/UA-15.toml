@@ -1,0 +1,16 @@
+id = 15
+title = "Try the two-row bar, Push paging, script knobs and XY pads"
+phase = "10"
+blocking = false
+why = """Needs a Push 2 and your sense of the layout."""
+steps = [
+  "Rebuild. Add controls until the bar has three rows: it should stop at two and scroll with the wheel.",
+  "Quit Live, plug in Push 2, open MIDI and click Map Push 2 again (old mappings pin encoders to fixed controls).",
+  "Turn encoders: cards show E1..E8; touch one and its card lights. Page left/right moves through the controls and the bar scrolls to them. Buttons under the display press toggles/buttons and reset knobs.",
+  "In a script, put the cursor on a `uniform float` line and press Alt+K: the knob appears in the bar; turn it and watch the chip on the script's node follow.",
+  "Shift-click two knob names, click 'make XY pad', check the picture didn't jump, then Ctrl+Z.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

@@ -304,6 +304,7 @@ impl FeedbackApp {
         self.audio.set_graph_routing(routing);
 
         // Modulation for bound parameters, resent only when it changed.
+        self.graph.sync_script_knobs();
         let slots: HashMap<NodeId, usize> = sync.slots.iter().map(|(id, (s, _))| (*id, *s)).collect();
         let mut program = ModProgram::compile(&self.graph, &slots, &self.mod_band_levels);
         let changed = match (&program, &sync.program) {

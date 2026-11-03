@@ -1,0 +1,7 @@
+id = 33
+title = "More from Push and the bank"
+phase = "10"
+priority = "medium"
+why = """First version of paging encoders through the bar."""
+details = """Encoder LED feedback and highlighting the touched column on the Push display; select a page from the upper display buttons (CC 102-109); a bank per controller (Arturia and Push on different pages); a pinned 'favourites' page."""
+status = "open"

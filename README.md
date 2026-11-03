@@ -30,7 +30,8 @@ cargo run --release -- [project-dir]   # defaults to the current directory
   position, zw is the click position, and zw goes negative on release.
 - **ALL / VISUAL / AUDIO** (top-left of the graph) filter the view. Modulators show in every
   view. Click the resolution button in the toolbar to cycle through resolutions.
-- **controls: strip / rows** in the toolbar wraps the control bar onto up to three rows.
+- **Control bar:** cards wrap onto up to two rows; scroll over the bar for the rest. The
+  **controls: 2 rows / 1 row** toggle in the toolbar keeps it to one row.
 
 ## Controls (shared uniforms)
 
@@ -172,9 +173,17 @@ When a number turns out to matter, press **Alt+K** with the cursor on it (or whi
 Ctrl over it) and it becomes a knob, ready for modulators:
 
 - `float r0 = 0.32;` becomes the knob `r0` (the line goes away; in a script, a global like
-  that becomes `uniform float r0; // 0 .. 1 = 0.32`).
+  that becomes `uniform float r0; // 0..1 = 0.32`).
+- In a script the knob also appears in the control bar (labelled with the script's name), so
+  Push, MIDI and XY pads work on it. Alt+K on an existing `uniform float` line puts that knob
+  in the bar without changing the code.
 - Any other number becomes a knob named after what it's assigned to (`col_k`), or `k`.
 - The range is 0 to about twice the value; change it on the control card.
+
+**XY pads from two knobs:** Shift-click two knob or slider names in the bar, then **make XY
+pad** in the toolbar. The first becomes x, the second y. Modulation, MIDI mappings and script
+knobs move over, and shaders are rewritten to read `pad.x` / `pad.y` (or `mix(min, max,
+pad.x)` when the ranges differ), so nothing jumps. Ctrl+Z undoes it.
 
 Editing a script no longer restarts it: variables that still exist keep their values, so a
 locked Kuramoto group stays locked while you tweak it. **Restart** starts it over.
@@ -203,9 +212,13 @@ opened automatically and devices are picked up when plugged in.
   them to pads.
 - **Clock out:** the *clock* chip on an output sends it MIDI clock (24 ppqn) and start/stop,
   following the transport (and Link).
-- **Push 2:** **Map Push 2** sets up encoders 1-8 on the first eight controls, the tempo
+- **Push 2:** **Map Push 2** puts encoders 1-8 on the control bar a page of eight at a time
+  (**Page ◀ ▶** on Push steps through; the cards show E1..E8 and the bar scrolls to them;
+  click a card's E chip to bring its page). Touching an encoder lights its card; the buttons
+  under the display press toggles and buttons or reset a knob. It also sets up the tempo
   encoder, Play/Tap/New/Shift, snapshot pads, envelope pads, audio pads and background pads
-  (see ADR-19 for the layout). Quit Live first: Windows lets only one app open a MIDI port.
+  (ADR-19, ADR-60). Other controllers can use the same pages: learn *encoder N (page)* and
+  *next/previous page of controls* in the MIDI panel. Quit Live first: Windows lets only one app open a MIDI port.
 - **Push 2 display:** while Live is closed, the display shows the node whose control you
   last turned (live), the bar position and tempo, and the eight encoders' targets and values.
 - **Audio files from MIDI:** next/previous file steps through `<project>/audio/`.

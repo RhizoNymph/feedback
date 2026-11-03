@@ -17,6 +17,8 @@ const RESCAN: Duration = Duration::from_secs(2);
 /// A CC learn finishes this long after the first message even if fewer than four arrived.
 const LEARN_WINDOW: Duration = Duration::from_millis(400);
 pub(super) const SNAPSHOT_SLOTS: usize = 8;
+/// Controls per bank page (Push's eight encoders).
+const BANK: usize = 8;
 const AUDIO_DIR: &str = "audio";
 
 /// MIDI learn in progress.
@@ -97,6 +99,7 @@ impl FeedbackApp {
         if self.perform.recording.is_some() {
             self.record_midi(&ev.device, &ev.msg);
         }
+        self.midi.engine.bank = self.bank().0;
         let actions = self.midi.engine.process(&self.graph.midi, &self.graph, &ev.device, &ev.msg);
         if !actions.is_empty() {
             for a in actions {
@@ -206,6 +209,20 @@ impl FeedbackApp {
             Action::Scene(i) => self.launch_scene(i, cx),
             Action::Cue(i) => self.jump_to_cue(i),
             Action::Record => self.toggle_record(cx),
+            Action::BankPage(d) => {
+                let (_, page, pages) = self.bank();
+                self.show_bank_page((page as i32 + d).clamp(0, pages as i32 - 1) as usize, cx);
+            }
+            Action::BankTouch { slot, down } => {
+                if down {
+                    self.push_touch = Some(slot);
+                    if let Some(Target::Param { id, .. }) = self.bank().0.get(slot) {
+                        self.focus_param(*id);
+                    }
+                } else if self.push_touch == Some(slot) {
+                    self.push_touch = None;
+                }
+            }
             Action::Snapshot { slot, store } => {
                 if store {
                     self.store_snapshot(slot);
@@ -242,6 +259,71 @@ impl FeedbackApp {
         }
     }
 
+    /// Every control axis bank encoders can drive, in control bar order (an XY pad is two).
+    fn bank_slots(&self) -> Vec<Target> {
+        self.graph
+            .params
+            .iter()
+            .filter(|p| p.kind != ControlKind::Audio)
+            .flat_map(|p| {
+                let n = if p.kind == ControlKind::XyPad { 2 } else { 1 };
+                (0..n).map(move |axis| Target::Param { id: p.id, axis })
+            })
+            .collect()
+    }
+
+    /// The current page's targets, the page and the page count.
+    pub(super) fn bank(&self) -> (Vec<Target>, usize, usize) {
+        let slots = self.bank_slots();
+        let pages = slots.len().div_ceil(BANK).max(1);
+        let page = self.push_page.min(pages - 1);
+        (slots.into_iter().skip(page * BANK).take(BANK).collect(), page, pages)
+    }
+
+    /// Whether anything is mapped to bank encoders (so the control bar shows them).
+    pub(super) fn banked(&self) -> bool {
+        self.graph.midi.mappings.iter().any(|m| matches!(m.target, Target::Bank(_)))
+    }
+
+    /// The encoders (1-8) on this control in the current page.
+    pub(super) fn bank_encoders(&self, id: ParamId) -> Vec<usize> {
+        if !self.banked() {
+            return Vec::new();
+        }
+        let (bank, ..) = self.bank();
+        bank.iter()
+            .enumerate()
+            .filter(|(_, t)| matches!(t, Target::Param { id: p, .. } if *p == id))
+            .map(|(i, _)| i + 1)
+            .collect()
+    }
+
+    /// Bank encoders move to `page`; the control bar scrolls to show it.
+    fn show_bank_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.push_page = page;
+        self.push_touch = None;
+        let (bank, page, pages) = self.bank();
+        if let Some(Target::Param { id, .. }) = bank.first() {
+            if let Some(i) = self.graph.params.iter().position(|p| p.id == *id) {
+                // The audio card is the bar's first child.
+                self.bar_scroll.scroll_to_item(i + 1);
+            }
+            self.focus_param(*id);
+        }
+        let first = page * BANK + 1;
+        let last = (first + bank.len()).saturating_sub(1).max(first);
+        self.status = Some(format!("encoders: page {} of {pages} (controls {first}-{last})", page + 1).into());
+        cx.notify();
+    }
+
+    /// Puts the page holding this control on the bank encoders.
+    pub(super) fn show_page_of(&mut self, id: ParamId, cx: &mut Context<Self>) {
+        let Some(i) = self.bank_slots().iter().position(|t| matches!(t, Target::Param { id: p, .. } if *p == id)) else {
+            return;
+        };
+        self.show_bank_page(i / BANK, cx);
+    }
+
     /// The Push 2 display shows the node a control was just turned for.
     fn focus_param(&mut self, id: ParamId) {
         let Some(p) = self.graph.param(id) else { return };
@@ -265,14 +347,19 @@ impl FeedbackApp {
             return;
         }
         let node = self.display_node();
+        let (bank, page, pages) = self.bank();
         let columns = (0..8u8)
             .map(|i| {
                 let m = self.graph.midi.mappings.iter().find(|m| {
                     m.device.contains("Push 2") && m.source == Source::Cc(71 + i)
                 });
-                let Some(m) = m else { return crate::push2::Column::default() };
-                let mut c = crate::push2::Column { name: self.target_label(&m.target), ..Default::default() };
-                if let Target::Param { id, axis } = m.target {
+                let target = match m.map(|m| m.target) {
+                    Some(Target::Bank(slot)) => bank.get(slot).copied(),
+                    t => t,
+                };
+                let Some(target) = target else { return crate::push2::Column::default() };
+                let mut c = crate::push2::Column { name: self.target_label(&target), ..Default::default() };
+                if let Target::Param { id, axis } = target {
                     if let Some(p) = self.graph.param(id) {
                         c.value = Some(p.normalized(axis));
                         let modulated = self.modulated_value(p);
@@ -285,12 +372,15 @@ impl FeedbackApp {
                 c
             })
             .collect();
-        let title = format!(
+        let mut title = format!(
             "{}   {}   {} BPM",
             node.and_then(|id| self.graph.node(id)).map_or("feedback", |n| n.name.as_str()),
             self.clock.position(self.graph.tempo.beats_per_bar),
             transport_ui::fmt_bpm(self.graph.tempo.bpm),
         );
+        if pages > 1 && self.banked() {
+            title.push_str(&format!("   page {}/{pages}", page + 1));
+        }
         self.push2.show(crate::push2::DisplayFrame {
             image: node.and_then(|id| self.previews.get(&id).cloned()),
             title,
@@ -325,7 +415,10 @@ impl FeedbackApp {
     pub(super) fn midi_frame(&mut self) {
         let filled: Vec<bool> =
             (0..SNAPSHOT_SLOTS).map(|i| self.graph.snapshots.get(i).is_some_and(|s| s.is_some())).collect();
+        let (bank, page, pages) = self.bank();
         let state = FeedbackState {
+            bank: &bank,
+            page: (page, pages),
             graph: &self.graph,
             playing: self.playing,
             background: self.background,
@@ -380,6 +473,11 @@ impl FeedbackApp {
             Target::Scene(i) => format!("scene {}", i + 1),
             Target::Cue(i) => format!("cue {}", i + 1),
             Target::Record => "record take".into(),
+            Target::Bank(i) => format!("encoder {} (page)", i + 1),
+            Target::BankButton(i) => format!("button under encoder {}", i + 1),
+            Target::BankTouch(i) => format!("touch encoder {}", i + 1),
+            Target::BankPage { next: true } => "next page of controls".into(),
+            Target::BankPage { next: false } => "previous page of controls".into(),
         }
     }
 
@@ -429,21 +527,19 @@ impl FeedbackApp {
         };
         let rel = Mode::Relative(Encoding::TwosComplement);
         let mut maps = Vec::new();
-        // Encoders 1-8 (CC 71-78) on the first eight control axes.
-        let axes: Vec<Target> = self
-            .graph
-            .params
-            .iter()
-            .filter(|p| matches!(p.kind, ControlKind::Slider | ControlKind::Knob | ControlKind::XyPad))
-            .flat_map(|p| {
-                let n = if p.kind == ControlKind::XyPad { 2 } else { 1 };
-                (0..n).map(move |axis| Target::Param { id: p.id, axis })
-            })
-            .take(8)
-            .collect();
-        for (i, t) in axes.into_iter().enumerate() {
-            maps.push(base(Source::Cc(71 + i as u8), t, rel));
+        // Encoders 1-8 (CC 71-78) on the control bar, a page of eight at a time; touching one
+        // (notes 0-7) highlights its card; the buttons below the display (CC 20-27) press or
+        // reset it; Page left/right (CC 62/63) step through the pages.
+        for i in 0..8u8 {
+            maps.push(base(Source::Cc(71 + i), Target::Bank(i as usize), rel));
+            maps.push(base(Source::Note(i), Target::BankTouch(i as usize), Mode::Absolute));
+            maps.push(Mapping {
+                led: Some([124, 126]),
+                ..base(Source::Cc(20 + i), Target::BankButton(i as usize), Mode::Absolute)
+            });
         }
+        maps.push(Mapping { led: Some([0, 127]), ..base(Source::Cc(62), Target::BankPage { next: false }, Mode::Absolute) });
+        maps.push(Mapping { led: Some([0, 127]), ..base(Source::Cc(63), Target::BankPage { next: true }, Mode::Absolute) });
         maps.push(base(Source::Cc(14), Target::Tempo, rel));
         maps.push(base(Source::Cc(79), Target::BackgroundStep, rel));
         let button = |cc, t| Mapping { led: Some([0, 127]), ..base(Source::Cc(cc), t, Mode::Absolute) };
@@ -485,7 +581,9 @@ impl FeedbackApp {
             self.graph.midi.add(m);
         }
         self.midi.hub.resend_all();
-        self.status = Some(format!("mapped Push 2: {n} controls (see the MIDI panel)").into());
+        self.status = Some(
+            format!("mapped Push 2: {n} controls; encoders follow the control bar, ◀ ▶ on Push page through it").into(),
+        );
         cx.notify();
     }
 
@@ -568,7 +666,11 @@ impl FeedbackApp {
             Target::Audio(AudioAction::UseMic),
             Target::Audio(AudioAction::PrevFile),
             Target::Audio(AudioAction::NextFile),
+            Target::BankPage { next: false },
+            Target::BankPage { next: true },
         ];
+        targets.extend((0..BANK).map(Target::Bank));
+        targets.extend((0..BANK).map(Target::BankButton));
         for m in &self.graph.modulators {
             targets.push(Target::ModAmount(m.id));
             if matches!(m.kind, ModKind::Envelope(_)) {

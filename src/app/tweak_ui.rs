@@ -181,22 +181,31 @@ impl FeedbackApp {
             .tweak_hover
             .and_then(|b| tweak::literals(&text).into_iter().find(|l| self.editor.read(cx).range_to_bounds(&l.range) == Some(b)))
             .or_else(|| tweak::literal_at(&text, cursor));
+        if lit.is_none() && lang == Lang::Script {
+            if let Some(name) = uniform_on_line(&text, cursor) {
+                self.bar_control_for(id, &name, cx);
+                return;
+            }
+        }
         let Some(lit) = lit else {
             self.status = Some("Alt+K: put the cursor on a number (or hold Ctrl over one) to make it a knob".into());
             cx.notify();
             return;
         };
         let params: Vec<String> = self.graph.params.iter().map(|p| p.name.clone()).collect();
-        let p = tweak::promote(&text, &lit, lang, |n| lang == Lang::Shader && params.iter().any(|p| p == n));
+        let p = tweak::promote(&text, &lit, lang, |n| params.iter().any(|p| p == n));
         self.checkpoint();
-        if lang == Lang::Shader {
-            let pid = self.graph.add_param(ControlKind::Knob, Scope::Nodes(vec![id]));
-            if let Some(param) = self.graph.param_mut(pid) {
-                param.name = p.name.clone();
-                param.value = [p.value, 0.0];
-                param.default = [p.value, 0.0];
-                param.min = p.min;
-                param.max = p.max;
+        // A control in the bar: a shader reads it as a uniform; a script's knob is bound to it.
+        let scope = if lang == Lang::Shader { Scope::Nodes(vec![id]) } else { Scope::Nodes(Vec::new()) };
+        let pid = self.graph.add_param(ControlKind::Knob, scope);
+        if let Some(param) = self.graph.param_mut(pid) {
+            param.name = p.name.clone();
+            param.value = [p.value, 0.0];
+            param.default = [p.value, 0.0];
+            param.min = p.min;
+            param.max = p.max;
+            if lang == Lang::Script {
+                param.scripts.push(crate::graph::ScriptBinding { script: id, uniform: p.name.clone(), axis: 0 });
             }
         }
         self.editor.update(cx, |e, cx| {
@@ -213,10 +222,44 @@ impl FeedbackApp {
                 p.name,
                 tweak::fmt_num(p.min),
                 tweak::fmt_num(p.max),
-                if lang == Lang::Shader { " on this node; drag modulators onto it" } else { "; modulators can drive it" }
+                if lang == Lang::Shader { " on this node; drag modulators onto it" } else { " in the control bar, driving the script" }
             )
             .into(),
         );
+        self.push_scene();
+        cx.notify();
+    }
+
+    /// A control in the bar for a script's existing knob (Alt+K on its `uniform` line).
+    fn bar_control_for(&mut self, script: NodeId, name: &str, cx: &mut Context<Self>) {
+        if self.graph.script_control(script, name).is_some() {
+            self.status = Some(format!("`{name}` is already in the control bar").into());
+            cx.notify();
+            return;
+        }
+        let Some(ModKind::Script(s)) = self.graph.modulator(script).map(|m| &m.kind) else { return };
+        let Some(u) = s.interface().0.into_iter().find(|u| u.name == name) else {
+            self.status = Some(format!("`{name}` isn't a knob yet (fix the script's errors first?)").into());
+            cx.notify();
+            return;
+        };
+        let value = s.value(&u);
+        self.checkpoint();
+        let mut control = name.to_string();
+        let mut n = 2;
+        while self.graph.params.iter().any(|p| p.name == control) {
+            control = format!("{name}{n}");
+            n += 1;
+        }
+        let pid = self.graph.add_param(ControlKind::Knob, Scope::Nodes(Vec::new()));
+        if let Some(p) = self.graph.param_mut(pid) {
+            p.name = control.clone();
+            (p.min, p.max) = (u.min, u.max);
+            p.value = [value, 0.0];
+            p.default = [u.default, 0.0];
+            p.scripts.push(crate::graph::ScriptBinding { script, uniform: name.to_string(), axis: 0 });
+        }
+        self.status = Some(format!("`{control}` is now in the control bar, driving the script").into());
         self.push_scene();
         cx.notify();
     }
@@ -280,5 +323,41 @@ impl FeedbackApp {
                 )
                 .with_priority(2)
             }))
+    }
+}
+
+/// The knob declared on the cursor's line (`uniform float a, b;`: the name under the cursor,
+/// or the first).
+fn uniform_on_line(text: &str, cursor: usize) -> Option<String> {
+    let cursor = cursor.min(text.len());
+    let start = text[..cursor].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[cursor..].find('\n').map_or(text.len(), |i| cursor + i);
+    let line = &text[start..end];
+    let code = line.split("//").next()?;
+    let names = code.trim().strip_prefix("uniform")?.trim().strip_prefix("float")?.trim().strip_suffix(';')?;
+    let at = start + line.find(names)?;
+    let mut offset = at;
+    let mut first = None;
+    for name in names.split(',') {
+        let (a, b) = (offset, offset + name.len());
+        offset = b + 1;
+        let name = name.trim().to_string();
+        if (a..=b).contains(&cursor) {
+            return Some(name);
+        }
+        first.get_or_insert(name);
+    }
+    first
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn finds_the_uniform_on_the_line() {
+        let t = "// x\nuniform float a, bb; // 0..1 = 0\nfloat c = 1.0;\n";
+        assert_eq!(super::uniform_on_line(t, 6).as_deref(), Some("a"));
+        assert_eq!(super::uniform_on_line(t, t.find("bb").unwrap() + 1).as_deref(), Some("bb"));
+        assert_eq!(super::uniform_on_line(t, t.find("0..1").unwrap()).as_deref(), Some("a"));
+        assert_eq!(super::uniform_on_line(t, t.find("float c").unwrap()), None);
     }
 }

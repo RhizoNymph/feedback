@@ -1,0 +1,15 @@
+id = 61
+title = "Script knobs live in the control bar; two knobs combine into an XY pad"
+status = "accepted"
+date = "2026-11-01"
+phase = "10"
+context = """Alt+K in a script only added a uniform to the script (shown as a small chip on its node), and wrote its range as `0 .. 5`, which the script parser didn't read: the knob fell back to 0..1 with default 0, so making a knob changed the value and seemed not to work. Script knobs also couldn't go on Push or into the bar's widgets, and there was no way to turn two knobs into an XY pad."""
+decision = """Controls can be bound to a script's knob (Param.scripts: script, uniform, axis). The script's knob follows the control's position mapped into the knob's own declared range, plus the control's modulation (in the audio engine, at 1 kHz); moving the chip on the script's node moves the control. Alt+K in a script now adds the uniform (written `0..5 = 2`; the parser also accepts spaces around `..`) and a bound control in the bar; Alt+K on an existing `uniform float` line puts that knob in the bar without editing the code. Shift-click two knob or slider names, then 'make XY pad': x is the first, y the second. The pad takes the first one's place in the bar, their modulation routes (per axis), MIDI mappings and script bindings. Shaders reading them are rewritten to `pad.x`/`pad.y` when the ranges match, otherwise to `mix(min, max, pad.x)` with the pad going 0..1, so every value stays where it was. Ctrl+Z undoes it."""
+alternatives = [
+  "Make script uniforms implicit controls by name (no binding to store, but a name clash with a shader control would silently couple them).",
+  "An XY pad with per-axis ranges (needs a new param shape everywhere params are read).",
+  "Drag one card onto another to combine (easy to trigger by accident while wiring modulators).",
+]
+consequences = """Knobs driving audio-node parameters can't be combined yet. Snapshots and recorded takes that stored the two old controls don't carry over to the pad. Renaming a bound control doesn't rename the script's uniform (the binding is by the uniform's name). With different ranges, the pad shows 0..1 rather than either knob's units."""
+overruled = false
+overrule_notes = ""

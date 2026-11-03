@@ -4,12 +4,16 @@
 use gpui_kit::component::input::{Input, InputState};
 
 use super::*;
-use crate::graph::{Param, valid_param_name};
+use crate::graph::{Param, rename_identifier, valid_param_name};
 use crate::modulation::{ModKind, Trigger};
 
 const CARD_W: f32 = 168.0;
 const CARD_EDIT_W: f32 = 220.0;
-const BAR_H: f32 = 144.0;
+/// A card's height; the bar is one or two rows of them plus padding.
+pub(super) const CARD_H: f32 = 128.0;
+const GAP: f32 = 8.0;
+/// Rows the bar grows to before it scrolls.
+const MAX_ROWS: usize = 2;
 const WIDGET_H: f32 = 56.0;
 /// Pixels of vertical drag for a knob's full range.
 const KNOB_TRAVEL: f32 = 200.0;
@@ -174,6 +178,48 @@ impl FeedbackApp {
         cx.notify();
     }
 
+    /// Shift-click on a card's name: picks it (for combining into an XY pad).
+    fn pick_control(&mut self, id: ParamId, cx: &mut Context<Self>) {
+        if let Some(i) = self.bar_selection.iter().position(|p| *p == id) {
+            self.bar_selection.remove(i);
+        } else {
+            self.bar_selection.push(id);
+            if self.bar_selection.len() > 2 {
+                self.bar_selection.remove(0);
+            }
+        }
+        self.status = Some(match self.bar_selection.len() {
+            1 => "shift-click another knob or slider, then \"make XY pad\"".into(),
+            2 => "\"make XY pad\" in the toolbar combines them (first is x)".into(),
+            _ => "".into(),
+        });
+        cx.notify();
+    }
+
+    /// The two picked controls become one XY pad.
+    pub(super) fn combine_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let [a, b] = self.bar_selection[..] else { return };
+        self.checkpoint();
+        match self.graph.combine_xy(a, b) {
+            Ok(pad) => {
+                self.bar_selection.clear();
+                self.param_edit = None;
+                self.hover_param = None;
+                // The editor shows the rewritten source.
+                if let Some(node) = self.selected.and_then(|id| self.graph.node(id)) {
+                    let source = node.source.to_string();
+                    self.editor.update(cx, |e, cx| e.set_value(source, window, cx));
+                }
+                let name = self.graph.param(pad).map_or(String::new(), |p| p.name.clone());
+                self.status = Some(format!("made the XY pad `{name}` (Ctrl+Z undoes)").into());
+            }
+            Err(e) => self.status = Some(e.into()),
+        }
+        self.midi.hub.resend_all();
+        self.push_scene();
+        cx.notify();
+    }
+
     fn delete_param(&mut self, param: ParamId, cx: &mut Context<Self>) {
         self.checkpoint();
         self.graph.remove_param(param);
@@ -269,25 +315,39 @@ impl FeedbackApp {
         cx.notify();
     }
 
+    /// Rows the cards wrap onto at the current width, and how many of them are shown.
+    pub(super) fn bar_rows(&self) -> (usize, usize) {
+        let avail = self.window_width.get() - 2.0 * GAP;
+        let widths = std::iter::once(super::audio_ui::AUDIO_CARD_W).chain(self.graph.params.iter().map(|p| {
+            if self.param_edit.as_ref().is_some_and(|e| e.id == p.id) { CARD_EDIT_W } else { CARD_W }
+        }));
+        let (mut rows, mut x) = (1, 0.0);
+        for w in widths {
+            if x > 0.0 && x + GAP + w > avail {
+                rows += 1;
+                x = w;
+            } else {
+                x += if x > 0.0 { GAP } else { 0.0 } + w;
+            }
+        }
+        (rows, rows.min(if self.bar_expanded { MAX_ROWS } else { 1 }))
+    }
+
     pub(super) fn render_control_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        // Expanded: cards wrap onto up to three rows (scrolling vertically past that).
-        let rows = if self.bar_expanded {
-            let cards = self.graph.params.len() + 1;
-            let per_row = (f32::from(self.graph_bounds.get().size.width) / 180.0).max(1.0) as usize;
-            cards.div_ceil(per_row.max(1)).clamp(1, 3)
-        } else {
-            1
-        };
+        // Cards wrap; the bar grows to two rows and scrolls vertically past that.
+        let (_, rows) = self.bar_rows();
         div()
             .id("controls")
-            .h(px(BAR_H * rows as f32 + 8.0 * (rows - 1) as f32))
+            .track_scroll(&self.bar_scroll)
+            .h(px(CARD_H * rows as f32 + GAP * (rows - 1) as f32 + 2.0 * GAP))
             .flex_shrink_0()
             .flex()
+            .flex_wrap()
+            .content_start()
             .gap_2()
             .px_2()
             .py_2()
-            .when(self.bar_expanded, |d| d.flex_wrap().overflow_y_scroll())
-            .when(!self.bar_expanded, |d| d.overflow_x_scroll())
+            .overflow_y_scroll()
             .bg(rgb(colors::PANEL))
             .border_b_1()
             .border_color(rgb(colors::BORDER))
@@ -295,6 +355,7 @@ impl FeedbackApp {
             .when(self.graph.params.is_empty(), |d| {
                 d.items_center().child(
                     div()
+                        .flex_1()
                         .px_2()
                         .text_xs()
                         .text_color(rgb(colors::MUTED))
@@ -314,8 +375,15 @@ impl FeedbackApp {
         let fed_by_hovered = self.hover_mod.is_some_and(|m| p.mods.iter().any(|r| r.source == m));
         let learning = self.learning(&crate::mapping::Target::Param { id, axis: 0 })
             || self.learning(&crate::mapping::Target::Param { id, axis: 1 });
+        let encoders = self.bank_encoders(id);
+        let touched = self.push_touch.is_some_and(|s| encoders.contains(&(s + 1)));
+        let picked = self.bar_selection.contains(&id);
         let border = if learning {
             colors::PORT_OUT
+        } else if picked {
+            colors::TEXT
+        } else if touched {
+            colors::ACCENT
         } else if (wiring && hovered) || fed_by_hovered {
             MOD_COLOR
         } else if hovered {
@@ -323,7 +391,9 @@ impl FeedbackApp {
         } else {
             colors::BORDER
         };
+        let script_name = p.scripts.first().and_then(|b| self.graph.modulator(b.script)).map(|m| m.name.to_uppercase());
         let scope_label = match &p.scope {
+            _ if script_name.is_some() => script_name.unwrap(),
             Scope::All => "ALL NODES".to_string(),
             Scope::Nodes(ids) if ids.len() == 1 => self
                 .graph
@@ -339,13 +409,60 @@ impl FeedbackApp {
             .h(px(18.))
             .child(
                 div()
+                    .id(SharedString::from(format!("pname-{id}")))
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .font_family("Consolas")
                     .text_xs()
-                    .child(p.name.clone()),
+                    .when(picked, |d| d.text_color(rgb(colors::ACCENT)))
+                    .child(p.name.clone())
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("Shift-click two knobs to combine them into an XY pad")
+                            .build(window, cx)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            if ev.modifiers.shift {
+                                cx.stop_propagation();
+                                this.pick_control(id, cx);
+                            }
+                        }),
+                    ),
             )
+            .children(self.banked().then(|| {
+                let label = if encoders.is_empty() {
+                    "E".to_string()
+                } else {
+                    format!("E{}", encoders.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("·"))
+                };
+                let on = !encoders.is_empty();
+                div()
+                    .id(SharedString::from(format!("bank-{id}")))
+                    .px(px(3.))
+                    .rounded_sm()
+                    .text_xs()
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(rgb(colors::ACCENT)).text_color(rgb(colors::BG)))
+                    .when(!on, |d| d.text_color(rgb(colors::MUTED)).hover(|d| d.text_color(rgb(colors::TEXT))))
+                    .child(label)
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(if on {
+                            "On the Push encoders (page with ◀ ▶ on Push)"
+                        } else {
+                            "Click to put this control's page of eight on the Push encoders"
+                        })
+                        .build(window, cx)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.show_page_of(id, cx);
+                        }),
+                    )
+            }))
             .when(self.param_mapped(id), |d| {
                 d.child(div().text_xs().text_color(rgb(colors::PORT_OUT)).child("MIDI"))
             })
@@ -431,7 +548,7 @@ impl FeedbackApp {
                 None => CARD_W,
             }))
             .flex_shrink_0()
-            .h_full()
+            .h(px(CARD_H))
             .flex()
             .flex_col()
             .justify_between()
@@ -753,33 +870,16 @@ fn paint_knob(window: &mut Window, b: Bounds<Pixels>, t: f32, modded: Option<f32
 }
 
 /// Replaces whole-identifier occurrences of `old` with `new`.
-fn rename_identifier(source: &str, old: &str, new: &str) -> String {
-    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let mut out = String::with_capacity(source.len());
-    let mut rest = source;
-    while let Some(i) = rest.find(old) {
-        let before = rest[..i].chars().next_back();
-        let after = rest[i + old.len()..].chars().next();
-        out.push_str(&rest[..i]);
-        if before.is_some_and(is_ident) || after.is_some_and(is_ident) {
-            out.push_str(old);
-        } else {
-            out.push_str(new);
-        }
-        rest = &rest[i + old.len()..];
-    }
-    out.push_str(rest);
-    out
-}
-
 #[cfg(test)]
 mod tests {
+    use crate::graph::rename_identifier;
+
     #[test]
     fn rename_identifier_respects_word_boundaries() {
-        let src = "float a = speed * speedy + my_speed + speed;";
-        assert_eq!(
-            super::rename_identifier(src, "speed", "rate"),
-            "float a = rate * speedy + my_speed + rate;"
-        );
+        let src = "float a = speed * speedy + my_speed + speed + v.speed;";
+        assert_eq!(rename_identifier(src, "speed", "rate"), "float a = rate * speedy + my_speed + rate + v.speed;");
+        // Right after a replacement still counts as a boundary.
+        assert_eq!(rename_identifier("speed*speed", "speed", "s"), "s*s");
+        assert_eq!(rename_identifier("aa", "a", "b"), "aa");
     }
 }

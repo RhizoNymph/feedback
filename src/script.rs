@@ -628,6 +628,8 @@ fn declarations(source: &str) -> Result<(String, Vec<Uniform>, Vec<String>), Str
 fn range(comment: &str) -> (f32, f32, f32) {
     let mut min_max = None;
     let mut default = None;
+    // `0 .. 5` reads like `0..5`.
+    let comment = comment.replace(" ..", "..").replace(".. ", "..");
     let tokens: Vec<&str> = comment.split_whitespace().collect();
     for (i, tok) in tokens.iter().enumerate() {
         if min_max.is_none() {
@@ -1649,7 +1651,7 @@ out float sum;
 out float len;
 out float m;
 out float picked;
-uniform float which; // 0..4 = 2
+uniform float which; // 0 .. 4 = 2
 const int N = 5;
 float xs[N];
 float sq(float x) { return x * x; }

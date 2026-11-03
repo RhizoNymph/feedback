@@ -1,0 +1,7 @@
+id = 34
+title = "XY pad follow-ups"
+phase = "10"
+priority = "low"
+why = """First version of combining knobs."""
+details = """Split an XY pad back into two knobs; combine knobs that drive audio-node parameters; carry snapshots and recorded automation over; drag-to-combine as an alternative gesture; per-axis ranges so the pad can show each axis in its own units."""
+status = "open"

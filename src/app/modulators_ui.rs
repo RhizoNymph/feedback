@@ -333,6 +333,13 @@ impl FeedbackApp {
         if let Some(m) = self.graph.modulator_mut(id) {
             let v = field.dragged(&m.kind, start, dx);
             field.set(m, v);
+            // A script knob bound to a control: move the control (it's the source of truth).
+            if let (ModField::Uniform(k), ModKind::Script(s)) = (field, &m.kind) {
+                if let Some(u) = s.interface().0.get(k as usize) {
+                    let (name, v) = (u.name.clone(), s.value(u));
+                    self.graph.script_knob_moved(id, &name, v);
+                }
+            }
         }
     }
 

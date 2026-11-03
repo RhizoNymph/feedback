@@ -362,7 +362,7 @@ fn assigned_name(text: &str, lit: &Literal) -> Option<String> {
 pub fn promote(text: &str, lit: &Literal, lang: Lang, taken: impl Fn(&str) -> bool) -> Promotion {
     let value = lit.value;
     let (min, max) = range_for(value);
-    let uniform_line = |name: &str| format!("uniform float {name}; // {} .. {} = {}", fmt_num(min), fmt_num(max), fmt_num(value as f32));
+    let uniform_line = |name: &str| format!("uniform float {name}; // {}..{} = {}", fmt_num(min), fmt_num(max), fmt_num(value as f32));
 
     if let Some((stmt, name, name_at)) = declaration(text, lit) {
         let used_elsewhere = taken(&name) || words(text).any(|(at, w)| w == name && at < name_at && depth_at(text, at) == 0);
@@ -489,11 +489,11 @@ mod tests {
         let lits = literals(src);
         let p = promote(src, &lits[0], Lang::Script, |_| false);
         assert_eq!(p.name, "speed");
-        assert!(apply(src, &p.edits).contains("\nuniform float speed; // 0 .. 5 = 2\nvoid update"));
+        assert!(apply(src, &p.edits).contains("\nuniform float speed; // 0..5 = 2\nvoid update"));
         let p = promote(src, &lits[1], Lang::Script, |_| false);
         assert_eq!(p.name, "y_k");
         let out = apply(src, &p.edits);
-        assert!(out.contains("uniform float g; // 0..1 = 0.5\nuniform float y_k; // 0 .. 10 = 3\nfloat speed"), "{out}");
+        assert!(out.contains("uniform float g; // 0..1 = 0.5\nuniform float y_k; // 0..10 = 3\nfloat speed"), "{out}");
         assert!(out.contains("y += y_k * dt;"));
         // Taken names are skipped.
         let p = promote(src, &lits[1], Lang::Script, |n| n == "y_k");

@@ -7,7 +7,7 @@ use crate::renderer::AUDIO_TEXTURE_WIDTH;
 
 use super::*;
 
-const AUDIO_CARD_W: f32 = 330.0;
+pub(super) const AUDIO_CARD_W: f32 = 330.0;
 const SPECTRUM_COLUMNS: usize = 96;
 const MIN_HZ: f32 = 20.0;
 const MAX_HZ: f32 = 20_000.0;
@@ -344,7 +344,7 @@ impl FeedbackApp {
         div()
             .w(px(AUDIO_CARD_W))
             .flex_shrink_0()
-            .h_full()
+            .h(px(super::controls::CARD_H))
             .flex()
             .flex_col()
             .justify_between()
