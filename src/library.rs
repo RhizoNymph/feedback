@@ -110,6 +110,44 @@ const BUILTIN_SCRIPTS: &[(&str, &str)] = &[
     ("path", include_str!("../examples/julia-music/scripts/path.glsl")),
 ];
 
+/// The two kinds of things in the user library.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// `scripts/<name>.glsl`
+    Script,
+    /// `devices/<name>/` (a small project)
+    Device,
+}
+
+impl Kind {
+    pub fn folder(self) -> &'static str {
+        match self {
+            Kind::Script => "scripts",
+            Kind::Device => "devices",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Script => "script",
+            Kind::Device => "device",
+        }
+    }
+}
+
+fn root() -> anyhow::Result<PathBuf> {
+    user_dir().ok_or_else(|| anyhow::anyhow!("no library folder"))
+}
+
+/// Where an item called `name` lives under `root`.
+fn item_path(root: &Path, kind: Kind, name: &str) -> PathBuf {
+    let dir = root.join(kind.folder());
+    match kind {
+        Kind::Script => dir.join(format!("{}.glsl", file_name(name))),
+        Kind::Device => dir.join(file_name(name)),
+    }
+}
+
 /// Built-in scripts, then yours (`<library>/scripts/*.glsl`), by name.
 pub fn scripts() -> Vec<ScriptPreset> {
     let mut list: Vec<ScriptPreset> = BUILTIN_SCRIPTS
@@ -121,9 +159,14 @@ pub fn scripts() -> Vec<ScriptPreset> {
             builtin: true,
         })
         .collect();
-    let mut user: Vec<ScriptPreset> = user_dir()
-        .map(|d| d.join("scripts"))
-        .and_then(|d| std::fs::read_dir(d).ok())
+    if let Some(root) = user_dir() {
+        list.extend(user_scripts(&root));
+    }
+    list
+}
+
+fn user_scripts(root: &Path) -> Vec<ScriptPreset> {
+    let mut user: Vec<ScriptPreset> = std::fs::read_dir(root.join(Kind::Script.folder()))
         .into_iter()
         .flatten()
         .flatten()
@@ -139,15 +182,13 @@ pub fn scripts() -> Vec<ScriptPreset> {
         })
         .collect();
     user.sort_by(|a, b| a.name.cmp(&b.name));
-    list.extend(user);
-    list
+    user
 }
 
 /// Saves a script to the user library (replacing one of the same name).
 pub fn save_script(name: &str, source: &str) -> anyhow::Result<PathBuf> {
-    let dir = user_dir().ok_or_else(|| anyhow::anyhow!("no library folder"))?.join("scripts");
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("{}.glsl", file_name(name)));
+    let path = item_path(&root()?, Kind::Script, name);
+    std::fs::create_dir_all(path.parent().unwrap())?;
     std::fs::write(&path, source)?;
     Ok(path)
 }
@@ -157,26 +198,136 @@ pub fn save_script(name: &str, source: &str) -> anyhow::Result<PathBuf> {
 pub struct DevicePreset {
     pub name: String,
     pub dir: PathBuf,
+    /// Its face: the names of the controls it shows when its track is focused.
+    pub controls: Vec<String>,
 }
 
 /// Your saved devices (`<library>/devices/<name>/`), by name.
 pub fn devices() -> Vec<DevicePreset> {
-    let mut list: Vec<DevicePreset> = user_dir()
-        .map(|d| d.join("devices"))
-        .and_then(|d| std::fs::read_dir(d).ok())
+    user_dir().map(|root| devices_in(&root)).unwrap_or_default()
+}
+
+fn devices_in(root: &Path) -> Vec<DevicePreset> {
+    let mut list: Vec<DevicePreset> = std::fs::read_dir(root.join(Kind::Device.folder()))
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.path().join(crate::graph::PROJECT_FILE).exists())
-        .map(|e| DevicePreset { name: e.file_name().to_string_lossy().into_owned(), dir: e.path() })
+        .map(|e| DevicePreset {
+            name: e.file_name().to_string_lossy().into_owned(),
+            controls: face_of(&e.path()),
+            dir: e.path(),
+        })
         .collect();
     list.sort_by(|a, b| a.name.cmp(&b.name));
     list
 }
 
+/// The control names of a saved device's face, read straight from its project.json (the
+/// list is built when the library changes, not every frame). A project with no device in it
+/// comes in whole, so its face is every control.
+fn face_of(dir: &Path) -> Vec<String> {
+    let Ok(json) = std::fs::read_to_string(dir.join(crate::graph::PROJECT_FILE)) else { return Vec::new() };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) else { return Vec::new() };
+    let params = v["params"].as_array().cloned().unwrap_or_default();
+    let name_of = |id: &serde_json::Value| {
+        params.iter().find(|p| p["id"] == *id).and_then(|p| p["name"].as_str()).map(str::to_string)
+    };
+    match v["devices"].get(0) {
+        Some(d) => d["controls"].as_array().into_iter().flatten().filter_map(name_of).collect(),
+        None => params.iter().filter_map(|p| p["name"].as_str().map(str::to_string)).collect(),
+    }
+}
+
 /// Where a device called `name` is saved (an existing one of that name is replaced).
 pub fn device_dir(name: &str) -> anyhow::Result<PathBuf> {
-    Ok(user_dir().ok_or_else(|| anyhow::anyhow!("no library folder"))?.join("devices").join(file_name(name)))
+    Ok(item_path(&root()?, Kind::Device, name))
+}
+
+/// The folder holding one kind of item (made if it isn't there yet), for "open folder".
+pub fn folder(kind: Kind) -> anyhow::Result<PathBuf> {
+    let dir = root()?.join(kind.folder());
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// Opens a folder in the system's file manager.
+pub fn open_folder(dir: &Path) -> anyhow::Result<()> {
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program).arg(dir).spawn()?;
+    Ok(())
+}
+
+/// Deletes one of your scripts or devices: it moves to `<library>/trash/` (replacing whatever
+/// of the same name was there), so a slip can be undone by hand. Returns where it went.
+pub fn delete(kind: Kind, name: &str) -> anyhow::Result<PathBuf> {
+    delete_in(&root()?, kind, name)
+}
+
+fn delete_in(root: &Path, kind: Kind, name: &str) -> anyhow::Result<PathBuf> {
+    if kind == Kind::Script && is_builtin_script(name) && !item_path(root, kind, name).exists() {
+        anyhow::bail!("{name} is built in");
+    }
+    let from = item_path(root, kind, name);
+    if !from.exists() {
+        anyhow::bail!("there's no {} called {name} in the library", kind.label());
+    }
+    let to = root.join("trash").join(kind.folder()).join(from.file_name().unwrap());
+    std::fs::create_dir_all(to.parent().unwrap())?;
+    if to.is_dir() {
+        std::fs::remove_dir_all(&to)?;
+    } else if to.exists() {
+        std::fs::remove_file(&to)?;
+    }
+    std::fs::rename(&from, &to)?;
+    Ok(to)
+}
+
+/// Renames one of your scripts or devices (a device's own name inside it follows). Refuses a
+/// name that's taken, or a built-in script's. Returns the new name (made file-safe).
+pub fn rename(kind: Kind, old: &str, new: &str) -> anyhow::Result<String> {
+    rename_in(&root()?, kind, old, new)
+}
+
+fn rename_in(root: &Path, kind: Kind, old: &str, new: &str) -> anyhow::Result<String> {
+    let new = file_name(new);
+    let from = item_path(root, kind, old);
+    let to = item_path(root, kind, &new);
+    if !from.exists() {
+        anyhow::bail!("there's no {} called {old} in the library", kind.label());
+    }
+    if new == old {
+        return Ok(new);
+    }
+    if kind == Kind::Script && is_builtin_script(&new) {
+        anyhow::bail!("{new} is the name of a built-in script");
+    }
+    // A change of case only is the same file on Windows and macOS.
+    if to.exists() && new.to_lowercase() != old.to_lowercase() {
+        anyhow::bail!("there's already a {} called {new}", kind.label());
+    }
+    std::fs::rename(&from, &to)?;
+    if kind == Kind::Device {
+        // The name it comes in as.
+        let file = to.join(crate::graph::PROJECT_FILE);
+        if let Ok(mut v) = std::fs::read_to_string(&file).map_err(anyhow::Error::from).and_then(|j| Ok(serde_json::from_str::<serde_json::Value>(&j)?)) {
+            if let Some(d) = v.get_mut("devices").and_then(|d| d.get_mut(0)) {
+                d["name"] = serde_json::Value::String(new.clone());
+                std::fs::write(&file, serde_json::to_string_pretty(&v)?)?;
+            }
+        }
+    }
+    Ok(new)
+}
+
+fn is_builtin_script(name: &str) -> bool {
+    BUILTIN_SCRIPTS.iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
 }
 
 /// A name safe to use as a file name.
@@ -719,6 +870,47 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
 #[cfg(test)]
 mod tests {
+    use super::Kind;
+
+    #[test]
+    fn user_items_rename_and_delete_to_the_trash() {
+        let root = std::env::temp_dir().join(format!("feedback-userlib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("scripts")).unwrap();
+        std::fs::write(root.join("scripts/wobble.glsl"), "// wobbles
+").unwrap();
+        std::fs::write(root.join("scripts/other.glsl"), "// other
+").unwrap();
+        assert_eq!(super::rename_in(&root, Kind::Script, "wobble", "wig gle!").unwrap(), "wig gle_");
+        assert!(root.join("scripts/wig gle_.glsl").exists() && !root.join("scripts/wobble.glsl").exists());
+        assert!(super::rename_in(&root, Kind::Script, "wig gle_", "Kuramoto").is_err(), "a built-in's name");
+        assert!(super::rename_in(&root, Kind::Script, "wig gle_", "other").is_err(), "taken");
+        assert!(super::delete_in(&root, Kind::Script, "bounce").is_err(), "built in");
+        let trash = super::delete_in(&root, Kind::Script, "wig gle_").unwrap();
+        assert!(trash.exists());
+        let names: Vec<String> = super::user_scripts(&root).into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["other"]);
+
+        // A device, saved the way the tracks view saves one.
+        let mut g = crate::examples::julia_music();
+        let dev = g.make_device(&[]).unwrap();
+        let mut sub = g.extract_device(dev).unwrap();
+        let face: Vec<String> =
+            sub.devices[0].controls.iter().filter_map(|c| sub.param(*c)).map(|p| p.name.clone()).collect();
+        assert!(!face.is_empty());
+        sub.save(&root.join("devices").join("julia")).unwrap();
+        let list = super::devices_in(&root);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].controls, face, "the face, read from project.json");
+        assert_eq!(super::rename_in(&root, Kind::Device, "julia", "fractal").unwrap(), "fractal");
+        let loaded = crate::graph::Graph::load(&root.join("devices").join("fractal")).unwrap();
+        assert_eq!(loaded.devices[0].name, "fractal", "it comes in under its new name");
+        super::delete_in(&root, Kind::Device, "fractal").unwrap();
+        assert!(super::devices_in(&root).is_empty());
+        assert!(root.join("trash").join("devices").join("fractal").join("project.json").exists());
+        assert!(super::delete_in(&root, Kind::Device, "fractal").is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
     #[test]
     fn every_builtin_compiles() {
         for preset in super::builtin() {

@@ -1,0 +1,14 @@
+id = 69
+title = "Library management: rename, delete to a trash folder, open folder; a device shows its face"
+status = "accepted"
+date = "2026-11-04"
+phase = "11"
+context = """The first user library (ADR-65) could only add things; renaming or removing a saved script or device meant finding %APPDATA% by hand."""
+decision = """In the library panel each of your scripts and devices has 'rename' and '×'. × asks once ('delete?') and then moves the item to <library>/trash/ (replacing an older one of the same name there), so a slip can be undone by hand. Rename refuses a name that's taken (case-only changes are allowed) or a built-in script's name, and renaming a device also renames the device inside its project.json, so it loads under the new name. Built-ins (bounce, kuramoto, path) have neither. SCRIPTS and DEVICES each have 'open folder', which opens that folder in Explorer (Finder or xdg-open elsewhere). A saved device's row lists its face (its control names), read from its project.json when the library is listed, not per frame."""
+alternatives = [
+  "Delete for good, with a confirm dialog (nothing to recover from a slip during a set).",
+  "The system recycle bin (needs a platform crate per OS for little gain).",
+]
+consequences = """The app never empties the trash folder. A device's picture isn't shown in the list yet (FU-39)."""
+overruled = false
+overrule_notes = ""

@@ -427,7 +427,7 @@ impl FrameRun<'_> {
                 }
             }
             scene.script_outputs = scripts.iter().map(|(id, r)| (*id, r.outputs_at(seconds))).collect();
-            scene.param_values = modulation::evaluate(&frame_params, &frame_mods, clock, &scene.band_levels, &scene.script_outputs).0;
+            scene.param_values = modulation::evaluate(&frame_params, &frame_mods, &scene.mix_levels, clock, &scene.band_levels, &scene.script_outputs).0;
             scene.param_values.extend(scene.extra_values.iter().cloned());
             let frame_time = FrameTime { dt: 1.0 / fps, fps, clock, tempo };
             let mut encoder = r.device.create_command_encoder(&Default::default());

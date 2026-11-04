@@ -111,6 +111,8 @@ enum Drag {
     Depth { owner: RouteOwner, index: usize, start_x: Pixels, start: f32 },
     Steps { id: NodeId },
     Track { id: NodeId, field: tracks_ui::TrackField, start_x: Pixels, start: f32 },
+    /// Moving a track along the TRACKS view by its grip (the order is the mix order).
+    TrackMove { id: NodeId, moved: bool },
     /// Sweeping an audio-band modulator's range across the spectrum.
     Band { id: NodeId, start_hz: f32 },
     AudioNode { id: NodeId, grab: Point<Pixels> },
@@ -205,6 +207,10 @@ pub struct FeedbackApp {
     tracks_view: bool,
     /// The track whose controls the bar (and the encoders) show; `None`: all controls.
     focus_track: Option<NodeId>,
+    /// The track fader whose "pick a modulator" list is open.
+    track_mod_picker: Option<(NodeId, tracks_ui::TrackField)>,
+    /// A user library item whose delete is waiting for a second click.
+    library_delete: Option<library_ui::LibraryItem>,
     script_library: Vec<library::ScriptPreset>,
     device_library: Vec<library::DevicePreset>,
     /// Shadertoy iMouse, sent with the scene.
@@ -374,6 +380,8 @@ impl FeedbackApp {
             bar_selection: Vec::new(),
             tracks_view: false,
             focus_track: None,
+            track_mod_picker: None,
+            library_delete: None,
             script_library: library::scripts(),
             device_library: library::devices(),
             rename: None,
@@ -604,8 +612,8 @@ impl FeedbackApp {
                 .tweak_value()
                 .map(|v| (crate::tweak::UNIFORM.to_string(), [v, 0.0]))
                 .into_iter()
-                .chain(self.graph.mix_values().into_iter().map(|(k, v)| (k, [v, 0.0])))
                 .collect(),
+            mix_levels: self.graph.mix_levels(),
             audio: self.audio_texture.clone(),
         };
         *self.renderer.scene.lock().unwrap() = scene;
@@ -873,6 +881,8 @@ impl FeedbackApp {
                 self.drag_track(id, field, start, dx);
                 self.push_scene();
             }
+            // The tracks themselves follow the pointer (see the TRACKS view).
+            Some(Drag::TrackMove { .. }) => {}
             Some(Drag::Steps { id }) => {
                 let id = *id;
                 self.edit_steps(id, position);
@@ -968,12 +978,17 @@ impl FeedbackApp {
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let [w, h] = self.graph.resolution;
+        // Wraps onto a second row in narrow windows rather than pushing buttons off the edge
+        // (the status line has its own bar at the bottom, ADR-66).
         div()
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap_2()
+            .gap_x_2()
+            .gap_y_1()
             .px_3()
-            .h(px(40.))
+            .py(px(6.))
+            .min_h(px(40.))
             .bg(rgb(colors::PANEL))
             .border_b_1()
             .border_color(rgb(colors::BORDER))
@@ -1081,16 +1096,32 @@ impl FeedbackApp {
                         cx.notify();
                     })),
             )
-            .child(div().flex_1())
-            .children(self.status.clone().map(|s| {
-                div().text_xs().text_color(rgb(colors::MUTED)).child(s)
-            }))
+    }
+
+    /// The status line, along the bottom of the window so messages are always visible.
+    fn render_status_bar(&self) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .h(px(22.))
+            .flex_shrink_0()
+            .bg(rgb(colors::PANEL))
+            .border_t_1()
+            .border_color(rgb(colors::BORDER))
+            .text_xs()
+            .text_color(rgb(colors::MUTED))
             .child(
                 div()
-                    .text_xs()
-                    .text_color(rgb(colors::MUTED))
-                    .child(format!("{:.0} fps", self.fps)),
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .children(self.status.clone()),
             )
+            .child(div().flex_shrink_0().child(format!("{:.0} fps", self.fps)))
     }
 
     fn render_node(&self, id: NodeId, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1662,6 +1693,7 @@ impl Render for FeedbackApp {
                     })),
             )
             .children(self.render_timeline(cx))
+            .child(self.render_status_bar())
             .children(self.render_mod_wire())
             .children(self.render_export_overlay(cx))
             .children(self.render_audio_settings(cx))

@@ -301,6 +301,11 @@ its controls. Every device is a **track**, and the tracks are mixed, picture and
   it. Double-click a track's name to rename it; **×** ungroups it (the nodes stay).
 - **Focus:** click a track and the control bar (and Push's encoder pages) show just its
   controls. Click it again for everything.
+- **Order:** drag a track's **⠿** grip sideways over another track to move it. Later tracks
+  are blended over earlier ones; the order is saved with the project.
+- **Modulation and MIDI:** **~** beside opacity or volume lists the modulators; pick one to
+  route it (the chip under the fader sets depth like a control's). In MIDI learn, click a
+  fader or **mute** and move a hardware control. Volume stays smooth (ramped per audio block).
 - **→ library** on a track saves the device to your library. Under **DEVICES** in the
   library panel, click one to add it to any project as a new track. Its controls are renamed
   if the project already has them (`seed` becomes `seed2`, and its shaders follow).
@@ -312,7 +317,10 @@ its controls. Every device is a **track**, and the tracks are mixed, picture and
 **→ Library** in the script editor saves the script to your library. **SCRIPTS** in the
 library panel lists the built-ins (bounce, kuramoto, path) and yours; click one to add it as a
 Script modulator. The library lives in `%APPDATA%/feedback/library/` (`scripts/` and
-`devices/`) and is the same in every project.
+`devices/`) and is the same in every project. Your scripts and devices have **rename** and
+**×** (click twice; it moves to the library's `trash/` folder), and **open folder** on SCRIPTS
+and DEVICES opens the folder. Saved devices list their controls under their name. Messages
+from every action appear in the status bar along the bottom of the window.
 
 ## Performing and recording
 

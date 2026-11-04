@@ -1,0 +1,14 @@
+id = 66
+title = "The status line gets its own bar at the bottom; the toolbar wraps"
+status = "accepted"
+date = "2026-11-04"
+phase = "11"
+context = """The status line sat at the right end of the toolbar, after the transport and the add-control buttons. At common window widths (1280-1600 px) the toolbar overflowed and the status line, where every action explains itself, was pushed out of the window."""
+decision = """The status line and the fps counter moved to a 22 px bar along the bottom of the window (below the timeline drawer when it's open). A long message is cut with an ellipsis rather than wrapping. The toolbar itself now wraps onto a second row when the window is too narrow for it, so no button is ever off screen."""
+alternatives = [
+  "Only wrap the toolbar, status still at its end (the message would jump between rows as the toolbar wraps, and still compete with buttons for room).",
+  "Show messages as toasts (they'd cover the graph and vanish before they're read during a set).",
+]
+consequences = """The graph area is 22 px shorter. In narrow windows the toolbar takes two rows (about 70 px instead of 40); everything below it is laid out from measured bounds, so nothing else moves wrongly."""
+overruled = false
+overrule_notes = ""

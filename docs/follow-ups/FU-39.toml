@@ -1,0 +1,7 @@
+id = 39
+title = "A device's picture in the library list"
+phase = "11"
+priority = "low"
+why = """The library list now shows a device's face (its control names) but not what it looks like; with a few saved devices, a thumbnail is the fastest way to pick one."""
+details = """When '→ library' saves a device, write its picture's current preview as preview.png in the device folder (the preview is already on the UI side), and show it in the DEVICES list beside the name when present."""
+status = "open"

@@ -874,6 +874,8 @@ impl Rt {
             }
         }
         for &(slot, gain) in &self.routing.master {
+            // A modulated track volume replaces the fader's, still ramped across the block.
+            let gain = self.program.as_ref().and_then(|p| p.track_gain(slot)).unwrap_or(gain);
             let from = self.gains[slot];
             let step = (gain - from) / n.max(1) as f32;
             for c in 0..2 {

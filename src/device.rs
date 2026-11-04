@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::graph::{Graph, NodeId, ParamId, Scope, View, MAX_INPUTS};
-use crate::modulation::{ModKind, Trigger};
+use crate::modulation::{ModKind, ModRoute, Trigger};
 
 /// How a track's picture combines with the tracks before it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -67,11 +67,40 @@ pub struct Track {
     /// Picture opacity, 0..1.
     pub opacity: f32,
     pub blend: Blend,
+    /// Modulators moving the opacity (depth is a fraction of 0..1), evaluated with the
+    /// shader controls on the render thread (ADR-67).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opacity_mods: Vec<ModRoute>,
+    /// Modulators moving the volume, evaluated per audio block by the modulation program.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volume_mods: Vec<ModRoute>,
 }
 
 impl Default for Track {
     fn default() -> Self {
-        Track { volume: 0.8, mute: false, opacity: 1.0, blend: Blend::Normal }
+        Track { volume: 0.8, mute: false, opacity: 1.0, blend: Blend::Normal, opacity_mods: Vec::new(), volume_mods: Vec::new() }
+    }
+}
+
+/// A track level the modulation moves: its base value (0..1) and its routes.
+#[derive(Clone, PartialEq, Debug)]
+pub struct MixLevel {
+    /// The uniform it's read as (`feedback_mix_<id>`).
+    pub uniform: String,
+    pub base: f32,
+    pub routes: Vec<ModRoute>,
+}
+
+impl MixLevel {
+    /// The level after modulation (`value` reads a route's source), clamped to 0..1.
+    pub fn value(&self, mut value: impl FnMut(&ModRoute) -> Option<f32>) -> f32 {
+        let mut t = self.base;
+        for r in &self.routes {
+            if let Some(v) = value(r) {
+                t += r.depth * v;
+            }
+        }
+        t.clamp(0.0, 1.0)
     }
 }
 
@@ -186,16 +215,34 @@ impl Graph {
     /// Dissolves a device; its nodes stay in the graph.
     pub fn ungroup_device(&mut self, id: NodeId) {
         self.devices.retain(|d| d.id != id);
+        self.prune_midi();
         self.sync_mix();
+    }
+
+    /// Moves a track to position `to` in the track order (the mix order: later tracks are
+    /// blended over earlier ones). Returns whether anything moved.
+    pub fn move_device(&mut self, id: NodeId, to: usize) -> bool {
+        let Some(from) = self.devices.iter().position(|d| d.id == id) else { return false };
+        let to = to.min(self.devices.len() - 1);
+        if from == to {
+            return false;
+        }
+        let d = self.devices.remove(from);
+        self.devices.insert(to, d);
+        self.sync_mix();
+        true
     }
 
     /// Forgets members that no longer exist (call after removing nodes).
     pub fn prune_devices(&mut self) {
         let ids: HashSet<NodeId> = self.all_item_ids().into_iter().collect();
         let params: HashSet<ParamId> = self.params.iter().map(|p| p.id).collect();
+        let mods: HashSet<NodeId> = self.modulators.iter().map(|m| m.id).collect();
         for d in &mut self.devices {
             d.members.retain(|m| ids.contains(m));
             d.controls.retain(|p| params.contains(p));
+            d.track.opacity_mods.retain(|r| mods.contains(&r.source));
+            d.track.volume_mods.retain(|r| mods.contains(&r.source));
             if d.picture.is_some_and(|p| !ids.contains(&p)) {
                 d.picture = None;
             }
@@ -271,7 +318,10 @@ impl Graph {
             p.audio.retain(|b| set.contains(&b.node));
             p.scripts.retain(|b| set.contains(&b.script));
         }
-        g.devices = vec![Device { controls: keep.iter().copied().filter(|p| d.controls.contains(p)).collect(), ..d }];
+        let mut d = Device { controls: keep.iter().copied().filter(|p| d.controls.contains(p)).collect(), ..d };
+        d.track.opacity_mods.retain(|r| set.contains(&r.source));
+        d.track.volume_mods.retain(|r| set.contains(&r.source));
+        g.devices = vec![d];
         Some(g)
     }
 
@@ -444,14 +494,40 @@ impl Graph {
             .collect()
     }
 
-    /// Track opacity uniforms and their values (muted pictures read 0).
-    pub fn mix_values(&self) -> Vec<(String, f32)> {
-        self.devices.iter().map(|d| (d.mix_uniform(), d.track.opacity.clamp(0.0, 1.0))).collect()
+    /// Track opacities with their modulation, for the renderer to evaluate each frame.
+    pub fn mix_levels(&self) -> Vec<MixLevel> {
+        self.devices
+            .iter()
+            .map(|d| MixLevel {
+                uniform: d.mix_uniform(),
+                base: d.track.opacity.clamp(0.0, 1.0),
+                routes: d.track.opacity_mods.clone(),
+            })
+            .collect()
     }
 
     /// The level an audio node is summed into the speakers at: its track's volume, or 1.
+    /// (Modulated volumes are moved from there by the modulation program, per block.)
     pub fn output_gain(&self, audio_node: NodeId) -> f32 {
         self.device_of(audio_node).map_or(1.0, |d| if d.track.mute { 0.0 } else { d.track.volume.clamp(0.0, 1.0) })
+    }
+
+    /// Tracks whose volume is modulated (and not muted): the level and the audio nodes it
+    /// sums into the speakers.
+    pub fn modulated_volumes(&self) -> Vec<(MixLevel, Vec<NodeId>)> {
+        self.devices
+            .iter()
+            .filter(|d| !d.track.mute && !d.track.volume_mods.is_empty())
+            .map(|d| {
+                let outs = self
+                    .audio_nodes
+                    .iter()
+                    .filter(|a| a.output && d.members.contains(&a.id))
+                    .map(|a| a.id)
+                    .collect();
+                (MixLevel { uniform: String::new(), base: d.track.volume.clamp(0.0, 1.0), routes: d.track.volume_mods.clone() }, outs)
+            })
+            .collect()
     }
 }
 
@@ -528,6 +604,9 @@ fn remap(g: &mut Graph, n: impl Fn(NodeId) -> NodeId, p: impl Fn(ParamId) -> Par
         }
         if let Some(x) = &mut d.picture {
             *x = n(*x);
+        }
+        for r in d.track.opacity_mods.iter_mut().chain(d.track.volume_mods.iter_mut()) {
+            r.source = n(r.source);
         }
     }
 }
@@ -615,6 +694,69 @@ mod tests {
         }
         assert!(g.mix.is_empty());
         assert!(g.nodes.iter().all(|n| n.name.starts_with("gen")));
+    }
+
+    #[test]
+    fn reordering_tracks_reorders_the_mix_and_is_saved() {
+        let mut g = Graph::default();
+        let mut pics = Vec::new();
+        for i in 0..5 {
+            let n = g.add_node("gen", [0.0, i as f32 * 100.0], "void mainImage(out vec4 c, vec2 p) { c = vec4(1.0); }");
+            g.make_device(&[n]).unwrap();
+            pics.push(n);
+        }
+        let ids: Vec<NodeId> = g.devices.iter().map(|d| d.id).collect();
+        let mix_nodes = g.mix.clone();
+        // The last track to the front: the first stage reads it first, the second stage the
+        // track that was fourth.
+        assert!(g.move_device(ids[4], 0));
+        assert!(!g.move_device(ids[4], 0), "already there");
+        assert_eq!(g.devices.iter().map(|d| d.id).collect::<Vec<_>>(), [ids[4], ids[0], ids[1], ids[2], ids[3]]);
+        assert_eq!(g.mix, mix_nodes, "same mix nodes, rewired");
+        let first = g.node(g.mix[0]).unwrap();
+        assert_eq!(first.inputs, [Some(pics[4]), Some(pics[0]), Some(pics[1]), Some(pics[2])]);
+        let order: Vec<usize> = ids.iter().map(|id| first.source.find(&format!("feedback_mix_{id});")).unwrap_or(usize::MAX)).collect();
+        assert!(order[4] < order[0] && order[0] < order[1] && order[1] < order[2], "blended in track order");
+        assert_eq!(g.node(g.mix[1]).unwrap().inputs[1], Some(pics[3]));
+        // Past the end clamps.
+        assert!(g.move_device(ids[4], 99));
+        assert_eq!(g.devices.last().unwrap().id, ids[4]);
+        // The order is the project's.
+        let json = serde_json::to_string(&g).unwrap();
+        let back: Graph = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.devices.iter().map(|d| d.id).collect::<Vec<_>>(), g.devices.iter().map(|d| d.id).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn opacity_modulation_is_a_uniform_value_not_a_recompile() {
+        use crate::modulation::{Lfo, Rate, Shape};
+        let mut g = Graph::default();
+        let n = g.add_node("gen", [0.0; 2], "void mainImage(out vec4 c, vec2 p) { c = vec4(1.0); }");
+        let dev = g.make_device(&[n]).unwrap();
+        let lfo = g.add_modulator(
+            ModKind::Lfo(Lfo { shape: Shape::Saw, rate: Rate::Beats(4.0), phase: 0.0, bipolar: false }),
+            [0.0; 2],
+        );
+        let rev = g.node(g.mix[0]).unwrap().rev;
+        let t = &mut g.device_mut(dev).unwrap().track;
+        t.opacity = 0.25;
+        t.opacity_mods.push(ModRoute::new(lfo, 0.5, 0));
+        g.sync_mix();
+        assert_eq!(g.node(g.mix[0]).unwrap().rev, rev, "the mix source doesn't change");
+        let clock = crate::modulation::Clock { beat: 2.0, seconds: 1.0 };
+        let (values, _) = crate::modulation::evaluate(&g.params, &g.modulators, &g.mix_levels(), clock, &HashMap::new(), &HashMap::new());
+        let uniform = g.device(dev).unwrap().mix_uniform();
+        assert!((values[&uniform][0] - 0.5).abs() < 1e-6, "0.25 + 0.5 * saw(0.5): {:?}", values[&uniform]);
+
+        // A device keeps its own routes when saved and loaded elsewhere (ids remapped).
+        g.device_mut(dev).unwrap().members.push(lfo);
+        let sub = g.extract_device(dev).unwrap();
+        let mut other = Graph::default();
+        other.add_node("x", [0.0; 2], "");
+        let merged = other.merge_device(sub, [0.0, 0.0]);
+        let d = other.device(merged.device).unwrap();
+        assert_eq!(d.track.opacity_mods.len(), 1);
+        assert!(other.modulator(d.track.opacity_mods[0].source).is_some());
     }
 
     #[test]

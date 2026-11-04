@@ -187,6 +187,12 @@ pub enum Target {
     BankTouch(usize),
     /// The next or previous page of eight.
     BankPage { next: bool },
+    /// A track's picture opacity (0..1), by device id.
+    TrackOpacity(NodeId),
+    /// A track's volume (0..1), by device id.
+    TrackVolume(NodeId),
+    /// Mutes or unmutes a track (on press).
+    TrackMute(NodeId),
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -293,6 +299,7 @@ impl MidiMap {
             Target::Param { id, .. } => graph.param(id).is_some(),
             Target::ModAmount(id) | Target::Fire(id) => graph.modulator(id).is_some(),
             Target::Background(id) => graph.node(id).is_some(),
+            Target::TrackOpacity(id) | Target::TrackVolume(id) | Target::TrackMute(id) => graph.device(id).is_some(),
             _ => true,
         });
     }
@@ -319,6 +326,9 @@ pub enum Action {
     Record,
     BankPage(i32),
     BankTouch { slot: usize, down: bool },
+    TrackOpacity { id: NodeId, value: f32 },
+    TrackVolume { id: NodeId, value: f32 },
+    TrackMute(NodeId),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -483,6 +493,27 @@ impl Engine {
                 };
                 out.push(Action::ModAmount { id, value: value.clamp(0.0, 1.0) });
             }
+            Target::TrackOpacity(id) | Target::TrackVolume(id) => {
+                let opacity = matches!(m.target, Target::TrackOpacity(_));
+                let Some(t) = graph.device(id).map(|d| &d.track) else { return };
+                let current = if opacity { t.opacity } else { t.volume };
+                let value = match input {
+                    Input::Abs(t) => {
+                        let t = m.range[0] + (m.range[1] - m.range[0]) * t;
+                        if !self.allow(m, current, t) {
+                            return;
+                        }
+                        t
+                    }
+                    Input::Rel(d) => current + self.step(m, d),
+                    Input::Note(Some(v)) => {
+                        if m.velocity { v as f32 / 127.0 } else { m.range[1] }
+                    }
+                    Input::Note(None) => return,
+                };
+                let value = value.clamp(0.0, 1.0);
+                out.push(if opacity { Action::TrackOpacity { id, value } } else { Action::TrackVolume { id, value } });
+            }
             Target::Tempo => match input {
                 Input::Abs(t) => out.push(Action::SetTempo((60.0 + 120.0 * t as f64).round())),
                 Input::Rel(d) => out.push(Action::NudgeTempo(d as f64 * if self.fine { 0.1 } else { 0.5 })),
@@ -515,6 +546,7 @@ impl Engine {
                     Target::Scene(i) => Action::Scene(i),
                     Target::Cue(i) => Action::Cue(i),
                     Target::Record => Action::Record,
+                    Target::TrackMute(id) => Action::TrackMute(id),
                     _ => return,
                 });
             }
@@ -584,6 +616,14 @@ pub fn feedback(m: &Mapping, s: &FeedbackState) -> Option<[u8; 3]> {
         Target::ModAmount(id) if m.mode == Mode::Absolute => {
             (s.graph.modulator(id)?.amount.clamp(0.0, 1.0) * 127.0).round() as u8
         }
+        Target::TrackOpacity(id) | Target::TrackVolume(id) if m.mode == Mode::Absolute => {
+            let t = &s.graph.device(id)?.track;
+            let v = if matches!(m.target, Target::TrackOpacity(_)) { t.opacity } else { t.volume };
+            let span = (m.range[1] - m.range[0]).abs().max(1e-6);
+            (((v - m.range[0].min(m.range[1])) / span).clamp(0.0, 1.0) * 127.0).round() as u8
+        }
+        // Lit while the track plays.
+        Target::TrackMute(id) => switch(!s.graph.device(id)?.track.mute),
         Target::Transport(TransportAction::PlayStop) => switch(s.playing),
         Target::Background(id) => switch(s.background == Some(id)),
         Target::Snapshot { slot, store: false } => switch(s.snapshots.get(slot).copied().unwrap_or(false)),
@@ -830,6 +870,31 @@ mod tests {
         let map = map_to(Target::Transport(TransportAction::PlayStop), Source::Cc(85), Mode::Absolute);
         assert_eq!(e.process(&map, &g, "dev", &cc(85, 127)).len(), 1);
         assert!(e.process(&map, &g, "dev", &cc(85, 0)).is_empty());
+    }
+
+    #[test]
+    fn track_faders_and_mute_map_to_midi() {
+        let mut g = Graph::default();
+        let n = g.add_node("a", [0.0; 2], "");
+        let dev = g.make_device(&[n]).unwrap();
+        let mut e = Engine::default();
+        let vol = map_to(Target::TrackVolume(dev), Source::Cc(7), Mode::Absolute);
+        assert_eq!(e.process(&vol, &g, "dev", &cc(7, 127)), vec![Action::TrackVolume { id: dev, value: 1.0 }]);
+        let op = map_to(Target::TrackOpacity(dev), Source::Cc(8), Mode::Relative(Encoding::TwosComplement));
+        // Opacity starts at 1: turning right stays there, left comes down a step.
+        assert_eq!(e.process(&op, &g, "dev", &cc(8, 127)), vec![Action::TrackOpacity { id: dev, value: 1.0 - 1.0 / 128.0 }]);
+        let mute = map_to(Target::TrackMute(dev), Source::Note(36), Mode::Absolute);
+        let on = Message::NoteOn { channel: 0, note: 36, velocity: 100 };
+        assert_eq!(e.process(&mute, &g, "dev", &on), vec![Action::TrackMute(dev)]);
+        // Feedback: the fader's level, and the pad lit while the track plays.
+        g.device_mut(dev).unwrap().track.volume = 0.5;
+        let s = FeedbackState { graph: &g, playing: false, background: None, snapshots: &[], fine: false, audio_playing: false, bank: &[], page: (0, 1) };
+        assert_eq!(feedback(&vol.mappings[0], &s), Some([0xb0, 7, 64]));
+        assert_eq!(feedback(&mute.mappings[0], &s), Some([0x90, 36, 127]));
+        // Mappings go with their track.
+        g.midi = vol.clone();
+        g.ungroup_device(dev);
+        assert!(g.midi.mappings.is_empty());
     }
 
     #[test]

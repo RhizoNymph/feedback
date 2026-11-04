@@ -102,8 +102,10 @@ pub struct Scene {
     /// modulation at that frame's clock); anything the UI puts here is overwritten.
     pub param_values: HashMap<String, [f32; 2]>,
     /// Uniforms that aren't controls, set after modulation: a number being dragged in the
-    /// editor (`tweak::UNIFORM`) and the tracks' opacities for the mix.
+    /// editor (`tweak::UNIFORM`).
     pub extra_values: Vec<(String, [f32; 2])>,
+    /// The tracks' opacities for the mix, modulated with the controls each frame.
+    pub mix_levels: Vec<crate::device::MixLevel>,
     /// `AUDIO_TEXTURE_WIDTH` spectrum bytes followed by as many waveform bytes.
     pub audio: Option<Arc<[u8]>>,
 }
@@ -516,7 +518,7 @@ impl Renderer {
             // Probes are measured here, so the render thread's own levels are the freshest.
             scene.band_levels.extend(self.probes.levels.iter().map(|(k, v)| (*k, *v)));
             let (values, mod_outputs) =
-                modulation::evaluate(&scene.params, &scene.modulators, clock, &scene.band_levels, &scene.script_outputs);
+                modulation::evaluate(&scene.params, &scene.modulators, &scene.mix_levels, clock, &scene.band_levels, &scene.script_outputs);
             scene.param_values = values;
             scene.param_values.extend(scene.extra_values.iter().cloned());
             let compiled = self.sync_nodes(&scene);

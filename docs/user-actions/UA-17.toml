@@ -1,0 +1,16 @@
+id = 17
+title = "Try the tracks and library polish"
+phase = "11"
+blocking = false
+why = """Only you can say whether the reordering, the ~ modulation list and the library actions feel right in a set."""
+steps = [
+  "Rebuild. Make the window narrow: the toolbar wraps onto two rows and messages stay visible in the bar along the bottom.",
+  "Open a project with two or more tracks (examples/julia-music, '+ make a device', then add a device from DEVICES). In TRACKS, drag a track's ⠿ grip over another track: the order and the MIX follow. Save and reopen: the order stays.",
+  "Click ~ beside a track's opacity and pick an LFO: the picture fades with it and the fader shows a teal tick. Do the same for volume with a slow LFO and listen for clicks or zipper noise.",
+  "Turn on MIDI learn, click a track's volume fader (or its mute chip) and move a fader (or press a pad) on the MiniLab, KeyLab or Push.",
+  "In the library panel, rename and delete (× twice) a script and a device you saved. 'open folder' opens the library folder; deleted items are in its trash/ folder.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

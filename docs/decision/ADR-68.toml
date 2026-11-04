@@ -1,0 +1,14 @@
+id = 68
+title = "Tracks reorder by dragging their grip; the order is the mix order and is saved"
+status = "accepted"
+date = "2026-11-04"
+phase = "11"
+context = """Track order was the order devices were made or loaded (ADR-64), and the order decides what's blended over what."""
+decision = """Each track has a grip (⠿) left of its name; drag it sideways over another track and it takes that track's place, live, while the pointer moves. The order is Graph.devices, so it's saved with the project, and sync_mix rewires the generated mix nodes to follow (later tracks are blended over earlier ones; the same mix nodes are reused with their source and inputs rewritten, so a reorder costs one recompile of the mix). One undo step per drag."""
+alternatives = [
+  "◀ ▶ buttons on each track (more clicks, and more chips in an already busy column).",
+  "A separate mix order independent of the track order (two orders to keep in your head).",
+]
+consequences = """Dragging the grip doesn't focus the track (clicking anywhere else on it still does)."""
+overruled = false
+overrule_notes = ""

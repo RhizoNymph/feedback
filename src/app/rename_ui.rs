@@ -1,11 +1,19 @@
-//! Renaming nodes (shader, modulator, audio): double-click a node's name.
+//! Renaming nodes (shader, modulator, audio) and tracks: double-click a name. Also renames
+//! your scripts and devices in the library panel.
 
 use gpui_kit::component::input::Input;
 
 use super::*;
 
+/// What's being renamed.
+#[derive(Clone, PartialEq)]
+pub(super) enum RenameTarget {
+    Node(NodeId),
+    Library(library_ui::LibraryItem),
+}
+
 pub(super) struct Rename {
-    id: NodeId,
+    target: RenameTarget,
     input: Entity<InputState>,
     _sub: Subscription,
 }
@@ -21,17 +29,36 @@ impl FeedbackApp {
     }
 
     pub(super) fn begin_rename(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self.current_name(id) else { return };
+        self.begin_rename_of(RenameTarget::Node(id), window, cx);
+    }
+
+    pub(super) fn begin_rename_of(&mut self, target: RenameTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let name = match &target {
+            RenameTarget::Node(id) => self.current_name(*id),
+            RenameTarget::Library(item) => Some(item.name.clone()),
+        };
+        let Some(name) = name else { return };
         let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        let t = target.clone();
         let sub = cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
                 let new = input.read(cx).value().trim().to_string();
-                this.apply_rename(id, new, cx);
+                this.finish_rename(t.clone(), new, cx);
             }
         });
         input.update(cx, |i, cx| i.focus(window, cx));
-        self.rename = Some(Rename { id, input, _sub: sub });
+        self.rename = Some(Rename { target, input, _sub: sub });
         cx.notify();
+    }
+
+    fn finish_rename(&mut self, target: RenameTarget, new: String, cx: &mut Context<Self>) {
+        match target {
+            RenameTarget::Node(id) => self.apply_rename(id, new, cx),
+            RenameTarget::Library(item) => {
+                self.rename = None;
+                self.rename_library_item(item, new, cx);
+            }
+        }
     }
 
     fn apply_rename(&mut self, id: NodeId, new: String, cx: &mut Context<Self>) {
@@ -72,7 +99,11 @@ impl FeedbackApp {
 
     pub(super) fn render_rename(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let r = self.rename.as_ref()?;
-        let id = r.id;
+        let target = r.target.clone();
+        let title = match &target {
+            RenameTarget::Node(_) => "Rename".to_string(),
+            RenameTarget::Library(item) => format!("Rename the {} {} in your library", item.kind.label(), item.name),
+        };
         Some(
             div()
                 .id("rename-overlay")
@@ -99,13 +130,13 @@ impl FeedbackApp {
                         .border_color(rgb(colors::BORDER))
                         .bg(rgb(colors::PANEL))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(div().text_sm().child("Rename"))
+                        .child(div().text_sm().child(title))
                         .child(Input::new(&r.input).small())
                         .child(
                             div().flex().gap_2().child(div().flex_1()).child(
                                 Button::new("rename-ok").small().primary().label("Rename").on_click(cx.listener(move |this, _, _, cx| {
                                     let new = this.rename.as_ref().map(|r| r.input.read(cx).value().trim().to_string()).unwrap_or_default();
-                                    this.apply_rename(id, new, cx);
+                                    this.finish_rename(target.clone(), new, cx);
                                 })),
                             ),
                         ),

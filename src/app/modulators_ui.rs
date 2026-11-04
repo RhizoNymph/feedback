@@ -17,6 +17,8 @@ pub(super) enum RouteOwner {
     Param(ParamId),
     /// Routes into a modulator's amount.
     Mod(NodeId),
+    /// Routes into a track's opacity or volume (by device id).
+    Track(NodeId, super::tracks_ui::TrackField),
 }
 
 /// Control-domain wires, ports and highlights.
@@ -428,7 +430,7 @@ impl FeedbackApp {
     }
 
     /// What a route reads, as of the last frame.
-    fn route_value(&self, r: &ModRoute) -> f32 {
+    pub(super) fn route_value(&self, r: &ModRoute) -> f32 {
         if r.output == 0 {
             return self.mod_outputs.get(&r.source).copied().unwrap_or(0.0);
         }
@@ -437,7 +439,7 @@ impl FeedbackApp {
     }
 
     /// "name" for a modulator's only output, "name.output" for a script's.
-    fn output_name(&self, id: NodeId, output: u8) -> String {
+    pub(super) fn output_name(&self, id: NodeId, output: u8) -> String {
         let Some(m) = self.graph.modulator(id) else { return "?".into() };
         match &m.kind {
             ModKind::Script(s) => match s.interface().1.get(output as usize) {
@@ -1225,6 +1227,10 @@ impl FeedbackApp {
         match owner {
             RouteOwner::Param(id) => self.graph.param_mut(id).map(|p| &mut p.mods),
             RouteOwner::Mod(id) => self.graph.modulator_mut(id).map(|m| &mut m.mods),
+            RouteOwner::Track(id, field) => self.graph.device_mut(id).map(|d| match field {
+                super::tracks_ui::TrackField::Opacity => &mut d.track.opacity_mods,
+                super::tracks_ui::TrackField::Volume => &mut d.track.volume_mods,
+            }),
         }
     }
 
@@ -1234,7 +1240,7 @@ impl FeedbackApp {
     }
 
     /// One chip per modulation route: drag sideways for depth, double-click to flip, × removes.
-    fn render_routes(
+    pub(super) fn render_routes(
         &self,
         owner: RouteOwner,
         routes: &[ModRoute],
@@ -1247,6 +1253,7 @@ impl FeedbackApp {
         let key = match owner {
             RouteOwner::Param(id) => format!("p{id}"),
             RouteOwner::Mod(id) => format!("m{id}"),
+            RouteOwner::Track(id, field) => format!("t{id}{field:?}"),
         };
         let chips = routes.iter().enumerate().map(|(index, route)| {
             // A script playing a Notes modulator's hits: the hits aren't one of its outputs.

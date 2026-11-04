@@ -1,0 +1,7 @@
+id = 40
+title = "Track levels in takes, snapshots and on Push"
+phase = "11"
+priority = "medium"
+why = """Track opacity, volume and mute can be modulated and mapped to MIDI now (ADR-67), but a take doesn't record their moves, snapshots don't store them, and Push's track buttons don't do anything with tracks yet."""
+details = """Record track fader moves and mute presses in takes (as their own lanes in the timeline), store them in snapshots and scenes, and give Push a mixer mode: the eight encoders on the tracks' volumes (or opacities, toggled), the upper row of buttons focusing a track, the lower row muting it."""
+status = "open"

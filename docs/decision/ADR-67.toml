@@ -1,0 +1,15 @@
+id = 67
+title = "Track opacity and volume are modulation and MIDI targets: routes on the track, opacity on the render thread, volume in the audio program"
+status = "accepted"
+date = "2026-11-04"
+phase = "11"
+context = """Track faders couldn't be modulated or mapped to MIDI (ADR-64), which is most of what a mixer is for live. Opacity had to stay a uniform (no recompile per move) and volume had to stay ramped (no clicks)."""
+decision = """A track keeps its own routes (opacity_mods, volume_mods: the same ModRoute as controls, depth a fraction of 0..1), saved with the project and with the device. Opacity is evaluated on the render thread with the controls, every frame (Scene.mix_levels into the feedback_mix_<id> uniform), so live and offline export see the same modulated value and the mix source never changes. Volume is evaluated by the audio thread's modulation program once per block (like controls bound to plugin parameters) and replaces the fader level for that track's speaker outputs; the engine still ramps from the last block's level across the block, so modulated volume is smooth, and export follows it too. A muted track ignores its volume routes. In the TRACKS view a ~ chip beside each fader lists the modulators (and each script output) to route; the route chips under the fader work like a control's (drag for depth, double-click to flip, × removes), and a teal tick on the fader shows where the modulation has it. MIDI: three new targets per track (opacity, volume, mute), learned by clicking the fader or the mute chip in MIDI learn, or from the MIDI panel's target list; absolute targets send their level back to the hardware, and mute lights while the track plays."""
+alternatives = [
+  "Track faders as hidden controls (Params), reusing all the plumbing: but they'd appear in snapshots, takes and the bar's count, and a control's name is a uniform that shaders could collide with.",
+  "Volume modulation computed by the UI at 60 Hz and resent as routing: steppy (16 ms stairs), and export would miss it.",
+  "Drag a modulator's wire onto a track fader: the graph isn't on screen in the TRACKS view; the ~ list works without switching views.",
+]
+consequences = """Track fader moves are not yet recorded in takes or stored in snapshots, and aren't on Push's track buttons (FU-40). A modulated track volume puts the modulation program on the audio thread even when nothing else needs it (it's small)."""
+overruled = false
+overrule_notes = ""

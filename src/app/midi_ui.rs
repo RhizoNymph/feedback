@@ -135,6 +135,9 @@ impl FeedbackApp {
                     .param(id)
                     .is_some_and(|p| matches!(p.kind, ControlKind::Slider | ControlKind::Knob));
             }
+            if matches!(target, Target::TrackOpacity(_) | Target::TrackVolume(_)) {
+                m.velocity = true;
+            }
         }
         let label = format!("{} {} → {}", short_device(&m.device), m.source.label(), self.target_label(&target));
         self.graph.midi.add(m);
@@ -180,6 +183,23 @@ impl FeedbackApp {
             Action::ModAmount { id, value } => {
                 if let Some(m) = self.graph.modulator_mut(id) {
                     m.amount = value;
+                }
+            }
+            // Track faders: the routing (volume, ramped per block) and the mix uniform
+            // (opacity) follow on the next frame; nothing recompiles.
+            Action::TrackOpacity { id, value } => {
+                if let Some(d) = self.graph.device_mut(id) {
+                    d.track.opacity = value;
+                }
+            }
+            Action::TrackVolume { id, value } => {
+                if let Some(d) = self.graph.device_mut(id) {
+                    d.track.volume = value;
+                }
+            }
+            Action::TrackMute(id) => {
+                if let Some(d) = self.graph.device_mut(id) {
+                    d.track.mute = !d.track.mute;
                 }
             }
             Action::Fire(id) => {
@@ -450,6 +470,7 @@ impl FeedbackApp {
         let param = |id| self.graph.param(id).map_or("?".to_string(), |p| p.name.clone());
         let modu = |id| self.graph.modulator(id).map_or("?".to_string(), |m| m.name.clone());
         let node = |id| self.graph.node(id).map_or("?".to_string(), |n| n.name.clone());
+        let track = |id| self.graph.device(id).map_or("?".to_string(), |d| d.name.clone());
         match *t {
             Target::Param { id, axis } => {
                 let xy = self.graph.param(id).is_some_and(|p| p.kind == ControlKind::XyPad);
@@ -478,6 +499,9 @@ impl FeedbackApp {
             Target::BankTouch(i) => format!("touch encoder {}", i + 1),
             Target::BankPage { next: true } => "next page of controls".into(),
             Target::BankPage { next: false } => "previous page of controls".into(),
+            Target::TrackOpacity(id) => format!("{} opacity", track(id)),
+            Target::TrackVolume(id) => format!("{} volume", track(id)),
+            Target::TrackMute(id) => format!("mute {}", track(id)),
         }
     }
 
@@ -676,6 +700,9 @@ impl FeedbackApp {
             if matches!(m.kind, ModKind::Envelope(_)) {
                 targets.push(Target::Fire(m.id));
             }
+        }
+        for d in &self.graph.devices {
+            targets.extend([Target::TrackOpacity(d.id), Target::TrackVolume(d.id), Target::TrackMute(d.id)]);
         }
         targets.extend(self.graph.nodes.iter().map(|n| Target::Background(n.id)));
         targets.extend((0..SNAPSHOT_SLOTS).map(|slot| Target::Snapshot { slot, store: false }));

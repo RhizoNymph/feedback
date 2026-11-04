@@ -4,9 +4,10 @@
 
 use crate::device::Blend;
 use crate::library::{self, DevicePreset};
-use crate::modulation::ModKind;
+use crate::mapping::Target;
+use crate::modulation::{ModKind, ModRoute};
 
-use super::modulators_ui::chip;
+use super::modulators_ui::{RouteOwner, chip};
 use super::*;
 
 const TRACK_W: f32 = 220.0;
@@ -17,6 +18,23 @@ const MEDIA_H: f32 = 124.0;
 pub(super) enum TrackField {
     Volume,
     Opacity,
+}
+
+impl TrackField {
+    /// The MIDI target for this fader on track `id`.
+    fn target(self, id: NodeId) -> Target {
+        match self {
+            TrackField::Volume => Target::TrackVolume(id),
+            TrackField::Opacity => Target::TrackOpacity(id),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            TrackField::Volume => "volume",
+            TrackField::Opacity => "opacity",
+        }
+    }
 }
 
 impl FeedbackApp {
@@ -197,7 +215,46 @@ impl FeedbackApp {
         }
     }
 
-    fn render_fader(&self, id: NodeId, field: TrackField, value: f32, color: u32, label: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+    /// A track's routes into a fader.
+    fn track_routes(&self, id: NodeId, field: TrackField) -> &[ModRoute] {
+        match (self.graph.device(id), field) {
+            (Some(d), TrackField::Opacity) => &d.track.opacity_mods,
+            (Some(d), TrackField::Volume) => &d.track.volume_mods,
+            (None, _) => &[],
+        }
+    }
+
+    /// Where the modulation has the fader now (as of the last frame), when it's modulated.
+    fn modulated_level(&self, id: NodeId, field: TrackField, base: f32) -> Option<f32> {
+        let routes = self.track_routes(id, field);
+        if routes.is_empty() {
+            return None;
+        }
+        Some(routes.iter().fold(base, |t, r| t + r.depth * self.route_value(r)).clamp(0.0, 1.0))
+    }
+
+    /// Routes a modulator output into a track fader (from the fader's ~ list).
+    fn route_to_track(&mut self, id: NodeId, field: TrackField, source: NodeId, output: u8, cx: &mut Context<Self>) {
+        self.checkpoint();
+        let name = self.output_name(source, output);
+        let track = self.graph.device(id).map(|d| d.name.clone()).unwrap_or_default();
+        if let Some(routes) = self.routes_mut(RouteOwner::Track(id, field)) {
+            if !routes.iter().any(|r| r.source == source && r.output == output) {
+                routes.push(ModRoute { source, depth: 0.5, axis: 0, output });
+            }
+            self.status = Some(
+                format!("{name} → {track} {}; drag the chip sideways for depth, double-click it to flip", field.label()).into(),
+            );
+        }
+        self.track_mod_picker = None;
+        self.push_scene();
+        cx.notify();
+    }
+
+    fn render_fader(&self, id: NodeId, field: TrackField, value: f32, color: u32, cx: &mut Context<Self>) -> impl IntoElement {
+        let label = field.label();
+        let modulated = self.modulated_level(id, field, value);
+        let learning = self.learning(&field.target(id));
         div()
             .id(SharedString::from(format!("fader-{id}-{label}")))
             .flex()
@@ -205,20 +262,37 @@ impl FeedbackApp {
             .gap_2()
             .h(px(20.))
             .cursor_ew_resize()
-            .child(div().w(px(52.)).text_xs().text_color(rgb(colors::MUTED)).child(label))
             .child(
                 div()
+                    .w(px(52.))
+                    .text_xs()
+                    .text_color(rgb(if learning { colors::PORT_OUT } else { colors::MUTED }))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .relative()
                     .flex_1()
                     .h(px(6.))
                     .rounded_full()
                     .bg(rgb(colors::BG))
-                    .child(div().h_full().w(relative(value)).rounded_full().bg(rgb(color))),
+                    .when(learning, |d| d.border_1().border_color(rgb(colors::PORT_OUT)))
+                    .child(div().h_full().w(relative(value)).rounded_full().bg(rgb(color)))
+                    .children(modulated.map(|m| {
+                        // Where the modulation has it now.
+                        div().absolute().top(px(-2.)).h(px(10.)).w(px(2.)).left(relative(m)).bg(rgb(MOD_COLOR))
+                    })),
             )
-            .child(div().w(px(34.)).text_right().text_xs().child(format!("{:.0}%", value * 100.0)))
+            .child(div().w(px(34.)).text_right().text_xs().child(format!("{:.0}%", modulated.unwrap_or(value) * 100.0)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
+                    if this.midi.learn.is_some() {
+                        // In MIDI learn, the fader is the target.
+                        this.arm_learn(field.target(id), cx);
+                        return;
+                    }
                     this.checkpoint();
                     this.drag = Some(Drag::Track { id, field, start_x: ev.position.x, start: value });
                     cx.notify();
@@ -226,9 +300,97 @@ impl FeedbackApp {
             )
     }
 
+    /// A fader's route chips, and (when its ~ chip is on) the modulators to pick from.
+    fn render_fader_mods(&self, id: NodeId, field: TrackField, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.track_mod_picker == Some((id, field));
+        let routes = self.track_routes(id, field).to_vec();
+        let mut outputs: Vec<(NodeId, u8, String)> = Vec::new();
+        if open {
+            for m in &self.graph.modulators {
+                let n = match &m.kind {
+                    ModKind::Script(s) => s.interface().1.len().max(1),
+                    _ => 1,
+                };
+                for k in 0..n as u8 {
+                    if !routes.iter().any(|r| r.source == m.id && r.output == k) {
+                        outputs.push((m.id, k, self.output_name(m.id, k)));
+                    }
+                }
+            }
+        }
+        let key = format!("{id}-{}", field.label());
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(self.render_routes(RouteOwner::Track(id, field), &routes, Vec::new(), cx))
+            .when(open, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .p_1()
+                        .rounded_sm()
+                        .bg(rgb(colors::BG))
+                        .when(outputs.is_empty(), |d| {
+                            d.child(div().text_xs().text_color(rgb(colors::MUTED)).child("no modulators to route (add one from the library)"))
+                        })
+                        .children(outputs.into_iter().enumerate().map(|(i, (source, output, name))| {
+                            chip(format!("pick-{key}-{i}"), name, true).on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.route_to_track(id, field, source, output, cx);
+                                }),
+                            )
+                        })),
+                )
+            })
+    }
+
+    /// The ~ chip beside a fader: opens its list of modulators.
+    fn mod_chip(&self, id: NodeId, field: TrackField, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.track_mod_picker == Some((id, field));
+        let modulated = !self.track_routes(id, field).is_empty();
+        chip(format!("mod-{id}-{}", field.label()), "~".into(), open || modulated)
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("Modulate: pick a modulator to move this fader").build(window, cx)
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.track_mod_picker = if this.track_mod_picker == Some((id, field)) { None } else { Some((id, field)) };
+                    cx.notify();
+                }),
+            )
+    }
+
+    /// Dragging a track's grip over another track moves it there.
+    fn hover_track_while_moving(&mut self, over: NodeId, cx: &mut Context<Self>) {
+        let Some(Drag::TrackMove { id, moved }) = self.drag else { return };
+        if id == over {
+            return;
+        }
+        let Some(to) = self.graph.devices.iter().position(|d| d.id == over) else { return };
+        if !moved {
+            self.checkpoint();
+        }
+        if self.graph.move_device(id, to) {
+            self.drag = Some(Drag::TrackMove { id, moved: true });
+            let name = self.graph.device(id).map(|d| d.name.clone()).unwrap_or_default();
+            self.status = Some(format!("{name} is now track {} (later tracks are blended over earlier ones)", to + 1).into());
+            self.push_scene();
+            cx.notify();
+        }
+    }
+
     fn render_track(&self, d: &crate::device::Device, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = d.id;
         let focused = self.focus_track == Some(id);
+        let moving = matches!(self.drag, Some(Drag::TrackMove { id: m, .. }) if m == id);
+        let mute_learning = self.learning(&Target::TrackMute(id));
         let picture = d.picture.and_then(|p| self.previews.get(&p).cloned());
         let picture_id = d.picture;
         let error = d.picture.and_then(|p| self.errors.get(&p)).map(|e| e.to_string());
@@ -239,7 +401,28 @@ impl FeedbackApp {
             .items_center()
             .gap_1()
             .h(px(24.))
-            .child(div().size(px(8.)).rounded_full().bg(rgb(if focused { colors::ACCENT } else { colors::MUTED })))
+            .child(
+                div()
+                    .id(SharedString::from(format!("track-grip-{id}")))
+                    .px_1()
+                    .text_sm()
+                    .cursor_grab()
+                    .text_color(rgb(if focused { colors::ACCENT } else { colors::MUTED }))
+                    .hover(|s| s.text_color(rgb(colors::TEXT)))
+                    .child("⠿")
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("Drag sideways to reorder (later tracks are blended over earlier ones)")
+                            .build(window, cx)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.drag = Some(Drag::TrackMove { id, moved: false });
+                            cx.notify();
+                        }),
+                    ),
+            )
             .child(
                 div()
                     .id(SharedString::from(format!("track-name-{id}")))
@@ -306,8 +489,9 @@ impl FeedbackApp {
             .p_2()
             .rounded_md()
             .border_1()
-            .border_color(rgb(if focused { colors::ACCENT } else { colors::BORDER }))
+            .border_color(rgb(if moving { colors::PORT_OUT } else if focused { colors::ACCENT } else { colors::BORDER }))
             .bg(rgb(colors::NODE))
+            .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| this.hover_track_while_moving(id, cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -322,7 +506,8 @@ impl FeedbackApp {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(div().flex_1().child(self.render_fader(id, TrackField::Opacity, t.opacity, colors::ACCENT, "opacity", cx)))
+                    .child(div().flex_1().child(self.render_fader(id, TrackField::Opacity, t.opacity, colors::ACCENT, cx)))
+                    .child(self.mod_chip(id, TrackField::Opacity, cx))
                     .child(chip(format!("blend-{id}"), t.blend.label().into(), t.blend != Blend::Normal).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
@@ -337,16 +522,22 @@ impl FeedbackApp {
                         }),
                     )),
             )
+            .child(self.render_fader_mods(id, TrackField::Opacity, cx))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(div().flex_1().child(self.render_fader(id, TrackField::Volume, t.volume, audio_nodes_ui::AUDIO_COLOR, "volume", cx)))
-                    .child(chip(format!("mute-{id}"), "mute".into(), t.mute).on_mouse_down(
+                    .child(div().flex_1().child(self.render_fader(id, TrackField::Volume, t.volume, audio_nodes_ui::AUDIO_COLOR, cx)))
+                    .child(self.mod_chip(id, TrackField::Volume, cx))
+                    .child(chip(format!("mute-{id}"), "mute".into(), t.mute).when(mute_learning, |c| c.text_color(rgb(colors::PORT_OUT))).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
+                            if this.midi.learn.is_some() {
+                                this.arm_learn(Target::TrackMute(id), cx);
+                                return;
+                            }
                             if let Some(d) = this.graph.device_mut(id) {
                                 d.track.mute = !d.track.mute;
                             }
@@ -354,6 +545,7 @@ impl FeedbackApp {
                         }),
                     )),
             )
+            .child(self.render_fader_mods(id, TrackField::Volume, cx))
             .child(
                 div()
                     .flex()

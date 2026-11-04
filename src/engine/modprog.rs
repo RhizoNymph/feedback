@@ -24,6 +24,20 @@ const MAX_TICKS_PER_BLOCK: usize = 400;
 /// Hits a script can make in one block; more are dropped.
 const MAX_HITS_PER_BLOCK: usize = 256;
 
+/// A track whose volume is modulated (ADR-67): the level its audio outputs are summed into
+/// the speakers at, worked out per block like a bound parameter.
+#[derive(Clone, PartialEq, Debug)]
+pub struct TrackGain {
+    /// The fader's volume, 0..1.
+    pub base: f32,
+    /// (flat source, depth).
+    pub routes: Vec<(usize, f32)>,
+    /// Engine slots of the track's audio nodes that go to the speakers.
+    pub slots: Vec<usize>,
+    /// This block's level (scratch).
+    pub level: f32,
+}
+
 /// A control bound to audio parameters.
 #[derive(Clone, PartialEq, Debug)]
 pub struct BoundParam {
@@ -301,6 +315,7 @@ pub struct ModProgram {
     pub board: Arc<Board>,
     pub band_levels: Vec<f32>,
     pub params: Vec<BoundParam>,
+    pub track_gains: Vec<TrackGain>,
     pub gens: Vec<Gen>,
     /// MIDI output ports the generators play to (`Dest::Port` indexes this).
     pub ports: Vec<String>,
@@ -399,7 +414,18 @@ impl ModProgram {
                 Some(Gen { m: i, notes: n.clone(), state: NoteState::new(m.id, dest, n.channel & 15), hits_from })
             })
             .collect();
-        if params.is_empty() && gens.is_empty() && scripts.is_empty() {
+        let track_gains: Vec<TrackGain> = graph
+            .modulated_volumes()
+            .into_iter()
+            .map(|(level, outs)| TrackGain {
+                base: level.base,
+                routes: level.routes.iter().filter_map(|r| Some((flat(r)?, r.depth))).collect(),
+                slots: outs.iter().filter_map(|id| slots.get(id).copied()).collect(),
+                level: level.base,
+            })
+            .filter(|t| !t.slots.is_empty())
+            .collect();
+        if params.is_empty() && gens.is_empty() && scripts.is_empty() && track_gains.is_empty() {
             return None;
         }
         let reads_inputs = |m: &Modulator| matches!(m.kind, ModKind::Notes(_) | ModKind::Script(_));
@@ -487,6 +513,7 @@ impl ModProgram {
             board,
             band_levels: mods.iter().map(|m| band_levels.get(&m.id).copied().unwrap_or(0.0)).collect(),
             params,
+            track_gains,
             gens,
             ports,
             timelines: None,
@@ -506,6 +533,7 @@ impl ModProgram {
             && self.controls == other.controls
             && self.band_levels == other.band_levels
             && self.params == other.params
+            && self.track_gains.iter().map(|t| (t.base, &t.routes, &t.slots)).eq(other.track_gains.iter().map(|t| (t.base, &t.routes, &t.slots)))
             && gens(self) == gens(other)
             && self.ports == other.ports
     }
@@ -587,6 +615,13 @@ impl ModProgram {
                 set(slot, index, v);
             }
         }
+        for t in &mut self.track_gains {
+            let mut v = t.base;
+            for &(m, depth) in &t.routes {
+                v += depth * self.outputs[m];
+            }
+            t.level = v.clamp(0.0, 1.0);
+        }
         for g in 0..self.gens.len() {
             let inputs = self.inputs(self.gens[g].m).notes;
             let Gen { notes, state, hits_from, .. } = &mut self.gens[g];
@@ -600,6 +635,12 @@ impl ModProgram {
         for (k, s) in self.scripts.iter().enumerate() {
             s.publish(&self.board, k);
         }
+    }
+
+    /// The level a slot is summed into the speakers at this block, when its track's volume
+    /// is modulated.
+    pub fn track_gain(&self, slot: usize) -> Option<f32> {
+        self.track_gains.iter().find(|t| t.slots.contains(&slot)).map(|t| t.level)
     }
 
     /// What modulator `i` reads besides the clock, from this block's outputs so far.
@@ -733,12 +774,46 @@ mod tests {
         let mut seen = Vec::new();
         let block = Block { span_beats: 0.01, frames: 64, playing: true, seconds: 0.005 };
         prog.run(clock, block, |slot, index, v| seen.push((slot, index, v)), |_, _, _| {});
-        let expected = crate::modulation::evaluate(&g.params, &g.modulators, clock, &HashMap::new(), &HashMap::new()).0;
+        let expected = crate::modulation::evaluate(&g.params, &g.modulators, &[], clock, &HashMap::new(), &HashMap::new()).0;
         let name = &g.param(p).unwrap().name;
         assert_eq!(seen.len(), 1);
         assert_eq!((seen[0].0, seen[0].1), (7, 4));
         assert!((seen[0].2 - expected[name][0]).abs() < 1e-6, "{seen:?} vs {:?}", expected[name]);
         assert!((seen[0].2 - 0.5).abs() < 1e-6, "0.25 + 0.5 * saw(0.5)");
+    }
+
+    /// A track's volume at 0.25 with a saw LFO at +50%: the program sums that track's
+    /// speaker outputs at 0.5 (the engine ramps to it across the block); muting drops it.
+    #[test]
+    fn track_volume_follows_modulation() {
+        let mut g = Graph::default();
+        let synth = g.add_audio_node(crate::engine::NodeKind::Synth, [0.0; 2]);
+        g.audio_node_mut(synth).unwrap().output = true;
+        let lfo = g.add_modulator(
+            ModKind::Lfo(Lfo { shape: Shape::Saw, rate: Rate::Beats(4.0), phase: 0.0, bipolar: false }),
+            [0.0; 2],
+        );
+        let dev = g.make_device(&[synth]).unwrap();
+        let t = &mut g.device_mut(dev).unwrap().track;
+        t.volume = 0.25;
+        t.volume_mods.push(ModRoute::new(lfo, 0.5, 0));
+        let slots = HashMap::from([(synth, 5usize)]);
+        let mut prog = ModProgram::compile(&g, &slots, &HashMap::new()).expect("a modulated volume needs the program");
+        let block = Block { span_beats: 0.01, frames: 64, playing: true, seconds: 0.005 };
+        prog.run(Clock { beat: 2.0, seconds: 1.0 }, block, |_, _, _| {}, |_, _, _| {});
+        assert!((prog.track_gain(5).unwrap() - 0.5).abs() < 1e-6, "0.25 + 0.5 * saw(0.5)");
+        assert_eq!(prog.track_gain(6), None, "other slots keep the routing's level");
+        // Changing the fader changes the program; muting leaves it to the routing (0).
+        let again = ModProgram::compile(&g, &slots, &HashMap::new()).unwrap();
+        assert!(again.same_as(&prog));
+        g.device_mut(dev).unwrap().track.volume = 0.5;
+        assert!(!ModProgram::compile(&g, &slots, &HashMap::new()).unwrap().same_as(&prog));
+        g.device_mut(dev).unwrap().track.mute = true;
+        assert!(ModProgram::compile(&g, &slots, &HashMap::new()).is_none());
+        assert_eq!(g.output_gain(synth), 0.0);
+        // Removing the modulator removes the route.
+        g.remove_modulator(lfo);
+        assert!(g.device(dev).unwrap().track.volume_mods.is_empty());
     }
 
     /// The bouncing-ball script: an LFO drives its gravity, its second output drives a bound
@@ -793,7 +868,7 @@ mod tests {
         // Render side: the published outputs read through routes like any modulator's.
         let mut scripts = ScriptOutputs::new();
         scripts.insert(ball, snap.outputs);
-        let (values, _) = crate::modulation::evaluate(&g.params, &g.modulators, Clock::default(), &HashMap::new(), &scripts);
+        let (values, _) = crate::modulation::evaluate(&g.params, &g.modulators, &[], Clock::default(), &HashMap::new(), &scripts);
         let name = &g.param(knob).unwrap().name;
         assert!((values[name][0] - snap.outputs[1].clamp(0.0, 1.0)).abs() < 1e-6);
 

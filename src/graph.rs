@@ -606,7 +606,7 @@ impl Graph {
     }
 
     /// Drops MIDI mappings whose target is gone.
-    fn prune_midi(&mut self) {
+    pub(crate) fn prune_midi(&mut self) {
         let mut midi = std::mem::take(&mut self.midi);
         midi.retain_valid(self);
         self.midi = midi;

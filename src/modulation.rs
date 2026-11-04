@@ -816,17 +816,22 @@ pub fn modulated(p: &Param, mut value: impl FnMut(&ModRoute) -> Option<f32>) -> 
     t.map(|t| p.min + (p.max - p.min) * t.clamp(0.0, 1.0))
 }
 
-/// Evaluates every modulator, then every param. Returns the final uniform values by name and
-/// each modulator's output.
+/// Evaluates every modulator, then every param and track opacity. Returns the final uniform
+/// values by name and each modulator's output.
 pub fn evaluate(
     params: &[Param],
     modulators: &[Modulator],
+    mix: &[crate::device::MixLevel],
     clock: Clock,
     band_levels: &HashMap<NodeId, f32>,
     scripts: &ScriptOutputs,
 ) -> (HashMap<String, [f32; 2]>, HashMap<NodeId, f32>) {
     let outputs = modulator_outputs(modulators, params, clock, band_levels, scripts);
-    let values = params.iter().map(|p| (p.name.clone(), modulated(p, |r| outputs.route(r)))).collect();
+    let mut values: HashMap<String, [f32; 2]> =
+        params.iter().map(|p| (p.name.clone(), modulated(p, |r| outputs.route(r)))).collect();
+    for m in mix {
+        values.insert(m.uniform.clone(), [m.value(|r| outputs.route(r)), 0.0]);
+    }
     (values, outputs.primary)
 }
 
