@@ -109,6 +109,68 @@ impl FeedbackApp {
                     .pt_3()
                     .pb_1()
                     .text_xs()
+                    .text_color(rgb(MOD_COLOR))
+                    .child("SCRIPTS"),
+            )
+            .children(self.script_library.iter().enumerate().map(|(i, s)| {
+                div()
+                    .id(("script-preset", i))
+                    .mx_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|st| st.bg(rgb(colors::NODE)))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .text_sm()
+                            .text_color(rgb(colors::TEXT))
+                            .child(s.name.clone())
+                            .when(!s.builtin, |d| d.child(div().text_xs().text_color(rgb(colors::MUTED)).child("yours"))),
+                    )
+                    .child(div().text_xs().text_color(rgb(colors::MUTED)).child(s.description.clone()))
+                    .on_click(cx.listener(move |this, _, window, cx| this.add_script_preset(i, window, cx)))
+            }))
+            .child(
+                div()
+                    .px_3()
+                    .pt_3()
+                    .pb_1()
+                    .text_xs()
+                    .text_color(rgb(colors::PORT_OUT))
+                    .child("DEVICES"),
+            )
+            .when(self.device_library.is_empty(), |d| {
+                d.child(
+                    div()
+                        .px_3()
+                        .text_xs()
+                        .text_color(rgb(colors::MUTED))
+                        .child("None saved yet: make one in TRACKS, then → library on its track."),
+                )
+            })
+            .children(self.device_library.iter().enumerate().map(|(i, p)| {
+                let preset = p.clone();
+                div()
+                    .id(("device-preset", i))
+                    .mx_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|st| st.bg(rgb(colors::NODE)))
+                    .child(div().text_sm().text_color(rgb(colors::TEXT)).child(p.name.clone()))
+                    .child(div().text_xs().text_color(rgb(colors::MUTED)).child("adds it as a new track"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.load_device(preset.clone(), cx)))
+            }))
+            .child(
+                div()
+                    .px_3()
+                    .pt_3()
+                    .pb_1()
+                    .text_xs()
                     .text_color(rgb(audio_nodes_ui::AUDIO_COLOR))
                     .child("AUDIO"),
             )

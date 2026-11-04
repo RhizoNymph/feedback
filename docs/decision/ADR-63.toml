@@ -1,0 +1,15 @@
+id = 63
+title = "Devices: a group of nodes with a face, saved as a small project"
+status = "accepted"
+date = "2026-11-01"
+phase = "11"
+context = """A project was one big graph: a patch like julia-music couldn't be picked up, reused or played next to another one, which is what stands between live patching and making songs."""
+decision = """A device is a group within the project's graph: its members (shader nodes, modulators, audio nodes; each in at most one device), its controls (the face shown in the bar and on the encoders when its track is focused) and its picture (the shader node shown in the mix: by default the last member no other member reads). Making one takes the selection when two or more things are ctrl-clicked, otherwise everything not yet in a device; the face is every control that belongs to the members (scoped only to them, or bound only to their audio/script nodes). A device saves as a small project folder in the user library (project.json, shaders/, scripts/, plugins/ with plugin states copied under their ids), so a device can be opened as a project and any project loaded as a device. Loading shifts every node and control id past the project's counters and remaps every reference (inputs, scopes, routes, audio and script bindings, Julia controls, probe targets, Notes instruments, envelope triggers), gives shader nodes, scripts, modulators and controls unique names, and rewrites the device's shaders to read renamed controls (never touching function calls of the same name, like step()). Controls shared with all nodes reach only the device's nodes once saved. Nothing outside the device is kept: routes from outside modulators, MIDI mappings, snapshots and takes stay with the project."""
+alternatives = [
+  "Real nested graphs (a device as one node with its own inner graph): cleaner, but the renderer, audio engine, modulation and UI all assume one flat graph, so it's a rewrite.",
+  "Devices as plugins hosted by Live right away (needs the boundary first; noted as a later step).",
+  "Keep devices only in the project (no library): loses the point, reuse across projects.",
+]
+consequences = """Devices are groups, not walls: their nodes are still in the one graph, and nothing stops wiring between devices (which is also a feature: one device can read another's picture). Plugin states are copied from what the plugins report when saving the device. Saved devices can't be deleted from the app yet (delete the folder)."""
+overruled = false
+overrule_notes = ""

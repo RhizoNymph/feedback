@@ -5,7 +5,7 @@
 //! - the first `//` line is shown as the description
 //! - `// @self N` wires the new node's output back into its own `iChannelN` (feedback)
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const LIBRARY_DIR: &str = "library";
 
@@ -83,6 +83,107 @@ pub fn load(project_dir: &Path) -> Vec<Preset> {
     user.sort_by(|a, b| a.name.cmp(&b.name));
     presets.extend(user);
     presets
+}
+
+/// The library that goes with you between projects: `%APPDATA%/feedback/library` (or
+/// `~/.config/feedback/library`), with `scripts/` and `devices/`. Shader presets saved from a
+/// project stay in that project's `library/`.
+pub fn user_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("feedback").join("library"))
+}
+
+/// A script to start a Script modulator from.
+#[derive(Clone)]
+pub struct ScriptPreset {
+    pub name: String,
+    pub description: String,
+    pub source: String,
+    pub builtin: bool,
+}
+
+const BUILTIN_SCRIPTS: &[(&str, &str)] = &[
+    ("bounce", crate::script::NEW_SCRIPT),
+    ("kuramoto", include_str!("scripts/kuramoto.glsl")),
+    ("path", include_str!("../examples/julia-music/scripts/path.glsl")),
+];
+
+/// Built-in scripts, then yours (`<library>/scripts/*.glsl`), by name.
+pub fn scripts() -> Vec<ScriptPreset> {
+    let mut list: Vec<ScriptPreset> = BUILTIN_SCRIPTS
+        .iter()
+        .map(|(name, source)| ScriptPreset {
+            name: name.to_string(),
+            description: description_of(source),
+            source: source.to_string(),
+            builtin: true,
+        })
+        .collect();
+    let mut user: Vec<ScriptPreset> = user_dir()
+        .map(|d| d.join("scripts"))
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "glsl"))
+        .filter_map(|e| {
+            let source = std::fs::read_to_string(e.path()).ok()?;
+            Some(ScriptPreset {
+                name: e.path().file_stem()?.to_string_lossy().into_owned(),
+                description: description_of(&source),
+                source,
+                builtin: false,
+            })
+        })
+        .collect();
+    user.sort_by(|a, b| a.name.cmp(&b.name));
+    list.extend(user);
+    list
+}
+
+/// Saves a script to the user library (replacing one of the same name).
+pub fn save_script(name: &str, source: &str) -> anyhow::Result<PathBuf> {
+    let dir = user_dir().ok_or_else(|| anyhow::anyhow!("no library folder"))?.join("scripts");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{}.glsl", file_name(name)));
+    std::fs::write(&path, source)?;
+    Ok(path)
+}
+
+/// A saved device: a folder holding a small project.
+#[derive(Clone)]
+pub struct DevicePreset {
+    pub name: String,
+    pub dir: PathBuf,
+}
+
+/// Your saved devices (`<library>/devices/<name>/`), by name.
+pub fn devices() -> Vec<DevicePreset> {
+    let mut list: Vec<DevicePreset> = user_dir()
+        .map(|d| d.join("devices"))
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().join(crate::graph::PROJECT_FILE).exists())
+        .map(|e| DevicePreset { name: e.file_name().to_string_lossy().into_owned(), dir: e.path() })
+        .collect();
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    list
+}
+
+/// Where a device called `name` is saved (an existing one of that name is replaced).
+pub fn device_dir(name: &str) -> anyhow::Result<PathBuf> {
+    Ok(user_dir().ok_or_else(|| anyhow::anyhow!("no library folder"))?.join("devices").join(file_name(name)))
+}
+
+/// A name safe to use as a file name.
+fn file_name(name: &str) -> String {
+    let s: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' }).collect();
+    let s = s.trim().to_string();
+    if s.is_empty() { "untitled".into() } else { s }
 }
 
 pub fn save(project_dir: &Path, name: &str, source: &str) -> anyhow::Result<std::path::PathBuf> {

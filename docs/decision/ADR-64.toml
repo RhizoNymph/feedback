@@ -1,0 +1,15 @@
+id = 64
+title = "Tracks: every device is a track; pictures blend in generated mix nodes, audio sums at the track's volume"
+status = "accepted"
+date = "2026-11-01"
+phase = "11"
+context = """With several devices in a project, their pictures and sounds need mixing the way a DAW mixes tracks, and the picture mix has to work with everything that already takes a node (background, output windows, NDI, export)."""
+decision = """The TRACKS view (a chip beside ALL / VISUAL / AUDIO) shows a column per device: its picture (click for background), opacity and blend (normal, add, screen, multiply, lighten, difference), volume and mute, its controls, 'show nodes' and '→ library', plus a MIX column and a column to make a device. Clicking a track focuses it: the control bar and the Push encoder pages show only its face (click again for everything). The picture mix is generated GLSL in real `mix` shader nodes: four inputs each, chained when there are more tracks, each track blended over the ones before it at its opacity. Opacities are hidden uniforms (feedback_mix_<id>) set after modulation, so faders don't recompile; changing a blend regenerates the source (one recompile). Because the mix is a node, BG, OUT, NDI and export work on it unchanged. Audio: each device's speaker outputs are summed at its track's volume (0 when muted), ramped across a block so moves don't click; exports use the same levels."""
+alternatives = [
+  "A compositor stage inside the renderer (no generated nodes, any number of inputs; but views, outputs, NDI and export would each need to learn about it).",
+  "Opacity baked into the generated source (a recompile on every fader move).",
+  "Track faders as ordinary controls (they'd crowd the bar and the encoder pages).",
+]
+consequences = """Generated mix nodes appear in the graph (named mix1, ...); editing them is pointless (they're rewritten). Track order is the order devices were made or loaded (reordering is a follow-up). Opacity isn't modulatable or mappable to MIDI yet, and there are no per-track clips yet (the next step)."""
+overruled = false
+overrule_notes = ""

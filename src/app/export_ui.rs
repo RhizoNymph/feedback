@@ -252,6 +252,7 @@ impl FeedbackApp {
             file,
             midi: take.map(|t| t.midi()).unwrap_or_default(),
             program: crate::engine::modprog::ModProgram::compile(&self.graph, &index, &self.mod_band_levels),
+            master_gain: sorted.iter().map(|n| self.graph.output_gain(n.id)).collect(),
         }
     }
 

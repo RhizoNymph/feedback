@@ -1,12 +1,12 @@
 # Roadmap
 
-> **Status (2026-11-01): every phase, the Later list, Phase 8 (fractal music), Phase 9
-> (script modulators) and Phase 10 (live tweaking) are cleared.** Each phase's final code is on its own branch
-> (`phase-1-transport-modulation` to `phase-10-live-tweaking`), and `main` holds all of it. What's left:
-> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-15, each
+> **Status (2026-11-04): every phase, the Later list, Phase 8 (fractal music), Phase 9
+> (script modulators), Phase 10 (live tweaking) and Phase 11 (devices and tracks) are cleared.** Each phase's final code is on its own branch
+> (`phase-1-transport-modulation` to `phase-11-devices`), and `main` holds all of it. What's left:
+> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-16, each
 >   with a `done` field).
-> - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-36).
-> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-62, each with an
+> - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-38).
+> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-65, each with an
 >   `overruled` field).
 > - **Performance (2026-10-31):** on the RTX 3050 Ti laptop, the heavy benchmark (38 nodes at
 >   1080p plus a 9-node audio chain) holds 60.00 fps over 95 s with a 2560×1440 output window
@@ -419,6 +419,20 @@ Follow-ups: FU-30 to FU-36. To try: UA-14, UA-15.
   Found on the way: a program resent every frame (probes) gave the UI an empty script board,
   so script outputs never reached the picture; the board now carries over (FU-36).
 - Next: live variable values in the editor, click to make an output (FU-30).
+
+## Phase 11: Devices and tracks (from patches to songs)
+
+Status (2026-11-04): **steps 1 and 2 done** (branch `phase-11-devices`). Decisions: ADR-63 to
+ADR-65. Follow-ups: FU-37, FU-38. To try: UA-16.
+
+- ~~Devices~~: a group of nodes with a face; saved as a small project in the user library,
+  loaded into any project with fresh ids and unique names (ADR-63).
+- ~~Tracks view~~: a column per device with opacity/blend and volume/mute; pictures blended by
+  generated `mix` nodes, audio summed at track volumes; focusing a track scopes the bar and
+  Push pages to its face (ADR-64).
+- ~~Script library~~: scripts and devices in `%APPDATA%/feedback/library`, listed in the
+  library panel (ADR-65).
+- Next: per-track clips (track × scene) and the Live bridge (a MIDI channel per device) (FU-37).
 
 ## Licensing
 

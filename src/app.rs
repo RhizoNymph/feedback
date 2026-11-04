@@ -15,6 +15,7 @@ mod settings_ui;
 mod undo;
 mod timeline_ui;
 mod transport_ui;
+mod tracks_ui;
 mod tweak_ui;
 mod zoom;
 
@@ -109,6 +110,7 @@ enum Drag {
     /// Route depth on a control card or modulator.
     Depth { owner: RouteOwner, index: usize, start_x: Pixels, start: f32 },
     Steps { id: NodeId },
+    Track { id: NodeId, field: tracks_ui::TrackField, start_x: Pixels, start: f32 },
     /// Sweeping an audio-band modulator's range across the spectrum.
     Band { id: NodeId, start_hz: f32 },
     AudioNode { id: NodeId, grab: Point<Pixels> },
@@ -199,6 +201,12 @@ pub struct FeedbackApp {
     push_touch: Option<usize>,
     /// Controls shift-clicked in the bar (to combine two into an XY pad).
     bar_selection: Vec<ParamId>,
+    /// The TRACKS view replaces the graph.
+    tracks_view: bool,
+    /// The track whose controls the bar (and the encoders) show; `None`: all controls.
+    focus_track: Option<NodeId>,
+    script_library: Vec<library::ScriptPreset>,
+    device_library: Vec<library::DevicePreset>,
     /// Shadertoy iMouse, sent with the scene.
     mouse: [f32; 4],
     /// Graph snapshots for undo/redo.
@@ -364,6 +372,10 @@ impl FeedbackApp {
             push_page: 0,
             push_touch: None,
             bar_selection: Vec::new(),
+            tracks_view: false,
+            focus_track: None,
+            script_library: library::scripts(),
+            device_library: library::devices(),
             rename: None,
             ndi: Vec::new(),
             timeline_bounds: Rc::default(),
@@ -479,6 +491,8 @@ impl FeedbackApp {
             }
         }
         self.update_audio();
+        // Tracks follow the devices (pictures added or removed, blends changed).
+        self.graph.sync_mix();
         self.sync_audio();
         self.update_scripts();
         self.service_plugins();
@@ -514,6 +528,9 @@ impl FeedbackApp {
             })
             .map(|n| n.id)
             .collect();
+        if self.tracks_view {
+            visible = self.track_pictures().into_iter().collect();
+        }
         // The Push 2 display needs its node's preview even when it's scrolled away.
         if self.push2.connected() {
             visible.extend(self.display_node());
@@ -583,7 +600,12 @@ impl FeedbackApp {
             band_levels: self.mod_band_levels.clone(),
             script_outputs: self.script_snaps.iter().map(|(id, s)| (*id, s.outputs)).collect(),
             param_values: HashMap::new(),
-            tweak_value: self.tweak_value(),
+            extra_values: self
+                .tweak_value()
+                .map(|v| (crate::tweak::UNIFORM.to_string(), [v, 0.0]))
+                .into_iter()
+                .chain(self.graph.mix_values().into_iter().map(|(k, v)| (k, [v, 0.0])))
+                .collect(),
             audio: self.audio_texture.clone(),
         };
         *self.renderer.scene.lock().unwrap() = scene;
@@ -596,6 +618,8 @@ impl FeedbackApp {
             .graph
             .params_for(id)
             .map(|p| ParamDecl { name: p.name.clone(), ty: p.kind.glsl_type() })
+            // A mix node reads its tracks' opacities.
+            .chain(self.graph.mix_uniforms(id).into_iter().map(|name| ParamDecl { name, ty: crate::graph::ParamType::Float }))
             .collect();
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.graph.node(id).map(|n| n.rev).hash(&mut hasher);
@@ -842,6 +866,11 @@ impl FeedbackApp {
                 if let Some(route) = self.routes_mut(owner).and_then(|r| r.get_mut(index)) {
                     route.depth = depth;
                 }
+                self.push_scene();
+            }
+            Some(Drag::Track { id, field, start_x, start }) => {
+                let (id, field, dx, start) = (*id, *field, f32::from(position.x - *start_x), *start);
+                self.drag_track(id, field, start, dx);
                 self.push_scene();
             }
             Some(Drag::Steps { id }) => {
@@ -1269,7 +1298,7 @@ impl FeedbackApp {
 
         // Wires as (from, to) in graph-local coordinates.
         let mut wires: Vec<(Point<Pixels>, Point<Pixels>)> = Vec::new();
-        let show_visual = self.graph_view != GraphView::Audio;
+        let show_visual = self.graph_view != GraphView::Audio && !self.tracks_view;
         for node in self.graph.nodes.iter().filter(|_| show_visual) {
             for (i, input) in node.inputs.iter().enumerate() {
                 if let Some(from) = input {
@@ -1283,7 +1312,7 @@ impl FeedbackApp {
             Some(Drag::Wire { from, mouse }) => self.port_pos(*from, None).map(|a| (a, *mouse)),
             _ => None,
         };
-        let show_audio = self.graph_view != GraphView::Visual;
+        let show_audio = self.graph_view != GraphView::Visual && !self.tracks_view;
         let mut audio_wires: Vec<(Point<Pixels>, Point<Pixels>)> = Vec::new();
         for n in self.graph.audio_nodes.iter().filter(|_| show_audio) {
             for i in &n.inputs {
@@ -1370,10 +1399,13 @@ impl FeedbackApp {
                 .absolute()
                 .size_full(),
             )
-            .children(node_ids.into_iter().map(|id| zoom::zoomed(self.render_node(id, cx), self.zoom)))
-            .children(audio_ids.into_iter().map(|id| zoom::zoomed(self.render_audio_node(id, cx), self.zoom)))
-            .children(mod_ids.into_iter().map(|id| zoom::zoomed(self.render_modulator(id, cx), self.zoom)))
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| this.wheel_zoom(ev, cx)))
+            .when(!self.tracks_view, |d| {
+                d.children(node_ids.into_iter().map(|id| zoom::zoomed(self.render_node(id, cx), self.zoom)))
+                    .children(audio_ids.into_iter().map(|id| zoom::zoomed(self.render_audio_node(id, cx), self.zoom)))
+                    .children(mod_ids.into_iter().map(|id| zoom::zoomed(self.render_modulator(id, cx), self.zoom)))
+                    .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| this.wheel_zoom(ev, cx)))
+            })
+            .when(self.tracks_view, |d| d.child(self.render_tracks(cx)))
             .child(self.render_view_chips(cx))
             .on_mouse_down(
                 MouseButton::Left,

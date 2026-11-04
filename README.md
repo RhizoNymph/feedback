@@ -286,6 +286,34 @@ instruments and effects placed in the graph.
   - Drag an audio node's output onto an Audio band modulator to make that modulator follow
     just that node.
 
+## Devices and tracks
+
+A **device** is a group of nodes (shaders, modulators, instruments and effects) with a face:
+its controls. Every device is a **track**, and the tracks are mixed, picture and sound.
+
+- **TRACKS** (next to ALL / VISUAL / AUDIO) swaps the graph for the tracks: a column per
+  device with its picture, **opacity** and **blend** (normal, add, screen, multiply, lighten,
+  difference), **volume** and **mute**, and its controls. **MIX** at the end is every track's
+  picture over the ones before it; put it on **BG** or **OUT**. It's the `mix` node in the
+  graph, so NDI and export work on it too.
+- **+ make a device** groups the nodes you ctrl-clicked (two or more), or everything not yet
+  in a device. Its picture is the end of its chain; its face is the controls that belong to
+  it. Double-click a track's name to rename it; **×** ungroups it (the nodes stay).
+- **Focus:** click a track and the control bar (and Push's encoder pages) show just its
+  controls. Click it again for everything.
+- **→ library** on a track saves the device to your library. Under **DEVICES** in the
+  library panel, click one to add it to any project as a new track. Its controls are renamed
+  if the project already has them (`seed` becomes `seed2`, and its shaders follow).
+- A saved device is a small project folder, so you can open one as a project, and any
+  project folder dropped into the library's `devices/` loads as a device.
+
+## Script library
+
+**→ Library** in the script editor saves the script to your library. **SCRIPTS** in the
+library panel lists the built-ins (bounce, kuramoto, path) and yours; click one to add it as a
+Script modulator. The library lives in `%APPDATA%/feedback/library/` (`scripts/` and
+`devices/`) and is the same in every project.
+
 ## Performing and recording
 
 **PERFORM** in the toolbar opens the performance panel.

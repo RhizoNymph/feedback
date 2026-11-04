@@ -135,8 +135,8 @@ pub trait Processor: Send {
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Routing {
     pub order: Vec<(usize, Vec<usize>)>,
-    /// Slots summed into the device output.
-    pub master: Vec<usize>,
+    /// Slots summed into the device output, with their levels (track volumes).
+    pub master: Vec<(usize, f32)>,
     /// Instruments and which MIDI input port (by `MidiQueue` port id) they hear; `None` = all.
     pub midi: Vec<(usize, Option<u16>)>,
     /// Slots whose output is copied (mono) to a per-node analysis tap: (slot, tap index).
@@ -157,6 +157,8 @@ pub struct OfflineSpec {
     pub midi: Vec<(f64, String, [u8; 3])>,
     /// Bound-parameter modulation, compiled with node indices as slots.
     pub program: Option<modprog::ModProgram>,
+    /// Level of each node sent to the master (track volumes); missing entries are 1.
+    pub master_gain: Vec<f32>,
 }
 
 /// Renders `seconds` of the graph offline, deterministically: the same `Rt` the device runs,
@@ -177,7 +179,7 @@ pub fn render_offline(spec: OfflineSpec, seconds: f64) -> Vec<f32> {
         let _ = tx.push(Command::Add { slot: i, processor: p });
         routing.order.push((i, inputs.clone()));
         if *output {
-            routing.master.push(i);
+            routing.master.push((i, spec.master_gain.get(i).copied().unwrap_or(1.0)));
         }
         match midi {
             None => {}
@@ -195,7 +197,7 @@ pub fn render_offline(spec: OfflineSpec, seconds: f64) -> Vec<f32> {
         status.looping.store(false, Ordering::Relaxed);
         let _ = tx.push(Command::Add { slot: file_slot, processor: Box::new(nodes::FilePlayer::new(file, status)) });
         routing.order.push((file_slot, Vec::new()));
-        routing.master.push(file_slot);
+        routing.master.push((file_slot, 1.0));
     }
     let midi: Vec<(f64, u16, [u8; 3])> = spec
         .midi
@@ -586,6 +588,9 @@ struct Rt {
     scratch: [Vec<f32>; 2],
     mix: [Vec<f32>; 2],
     routing: Box<Routing>,
+    /// The level each slot was last summed at, ramped towards the routing's per block so
+    /// fader moves don't click.
+    gains: Vec<f32>,
     // Transport.
     beat: f64,
     seconds: f64,
@@ -629,6 +634,7 @@ impl Rt {
                 midi: Vec::with_capacity(MAX_NODES),
                 taps: Vec::with_capacity(NODE_TAPS),
             }),
+            gains: vec![1.0; MAX_NODES],
             beat: 0.0,
             seconds: 0.0,
             bpm: 120.0,
@@ -867,12 +873,15 @@ impl Rt {
                 p.process(ctx, input, [&mut out_l[..n], &mut out_r[..n]]);
             }
         }
-        for &slot in &self.routing.master {
+        for &(slot, gain) in &self.routing.master {
+            let from = self.gains[slot];
+            let step = (gain - from) / n.max(1) as f32;
             for c in 0..2 {
-                for (m, x) in self.mix[c][..n].iter_mut().zip(&self.buffers[slot][c][..n]) {
-                    *m += *x;
+                for (i, (m, x)) in self.mix[c][..n].iter_mut().zip(&self.buffers[slot][c][..n]).enumerate() {
+                    *m += *x * (from + step * (i + 1) as f32);
                 }
             }
+            self.gains[slot] = gain;
         }
         for &(slot, tap) in &self.routing.taps {
             if let Some(tx) = self.node_taps.get_mut(tap) {
@@ -926,6 +935,7 @@ mod tests {
             file: None,
             midi: vec![(1.0, "kb".into(), [0x90, 57, 100]), (2.0, "kb".into(), [0x80, 57, 0])],
             program: None,
+            master_gain: Vec::new(),
         };
         let a = render_offline(spec(), 2.0);
         let b = render_offline(spec(), 2.0);
@@ -984,7 +994,7 @@ mod tests {
         let _ = tx.push(Command::Add { slot: 9, processor: NodeKind::Reverb.create(48_000.0) });
         let _ = tx.push(Command::Routing(Box::new(Routing {
             order: (0..8).map(|s| (s, vec![])).chain([(8, (0..8).collect()), (9, vec![8])]).collect(),
-            master: vec![9],
+            master: vec![(9, 1.0)],
             ..Default::default()
         })));
         let mut out = vec![0.0; 2 * 512];
@@ -1011,7 +1021,7 @@ mod tests {
         let _ = tx.push(Command::Add { slot: 4, processor: NodeKind::Synth.create(48_000.0) });
         let _ = tx.push(Command::Routing(Box::new(Routing {
             order: vec![(3, vec![]), (4, vec![])],
-            master: vec![3, 4],
+            master: vec![(3, 1.0), (4, 1.0)],
             midi: vec![(3, Some(1)), (4, Some(2))],
             ..Default::default()
         })));
@@ -1073,7 +1083,7 @@ mod tests {
         let mut rt = Rt::new(rx, gtx, ttx, clock.clone(), Arc::default(), 48_000.0);
         let _ = tx.push(Command::Add { slot: 0, processor: Box::new(Dc(0.25)) });
         let _ = tx.push(Command::Add { slot: 1, processor: Box::new(Gain(2.0)) });
-        let _ = tx.push(Command::Routing(Box::new(Routing { order: vec![(0, vec![]), (1, vec![0])], master: vec![1], ..Default::default() })));
+        let _ = tx.push(Command::Routing(Box::new(Routing { order: vec![(0, vec![]), (1, vec![0])], master: vec![(1, 1.0)], ..Default::default() })));
         let _ = tx.push(Command::Transport(TransportCommand::Tempo(120.0)));
         let mut out = vec![0.0; 2 * 1200];
         let now = Instant::now();

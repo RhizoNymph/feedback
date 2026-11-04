@@ -261,9 +261,9 @@ impl FeedbackApp {
 
     /// Every control axis bank encoders can drive, in control bar order (an XY pad is two).
     fn bank_slots(&self) -> Vec<Target> {
-        self.graph
-            .params
-            .iter()
+        // The bar's controls: the focused track's face, or all.
+        self.bar_params()
+            .into_iter()
             .filter(|p| p.kind != ControlKind::Audio)
             .flat_map(|p| {
                 let n = if p.kind == ControlKind::XyPad { 2 } else { 1 };
@@ -304,7 +304,7 @@ impl FeedbackApp {
         self.push_touch = None;
         let (bank, page, pages) = self.bank();
         if let Some(Target::Param { id, .. }) = bank.first() {
-            if let Some(i) = self.graph.params.iter().position(|p| p.id == *id) {
+            if let Some(i) = self.bar_params().iter().position(|p| p.id == *id) {
                 // The audio card is the bar's first child.
                 self.bar_scroll.scroll_to_item(i + 1);
             }

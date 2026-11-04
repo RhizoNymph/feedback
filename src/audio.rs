@@ -296,7 +296,7 @@ impl AudioEngine {
         let mut r = self.graph_routing.clone();
         if let Some((_, _, slot)) = &self.file {
             r.order.push((*slot, Vec::new()));
-            r.master.push(*slot);
+            r.master.push((*slot, 1.0));
         }
         if let Some(e) = &mut self.engine {
             e.send(crate::engine::Command::Routing(Box::new(r)));

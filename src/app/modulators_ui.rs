@@ -1166,15 +1166,30 @@ impl FeedbackApp {
             .flex()
             .gap_1()
             .children(views.map(|(view, label)| {
-                chip(format!("view-{label}"), label.into(), self.graph_view == view).on_mouse_down(
+                chip(format!("view-{label}"), label.into(), !self.tracks_view && self.graph_view == view).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.graph_view = view;
+                        this.tracks_view = false;
+                        this.push_scene();
                         cx.notify();
                     }),
                 )
             }))
+            .child(div().w(px(8.)))
+            .child(
+                chip("view-TRACKS".into(), format!("TRACKS{}", if self.graph.devices.is_empty() { String::new() } else { format!(" {}", self.graph.devices.len()) }), self.tracks_view)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.tracks_view = !this.tracks_view;
+                            this.push_scene();
+                            cx.notify();
+                        }),
+                    ),
+            )
     }
 
     /// The modulation wire being dragged, drawn over everything so it can reach the
@@ -1355,7 +1370,7 @@ fn port_y(m: &Modulator, output: u8) -> f32 {
     }
 }
 
-fn chip(id: String, label: String, on: bool) -> Stateful<Div> {
+pub(super) fn chip(id: String, label: String, on: bool) -> Stateful<Div> {
     div()
         .id(SharedString::from(id))
         .px_1()

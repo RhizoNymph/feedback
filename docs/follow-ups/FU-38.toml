@@ -1,0 +1,7 @@
+id = 38
+title = "Library management and the crowded toolbar"
+phase = "11"
+priority = "medium"
+why = """First version of the user library; the toolbar now overflows at common widths, hiding the status line."""
+details = """Delete, rename and 'open folder' for library items; show a device's picture and face in the library list. Move the status line out of the toolbar (or let the toolbar wrap) so messages are always visible."""
+status = "open"

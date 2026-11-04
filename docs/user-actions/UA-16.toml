@@ -1,0 +1,16 @@
+id = 16
+title = "Try devices, tracks and the script library"
+phase = "11"
+blocking = false
+why = """Only you can say whether this is the right shape for making songs."""
+steps = [
+  "Rebuild. Open examples/julia-music, click TRACKS, then '+ make a device'.",
+  "Click → library on the track. Open another project (or the same one) and click the device under DEVICES in the library: it comes in as a new track with renamed controls (seed2, ...).",
+  "Set the second track to screen or add and lower its opacity; put MIX on BG or OUT. Lower a track's volume or mute it.",
+  "Click a track: the bar (and Push's pages) show just its controls; click again for all.",
+  "Open a script, click → Library, then add it from SCRIPTS in another project.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

@@ -277,7 +277,7 @@ impl FeedbackApp {
             let inputs = node.inputs.iter().filter_map(|i| sync.slots.get(i).map(|(s, _)| *s)).collect();
             routing.order.push((*slot, inputs));
             if node.output {
-                routing.master.push(*slot);
+                routing.master.push((*slot, self.graph.output_gain(id)));
             }
             if node.kind.instrument() {
                 match &node.midi {

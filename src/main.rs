@@ -1,6 +1,7 @@
 mod app;
 mod audio;
 mod engine;
+mod device;
 #[cfg(test)]
 mod examples;
 mod graph;

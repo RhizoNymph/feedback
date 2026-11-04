@@ -1,0 +1,14 @@
+id = 65
+title = "A user library that follows you between projects: scripts and devices"
+status = "accepted"
+date = "2026-11-01"
+phase = "11"
+context = """Scripts and devices are only worth saving if they're there in the next project; the shader library is per project."""
+decision = """`%APPDATA%/feedback/library/` (next to settings.json; `~/.config/feedback/library` elsewhere) holds scripts/ (one .glsl each) and devices/ (one folder each). The library panel lists SCRIPTS (built-ins bounce, kuramoto and path, then yours, marked 'yours'; click adds a Script modulator named after it) and DEVICES (click adds it as a new track). '→ Library' in the script editor saves the open script there (replacing one of the same name); '→ library' on a track saves the device. The built-in kuramoto script is a copy in src/scripts so the example's working copy can change freely."""
+alternatives = [
+  "Per-project like shader presets (lost between projects).",
+  "A visible folder under Documents (easier to find, but settings already live in APPDATA; an 'open folder' button would cover it).",
+]
+consequences = """Shader presets stay per project for now. There's no delete or rename in the app; manage the folders directly."""
+overruled = false
+overrule_notes = ""

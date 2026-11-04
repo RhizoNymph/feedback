@@ -90,6 +90,14 @@ impl FeedbackApp {
                                     .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx))),
                             )
                             .child(
+                                Button::new("script-to-library")
+                                    .small()
+                                    .ghost()
+                                    .label("→ Library")
+                                    .tooltip("Save this script to your library: it's listed under SCRIPTS in every project")
+                                    .on_click(cx.listener(move |this, _, _, cx| this.save_script_to_library(id, cx))),
+                            )
+                            .child(
                                 Button::new("restart-script")
                                     .small()
                                     .ghost()

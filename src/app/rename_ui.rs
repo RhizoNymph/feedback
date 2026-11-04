@@ -17,6 +17,7 @@ impl FeedbackApp {
             .map(|n| n.name.clone())
             .or_else(|| self.graph.modulator(id).map(|m| m.name.clone()))
             .or_else(|| self.graph.audio_node(id).map(|n| n.name.clone()))
+            .or_else(|| self.graph.device(id).map(|d| d.name.clone()))
     }
 
     pub(super) fn begin_rename(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
@@ -62,6 +63,8 @@ impl FeedbackApp {
             m.name = clean.clone();
         } else if let Some(n) = self.graph.audio_node_mut(id) {
             n.name = clean.clone();
+        } else if let Some(d) = self.graph.device_mut(id) {
+            d.name = clean.clone();
         }
         self.status = Some(format!("renamed to {clean} (save to write the shader file)").into());
         cx.notify();

@@ -317,7 +317,7 @@ impl FeedbackApp {
     /// Rows the cards wrap onto at the current width, and how many of them are shown.
     pub(super) fn bar_rows(&self) -> (usize, usize) {
         let avail = self.window_width.get() - 2.0 * GAP;
-        let widths = std::iter::once(super::audio_ui::AUDIO_CARD_W).chain(self.graph.params.iter().map(|p| {
+        let widths = std::iter::once(super::audio_ui::AUDIO_CARD_W).chain(self.bar_params().into_iter().map(|p| {
             if self.param_edit.as_ref().is_some_and(|e| e.id == p.id) { CARD_EDIT_W } else { CARD_W }
         }));
         let (mut rows, mut x) = (1, 0.0);
@@ -363,7 +363,7 @@ impl FeedbackApp {
                                 it between just those."),
                 )
             })
-            .children(self.graph.params.iter().map(|p| self.render_param_card(p, cx)))
+            .children(self.bar_params().into_iter().map(|p| self.render_param_card(p, cx)))
     }
 
     fn render_param_card(&self, p: &Param, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -881,5 +881,7 @@ mod tests {
         // Right after a replacement still counts as a boundary.
         assert_eq!(rename_identifier("speed*speed", "speed", "s"), "s*s");
         assert_eq!(rename_identifier("aa", "a", "b"), "aa");
+        // GLSL's step() isn't the control `step`.
+        assert_eq!(rename_identifier("p - step; step (t, 1.0)", "step", "s2"), "p - s2; step (t, 1.0)");
     }
 }

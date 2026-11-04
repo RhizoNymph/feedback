@@ -315,7 +315,9 @@ pub fn rename_identifier(source: &str, old: &str, new: &str) -> String {
     for (i, _) in source.match_indices(old) {
         let before = source[..i].chars().next_back();
         let after = source[i + old.len()..].chars().next();
-        if before.is_some_and(|c| is_ident(c) || c == '.') || after.is_some_and(is_ident) {
+        // A call (`step(...)`) is a function of the same name, never the uniform.
+        let call = source[i + old.len()..].trim_start().starts_with('(');
+        if before.is_some_and(|c| is_ident(c) || c == '.') || after.is_some_and(is_ident) || call {
             continue;
         }
         out.push_str(&source[last..i]);
@@ -380,6 +382,12 @@ pub struct Graph {
     /// or mapped pads.
     #[serde(default)]
     pub snapshots: Vec<Option<HashMap<ParamId, [f32; 2]>>>,
+    /// Devices, which are also the tracks (ADR-63, ADR-64).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<crate::device::Device>,
+    /// The generated nodes that blend the tracks' pictures, in chain order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mix: Vec<NodeId>,
 }
 
 impl Graph {
@@ -528,6 +536,7 @@ impl Graph {
 
     pub fn remove_audio_node(&mut self, id: NodeId) {
         self.audio_nodes.retain(|n| n.id != id);
+        self.prune_devices();
         for n in &mut self.audio_nodes {
             n.inputs.retain(|i| *i != id);
         }
@@ -723,6 +732,7 @@ impl Graph {
 
     pub fn remove_param(&mut self, id: ParamId) {
         self.params.retain(|p| p.id != id);
+        self.prune_devices();
         self.prune_midi();
         for m in &mut self.modulators {
             if let ModKind::Envelope(e) = &mut m.kind {
@@ -793,6 +803,28 @@ impl Graph {
         id
     }
 
+    /// A Script modulator named after `name` (unique), with its file in `scripts/`.
+    pub fn add_script(&mut self, name: &str, source: &str, pos: [f32; 2]) -> NodeId {
+        let base = name.trim_end_matches(char::is_numeric);
+        let base = if base.is_empty() { "script" } else { base };
+        let name = (1..)
+            .map(|i| format!("{base}{i}"))
+            .find(|n| self.modulators.iter().all(|m| &m.name != n))
+            .unwrap();
+        let file = self.free_script_file(&name);
+        let id = self.add_modulator(ModKind::Script(crate::modulation::Script::new(file, source)), pos);
+        self.modulator_mut(id).unwrap().name = name;
+        id
+    }
+
+    /// `scripts/<name>.glsl`, or `<name>_N` if another script already uses that file.
+    pub fn free_script_file(&self, name: &str) -> PathBuf {
+        (0..)
+            .map(|i| PathBuf::from(SCRIPT_DIR).join(if i == 0 { format!("{name}.glsl") } else { format!("{name}_{i}.glsl") }))
+            .find(|f| !self.modulators.iter().any(|m| matches!(&m.kind, ModKind::Script(o) if &o.file == f)))
+            .unwrap()
+    }
+
     /// Removes a modulator and every route from it.
     pub fn remove_modulator(&mut self, id: NodeId) {
         self.modulators.retain(|m| m.id != id);
@@ -803,6 +835,7 @@ impl Graph {
             m.mods.retain(|r| r.source != id);
         }
         self.prune_midi();
+        self.prune_devices();
     }
 
     /// Routes output `output` of `source` into another modulator: its amount, a Notes
@@ -863,6 +896,7 @@ impl Graph {
         }
         self.nodes.retain(|n| n.id != id);
         self.prune_midi();
+        self.prune_devices();
         for m in &mut self.modulators {
             if let ModKind::Probe(p) = &mut m.kind {
                 if p.node == Some(id) {
@@ -893,7 +927,7 @@ impl Graph {
         self.node_mut(to).and_then(|n| n.inputs.get_mut(port)?.take())
     }
 
-    fn unique_name(&self, base: &str) -> String {
+    pub(crate) fn unique_name(&self, base: &str) -> String {
         (1..)
             .map(|i| format!("{base}{i}"))
             .find(|name| self.nodes.iter().all(|n| &n.name != name))

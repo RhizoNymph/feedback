@@ -1,0 +1,7 @@
+id = 37
+title = "Tracks: clips, order and the Live bridge"
+phase = "11"
+priority = "high"
+why = """Steps 3 and 4 of the devices plan, plus track polish."""
+details = """Per-track clips (one device's notes and control moves per cell, launched quantized; the scene grid becomes track x scene). Drag to reorder tracks. A MIDI channel per device so Live can sequence each one, and a guide for driving devices from Live clips; later a plugin version of a device that Live hosts. Opacity and volume as modulation and MIDI targets (and on Push's track buttons)."""
+status = "open"
