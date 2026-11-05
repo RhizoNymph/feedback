@@ -464,6 +464,60 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     fragColor = vec4(col * step(t, 0.999), 1.0);
 }
 "#),
+    ("Generate", "Laser", r#"// A fan of laser beams sweeping through haze from a source at the bottom, pulsing on the beat.
+const vec3 COLOR = vec3(0.1, 1.0, 0.25);
+const float BEAMS = 7.0;
+const float SPREAD = 0.9;
+const float SWEEP = 0.5;
+const float WIDTH = 0.0015;
+const float HAZE = 0.6;
+const float PULSE = 0.5;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+               mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 p = (fragCoord - vec2(0.5 * iResolution.x, 0.0)) / iResolution.y;
+    vec2 src = vec2(0.0, 0.02);
+    // Smoke drifting up: the beams only show where they hit it.
+    float smoke = noise(p * 3.0 + vec2(0.0, -iTime * 0.2)) * 0.6 + noise(p * 9.0 - iTime * 0.3) * 0.4;
+    float haze = mix(1.0, smoke * 1.6, HAZE);
+    float beat = fract(iBeat);
+    float pulse = 1.0 - PULSE * (1.0 - exp(-beat * 4.0));
+    float sweep = SPREAD * 0.35 * sin(iBeat * 3.14159265 * SWEEP);
+    vec3 col = vec3(0.0);
+    for (int i = 0; i < 16; i++) {
+        float fi = float(i);
+        if (fi >= BEAMS) break;
+        float t = BEAMS > 1.0 ? fi / (BEAMS - 1.0) - 0.5 : 0.0;
+        // Alternate beams sweep against each other.
+        float a = t * SPREAD * 2.0 + sweep * (mod(fi, 2.0) < 0.5 ? 1.0 : -1.0);
+        vec2 dir = vec2(sin(a), cos(a));
+        vec2 q = p - src;
+        float along = dot(q, dir);
+        if (along < 0.0) continue;
+        float d = abs(q.x * dir.y - q.y * dir.x);
+        // Beams spread slightly and fade with distance.
+        float w = WIDTH * (1.0 + along * 2.0);
+        float fall = exp(-along * 0.6);
+        float core = exp(-d * d / (w * w));
+        float glow = w * 6.0 / (d + w * 6.0);
+        float flick = 0.85 + 0.15 * hash(vec2(fi, floor(iTime * 30.0)));
+        col += (core * vec3(1.0) * 0.8 + core * COLOR + glow * glow * COLOR * 0.35 * haze) * fall * flick;
+    }
+    // The aperture.
+    float r = length(p - src);
+    col += COLOR * 0.02 / (r + 0.01) + vec3(1.0) * smoothstep(0.012, 0.0, r);
+    col += COLOR * 0.04 * smoke * HAZE;
+    col *= pulse;
+    // Soft tone map so overlapping beams saturate to white instead of clipping.
+    fragColor = vec4(1.0 - exp(-col * 1.5), 1.0);
+}
+"#),
     // ---------------------------------------------------------------- Audio
     ("Audio", "Spectrum Bars", r#"// Frequency bars from the audio input (iAudio row 0 = spectrum).
 const float BARS = 64.0;
