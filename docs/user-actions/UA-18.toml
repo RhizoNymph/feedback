@@ -1,0 +1,18 @@
+id = 18
+title = "Play the new example projects"
+phase = "11"
+blocking = false
+why = """They were tuned through tests and screenshots, without listening; only you can say which ideas are worth growing."""
+steps = [
+  "Rebuild, then open each of examples/lorenz, automaton, ecology, gray-scott and phase and press play.",
+  "lorenz: turn rho below 24 and back up; set grid above half to snap the notes to 16ths.",
+  "automaton: dial rule to 30, 110, 150 and 184; raise reseed past half to start again; try repeats 2.",
+  "ecology: open TRACKS (two tracks, the den added over the meadow); move birth and hunger and listen to the cycle change.",
+  "gray-scott: give it a minute to grow; change season and sweep; threshold sets how much pattern makes a note.",
+  "phase: try drift 0.005 (slow, closer to Reich) and hold 0 (never locks).",
+  "Note any envelope, level or tempo that sounds wrong; they were set without listening.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

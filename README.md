@@ -167,6 +167,24 @@ void plot() { point(x, y); }  // optional: the node's picture, -1..1
   lowers it again, so a loose polyrhythm draws into flams, locks into one chord on the pulse,
   and comes apart. Its `sync`, `phase` and `pulse` outputs drive a ring of lights, the filter
   and the reverb.
+- **More examples**, each a different idea for a script:
+  - `examples/lorenz`: the Lorenz attractor as a melody. A note at the top of every loop
+    around a wing (pitch from how high it climbed, register from the wing); the picture is the
+    flight painted as it goes, and the sound pans with it. An LFO breathes `rho` across the
+    edge of chaos, so the melody settles onto one note and breaks out again.
+  - `examples/automaton`: a cellular automaton as a step sequencer. Sixteen cells, a playhead
+    in 16ths, the next generation every bar by `rule` (90, 30, 110, 184...); the picture is the
+    history scrolling down, so you watch the score you've played.
+  - `examples/ecology`: predator and prey (Lotka-Volterra) as two devices on two tracks. The
+    meadow script runs the model and plays the rabbits; its foxes output drives the den
+    script's knob, which plays the bass. One script playing through another.
+  - `examples/gray-scott`: reaction-diffusion read like a music box. The gardener script
+    walks feed and kill through four seasons and drips in seeds; the shader reports how much
+    pattern sits under four points on the playhead, probes carry that back into the script,
+    and it plays where the playhead crosses into pattern.
+  - `examples/phase`: Piano Phase. Two players, one twelve-note figure; the second drifts a
+    note ahead, locks in step for `hold` bars, and drifts on. Two rings of the figure turn
+    against each other and click into place at each lock.
 
 ## Tweaking numbers live
 

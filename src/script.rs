@@ -99,7 +99,7 @@ pub enum Event {
 }
 
 /// One running copy of a script: its memory (the state) and random generator.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Instance {
     pub code: Arc<Compiled>,
     mem: Vec<f32>,
@@ -107,6 +107,16 @@ pub struct Instance {
     rng: u64,
     /// Set when a call ran out of budget; the script then stays stopped until reset.
     pub error: Option<&'static str>,
+}
+
+// By hand: a derived clone would give `stack` no spare capacity, and `exec` uses capacity as
+// the depth limit (it never allocates), so a clone couldn't call a function at all.
+impl Clone for Instance {
+    fn clone(&self) -> Self {
+        let mut stack = Vec::with_capacity(self.code.depth + 1);
+        stack.extend_from_slice(&self.stack);
+        Self { code: self.code.clone(), mem: self.mem.clone(), stack, rng: self.rng, error: self.error }
+    }
 }
 
 impl Instance {
@@ -1620,6 +1630,16 @@ mod tests {
         }
         assert_eq!(i.output(0), 5.0);
         assert_eq!(i.error, None);
+    }
+
+    #[test]
+    fn a_clone_can_still_call_functions() {
+        // The app runs clones of instances; a derived clone lost the stack's room for calls.
+        let i = run("out float n;\nfloat twice(float x) { return 2.0 * x; }\nvoid bump() { n = twice(n + 1.0); }\nvoid update(float dt) { bump(); }");
+        let mut c = i.clone();
+        c.update(0.001, &mut |_, _| {});
+        assert_eq!(c.error, None);
+        assert_eq!(c.output(0), 2.0);
     }
 
     #[test]

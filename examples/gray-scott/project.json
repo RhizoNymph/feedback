@@ -1,0 +1,649 @@
+{
+  "nodes": [
+    {
+      "id": 0,
+      "name": "rd1",
+      "pos": [
+        40.0,
+        60.0
+      ],
+      "inputs": [
+        0,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\rd1.glsl"
+    },
+    {
+      "id": 1,
+      "name": "ink1",
+      "pos": [
+        320.0,
+        60.0
+      ],
+      "inputs": [
+        0,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\ink1.glsl"
+    }
+  ],
+  "next_id": 11,
+  "resolution": [
+    960,
+    540
+  ],
+  "params": [
+    {
+      "id": 7,
+      "name": "season",
+      "kind": "Knob",
+      "value": [
+        8.0,
+        0.0
+      ],
+      "default": [
+        8.0,
+        0.0
+      ],
+      "min": 1.0,
+      "max": 16.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 2,
+          "uniform": "season",
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "name": "sweep",
+      "kind": "Knob",
+      "value": [
+        2.0,
+        0.0
+      ],
+      "default": [
+        2.0,
+        0.0
+      ],
+      "min": 1.0,
+      "max": 8.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 2,
+          "uniform": "sweep",
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "name": "rain",
+      "kind": "Knob",
+      "value": [
+        1.0,
+        0.0
+      ],
+      "default": [
+        1.0,
+        0.0
+      ],
+      "min": 0.5,
+      "max": 8.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 2,
+          "uniform": "rain",
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "name": "threshold",
+      "kind": "Knob",
+      "value": [
+        0.18,
+        0.0
+      ],
+      "default": [
+        0.18,
+        0.0
+      ],
+      "min": 0.05,
+      "max": 0.5,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 2,
+          "uniform": "threshold",
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "hue",
+      "kind": "Knob",
+      "value": [
+        0.55,
+        0.0
+      ],
+      "default": [
+        0.55,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          1
+        ]
+      },
+      "mods": []
+    },
+    {
+      "id": 11,
+      "name": "cutoff",
+      "kind": "Knob",
+      "value": [
+        0.4,
+        0.0
+      ],
+      "default": [
+        0.4,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "audio": [
+        {
+          "node": 7,
+          "index": 4
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "name": "space",
+      "kind": "Knob",
+      "value": [
+        0.4,
+        0.0
+      ],
+      "default": [
+        0.4,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "audio": [
+        {
+          "node": 9,
+          "index": 3
+        }
+      ]
+    },
+    {
+      "id": 0,
+      "name": "feed",
+      "kind": "Knob",
+      "value": [
+        0.01,
+        0.0
+      ],
+      "default": [
+        0.01,
+        0.0
+      ],
+      "min": 0.01,
+      "max": 0.1,
+      "scope": {
+        "Nodes": [
+          0
+        ]
+      },
+      "mods": [
+        {
+          "source": 2,
+          "depth": 1.0,
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "name": "kill",
+      "kind": "Knob",
+      "value": [
+        0.04,
+        0.0
+      ],
+      "default": [
+        0.04,
+        0.0
+      ],
+      "min": 0.04,
+      "max": 0.07,
+      "scope": {
+        "Nodes": [
+          0
+        ]
+      },
+      "mods": [
+        {
+          "source": 2,
+          "depth": 1.0,
+          "axis": 0,
+          "output": 1
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "drop",
+      "kind": "XyPad",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          0
+        ]
+      },
+      "mods": [
+        {
+          "source": 2,
+          "depth": 1.0,
+          "axis": 0,
+          "output": 2
+        },
+        {
+          "source": 2,
+          "depth": 1.0,
+          "axis": 1,
+          "output": 3
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "drip",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          0
+        ]
+      },
+      "mods": [
+        {
+          "source": 2,
+          "depth": 1.0,
+          "axis": 0,
+          "output": 4
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "scan",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          0,
+          1
+        ]
+      },
+      "mods": [
+        {
+          "source": 2,
+          "depth": 1.0,
+          "axis": 0,
+          "output": 5
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "flash",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          1
+        ]
+      },
+      "mods": [
+        {
+          "source": 2,
+          "depth": 1.0,
+          "axis": 0,
+          "output": 6
+        }
+      ]
+    }
+  ],
+  "next_param_id": 13,
+  "modulators": [
+    {
+      "id": 2,
+      "name": "gardener",
+      "pos": [
+        320.0,
+        300.0
+      ],
+      "kind": {
+        "Script": {
+          "file": "scripts\\gardener.glsl",
+          "values": []
+        }
+      },
+      "amount": 1.0,
+      "mods": [
+        {
+          "source": 3,
+          "depth": 1.0,
+          "axis": 0
+        },
+        {
+          "source": 4,
+          "depth": 1.0,
+          "axis": 1
+        },
+        {
+          "source": 5,
+          "depth": 1.0,
+          "axis": 2
+        },
+        {
+          "source": 6,
+          "depth": 1.0,
+          "axis": 3
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "low",
+      "pos": [
+        40.0,
+        300.0
+      ],
+      "kind": {
+        "Probe": {
+          "node": 0,
+          "feature": {
+            "Output": 0
+          },
+          "smoothing": 0.0,
+          "range": [
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    },
+    {
+      "id": 4,
+      "name": "mid",
+      "pos": [
+        40.0,
+        420.0
+      ],
+      "kind": {
+        "Probe": {
+          "node": 0,
+          "feature": {
+            "Output": 1
+          },
+          "smoothing": 0.0,
+          "range": [
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    },
+    {
+      "id": 5,
+      "name": "high",
+      "pos": [
+        40.0,
+        540.0
+      ],
+      "kind": {
+        "Probe": {
+          "node": 0,
+          "feature": {
+            "Output": 2
+          },
+          "smoothing": 0.0,
+          "range": [
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    },
+    {
+      "id": 6,
+      "name": "top",
+      "pos": [
+        40.0,
+        660.0
+      ],
+      "kind": {
+        "Probe": {
+          "node": 0,
+          "feature": {
+            "Output": 3
+          },
+          "smoothing": 0.0,
+          "range": [
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    },
+    {
+      "id": 10,
+      "name": "notes",
+      "pos": [
+        620.0,
+        300.0
+      ],
+      "kind": {
+        "Notes": {
+          "timing": "Hits",
+          "scale": "PentatonicMajor",
+          "root": 0,
+          "low": 48,
+          "range": 28,
+          "length": 0.6,
+          "channel": 0,
+          "dynamics": 0.7,
+          "target": {
+            "Instrument": 7
+          }
+        }
+      },
+      "amount": 1.0,
+      "mods": [
+        {
+          "source": 2,
+          "depth": 1.0,
+          "axis": 1
+        }
+      ]
+    }
+  ],
+  "tempo": {
+    "bpm": 90.0,
+    "beats_per_bar": 4
+  },
+  "link": false,
+  "audio_nodes": [
+    {
+      "id": 7,
+      "name": "synth1",
+      "pos": [
+        900.0,
+        300.0
+      ],
+      "kind": {
+        "Native": "Synth"
+      },
+      "inputs": [],
+      "output": false,
+      "params": [
+        0.0,
+        0.34,
+        0.56,
+        0.35,
+        0.4,
+        0.25,
+        0.65,
+        0.01,
+        0.8,
+        0.15,
+        0.9,
+        0.5,
+        0.6
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 8,
+      "name": "delay1",
+      "pos": [
+        1140.0,
+        300.0
+      ],
+      "kind": {
+        "Native": "Delay"
+      },
+      "inputs": [
+        7
+      ],
+      "output": false,
+      "params": [
+        0.45,
+        0.45,
+        1.0,
+        0.35
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 9,
+      "name": "reverb1",
+      "pos": [
+        1380.0,
+        300.0
+      ],
+      "kind": {
+        "Native": "Reverb"
+      },
+      "inputs": [
+        8
+      ],
+      "output": true,
+      "params": [
+        0.85,
+        0.4,
+        1.0,
+        0.4
+      ],
+      "midi": "All"
+    }
+  ],
+  "perform": {
+    "takes": [],
+    "scenes": [],
+    "quantize": "Bar",
+    "arrangement": {
+      "slots": []
+    },
+    "cues": {}
+  },
+  "midi": {
+    "mappings": [],
+    "next_id": 0,
+    "clock_out": [],
+    "disabled_inputs": []
+  },
+  "snapshots": []
+}

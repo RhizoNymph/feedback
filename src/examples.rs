@@ -464,3 +464,490 @@ fn path_script_compiles() {
     crate::script::compile(PATH).unwrap();
 }
 
+// --- More examples: each a different idea for a script to drive. ---
+
+const LORENZ: &str = include_str!("../examples/lorenz/scripts/lorenz.glsl");
+const WINGS: &str = include_str!("../examples/lorenz/shaders/wings1.glsl");
+const RULE: &str = include_str!("../examples/automaton/scripts/rule.glsl");
+const HISTORY: &str = include_str!("../examples/automaton/shaders/history1.glsl");
+const CELLS: &str = include_str!("../examples/automaton/shaders/cells1.glsl");
+const MEADOW_SCRIPT: &str = include_str!("../examples/ecology/scripts/meadow.glsl");
+const DEN: &str = include_str!("../examples/ecology/scripts/den.glsl");
+const MEADOW: &str = include_str!("../examples/ecology/shaders/meadow1.glsl");
+const FOXES: &str = include_str!("../examples/ecology/shaders/foxes1.glsl");
+const GARDENER: &str = include_str!("../examples/gray-scott/scripts/gardener.glsl");
+const RD: &str = include_str!("../examples/gray-scott/shaders/rd1.glsl");
+const INK: &str = include_str!("../examples/gray-scott/shaders/ink1.glsl");
+const PHASE: &str = include_str!("../examples/phase/scripts/phase.glsl");
+const RINGS: &str = include_str!("../examples/phase/shaders/rings1.glsl");
+
+type Id = crate::graph::NodeId;
+
+/// A script modulator from `scripts/<file>`.
+fn script(g: &mut Graph, name: &str, file: &str, source: &str, pos: [f32; 2]) -> Id {
+    let s = Script::new(PathBuf::from(crate::graph::SCRIPT_DIR).join(file), source);
+    let id = g.add_modulator(ModKind::Script(s), pos);
+    g.modulator_mut(id).unwrap().name = name.into();
+    id
+}
+
+/// Routes output `output` of `source` into `param` (on `axis`) at `depth`.
+fn drive(g: &mut Graph, source: Id, output: u8, param: ParamId, axis: usize, depth: f32) {
+    assert!(g.add_route(source, param, axis, output));
+    let r = g.param_mut(param).unwrap().mods.last_mut().unwrap();
+    r.axis = axis;
+    r.depth = depth;
+}
+
+/// A control in the bar driving parameter `index` of an audio node.
+fn audio_knob(g: &mut Graph, name: &str, value: f32, node: Id, index: usize) -> ParamId {
+    let id = param(g, ControlKind::Knob, name, [value, 0.0], [0.0, 1.0], Scope::Nodes(vec![]));
+    g.param_mut(id).unwrap().audio.push(AudioBinding { node, index: index as u32 });
+    id
+}
+
+/// synth → each of `fx` → speakers, left to right from `at`. Returns every node, synth first.
+fn chain(g: &mut Graph, at: [f32; 2], fx: &[NodeKind]) -> Vec<Id> {
+    let mut ids = vec![g.add_audio_node(NodeKind::Synth, at)];
+    for (i, k) in fx.iter().enumerate() {
+        let id = g.add_audio_node(*k, [at[0] + 240.0 * (i + 1) as f32, at[1]]);
+        g.connect_audio(*ids.last().unwrap(), id).unwrap();
+        ids.push(id);
+    }
+    let last = *ids.last().unwrap();
+    for n in &mut g.audio_nodes {
+        if ids.contains(&n.id) {
+            n.output = n.id == last;
+        }
+    }
+    ids
+}
+
+/// Sets parameters of an audio node by index (for a synth, see `engine::synth::PARAMS`).
+fn set(g: &mut Graph, node: Id, settings: &[(usize, f32)]) {
+    let n = g.audio_node_mut(node).unwrap();
+    for (i, v) in settings {
+        n.params[*i] = *v;
+    }
+}
+
+/// A Notes modulator playing `source`'s hits on `synth`: `low` up `range` semitones of `scale`.
+#[allow(clippy::too_many_arguments)]
+fn hits(g: &mut Graph, source: Id, synth: Id, scale: Scale, root: u8, low: u8, range: u8, length: f32, pos: [f32; 2]) -> Id {
+    let id = g.add_modulator(ModKind::new(6), pos);
+    let m = g.modulator_mut(id).unwrap();
+    m.name = "notes".into();
+    if let ModKind::Notes(n) = &mut m.kind {
+        n.scale = scale;
+        n.root = root;
+        n.low = low;
+        n.range = range;
+        n.length = length;
+        n.dynamics = 0.7;
+        n.target = Target::Instrument(synth);
+    }
+    g.add_mod_route(source, id, 0).unwrap();
+    assert!(matches!(g.modulator(id).map(|m| &m.kind), Some(ModKind::Notes(n)) if n.timing == Timing::Hits));
+    id
+}
+
+fn sort_bar(g: &mut Graph, order: &[&str]) {
+    g.params.sort_by_key(|p| order.iter().position(|n| *n == p.name).unwrap_or(order.len()));
+}
+
+/// Lorenz: the strange attractor as a melody. A script integrates the Lorenz system and plays
+/// a note at the top of every loop around a wing (pitch from the height of the peak, register
+/// from the wing), so the line is deterministic chaos: never repeating, but with a grammar
+/// (Lorenz's return map). The picture is the flight itself, painted as it goes, and the sound
+/// pans with it. A slow LFO breathes `rho` across the edge of chaos (about 24.7): the melody
+/// settles towards one note, then breaks out again.
+pub fn lorenz() -> Graph {
+    let mut g = Graph { resolution: [1280, 720], ..Default::default() };
+    g.tempo.bpm = 84.0;
+    let wings = g.add_node("wings", [40.0, 60.0], WINGS);
+    g.connect(wings, wings, 0);
+    let on = || Scope::Nodes(vec![wings]);
+    let head = param(&mut g, ControlKind::XyPad, "head", [0.0, 0.0], [-1.0, 1.0], on());
+    let tail = param(&mut g, ControlKind::XyPad, "tail", [0.0, 0.0], [-1.0, 1.0], on());
+    let height = param(&mut g, ControlKind::Knob, "height", [0.0, 0.0], [0.0, 1.0], on());
+    let tail_height = param(&mut g, ControlKind::Knob, "tail_height", [0.0, 0.0], [0.0, 1.0], on());
+    let wing = param(&mut g, ControlKind::Knob, "wing", [0.0, 0.0], [0.0, 1.0], on());
+    let flash = param(&mut g, ControlKind::Knob, "flash", [0.0, 0.0], [0.0, 1.0], on());
+    param(&mut g, ControlKind::Knob, "fade", [0.993, 0.0], [0.9, 0.999], on());
+    param(&mut g, ControlKind::Knob, "turn", [0.06, 0.0], [-0.5, 0.5], on());
+
+    let lz = script(&mut g, "lorenz", "lorenz.glsl", LORENZ, [40.0, 300.0]);
+    let rho = script_knob(&mut g, lz, "rho", 28.0, [10.0, 60.0]);
+    script_knob(&mut g, lz, "speed", 1.5, [0.2, 4.0]);
+    script_knob(&mut g, lz, "grid", 0.0, [0.0, 1.0]);
+    // Outputs: x y z tx ty tz wing flash. The pads are -1..1, so depth 0.5 is one to one.
+    drive(&mut g, lz, 0, head, 0, 0.5);
+    drive(&mut g, lz, 1, head, 1, 0.5);
+    drive(&mut g, lz, 2, height, 0, 1.0);
+    drive(&mut g, lz, 3, tail, 0, 0.5);
+    drive(&mut g, lz, 4, tail, 1, 0.5);
+    drive(&mut g, lz, 5, tail_height, 0, 1.0);
+    drive(&mut g, lz, 6, wing, 0, 1.0);
+    drive(&mut g, lz, 7, flash, 0, 1.0);
+
+    // rho breathes 22..34 every 64 beats (16 bars), across the edge of chaos and back.
+    let tide = g.add_modulator(ModKind::Lfo(Lfo { shape: Shape::Sine, rate: Rate::Beats(64.0), phase: 0.0, bipolar: true }), [40.0, 520.0]);
+    g.modulator_mut(tide).unwrap().name = "tide".into();
+    drive(&mut g, tide, 0, rho, 0, 6.0 / 50.0);
+
+    // Audio: a glassy pluck that pans with the flight.
+    let a = chain(&mut g, [700.0, 300.0], &[NodeKind::Delay, NodeKind::Gain, NodeKind::Reverb]);
+    set(&mut g, a[0], &[(0, 0.5), (1, 0.0), (3, 0.3), (5, 0.4), (7, 0.003), (8, 0.62), (9, 0.0), (10, 0.7), (11, 0.35)]);
+    hits(&mut g, lz, a[0], Scale::Dorian, 2, 50, 31, 0.5, [420.0, 300.0]);
+    let pan = audio_knob(&mut g, "pan", 0.5, a[2], 1);
+    drive(&mut g, lz, 0, pan, 0, 0.4);
+    let cutoff = audio_knob(&mut g, "cutoff", 0.25, a[0], 4);
+    drive(&mut g, lz, 2, cutoff, 0, 0.6);
+    let space = audio_knob(&mut g, "space", 0.35, a[3], 3);
+    drive(&mut g, lz, 6, space, 0, 0.15);
+    audio_knob(&mut g, "echo", 0.3, a[1], 3);
+
+    sort_bar(&mut g, &["rho", "speed", "grid", "fade", "turn", "cutoff", "space", "echo", "pan", "head", "tail", "height", "tail_height", "wing", "flash"]);
+    g
+}
+
+/// Automaton: an elementary cellular automaton as a step sequencer. Sixteen cells in a ring;
+/// the playhead walks them in 16ths and every live cell plays (pitches stepped by fifths
+/// round the ring). Each bar the row becomes its next generation by `rule`, and the picture
+/// is the history scrolling down, the classic Wolfram diagram, so you watch the score you've
+/// played. Rule 90 grows Sierpinski triangles, 30 is chaos, 110 computes, 184 is traffic.
+pub fn automaton() -> Graph {
+    let mut g = Graph { resolution: [1280, 720], ..Default::default() };
+    g.tempo.bpm = 112.0;
+    let history = g.add_node("history", [40.0, 60.0], HISTORY);
+    let cells = g.add_node("cells", [320.0, 60.0], CELLS);
+    g.connect(history, history, 0);
+    g.connect(history, cells, 0);
+    let row = param(&mut g, ControlKind::Knob, "row", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![history]));
+    let fresh = param(&mut g, ControlKind::Knob, "fresh", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![history]));
+    let generation = param(&mut g, ControlKind::Knob, "gen", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![history]));
+    let head = param(&mut g, ControlKind::Knob, "head", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![cells]));
+    let flash = param(&mut g, ControlKind::Knob, "flash", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![cells]));
+    let hue = param(&mut g, ControlKind::Knob, "hue", [0.05, 0.0], [0.0, 1.0], Scope::Nodes(vec![cells]));
+
+    let rule = script(&mut g, "rule", "rule.glsl", RULE, [40.0, 300.0]);
+    script_knob(&mut g, rule, "rule", 90.0, [0.0, 255.0]);
+    script_knob(&mut g, rule, "repeats", 1.0, [1.0, 4.0]);
+    script_knob(&mut g, rule, "thin", 0.2, [0.0, 1.0]);
+    script_knob(&mut g, rule, "reseed", 0.0, [0.0, 1.0]);
+    // Outputs: row head fresh alive gen flash.
+    drive(&mut g, rule, 0, row, 0, 1.0);
+    drive(&mut g, rule, 1, head, 0, 1.0);
+    drive(&mut g, rule, 2, fresh, 0, 1.0);
+    drive(&mut g, rule, 4, generation, 0, 1.0);
+    drive(&mut g, rule, 5, flash, 0, 1.0);
+    // The more alive, the warmer the colour.
+    drive(&mut g, rule, 3, hue, 0, 0.12);
+
+    // Audio: a mallet through a ping-pong delay; the more cells alive, the brighter.
+    let a = chain(&mut g, [700.0, 300.0], &[NodeKind::Delay, NodeKind::Reverb]);
+    set(&mut g, a[0], &[(0, 0.33), (1, 0.66), (2, 0.6), (3, 0.25), (5, 0.3), (6, 0.8), (7, 0.002), (8, 0.5), (9, 0.0), (10, 0.5), (11, 0.3)]);
+    set(&mut g, a[1], &[(0, 0.3)]);
+    hits(&mut g, rule, a[0], Scale::PentatonicMajor, 2, 62, 24, 0.2, [420.0, 300.0]);
+    let cutoff = audio_knob(&mut g, "cutoff", 0.3, a[0], 4);
+    drive(&mut g, rule, 3, cutoff, 0, 0.4);
+    audio_knob(&mut g, "echo", 0.25, a[1], 3);
+    audio_knob(&mut g, "space", 0.3, a[2], 3);
+
+    sort_bar(&mut g, &["rule", "repeats", "thin", "reseed", "hue", "cutoff", "echo", "space", "row", "fresh", "gen", "head", "flash"]);
+    g
+}
+
+/// Ecology: Lotka-Volterra predator and prey as two devices, two tracks. The meadow script
+/// runs the model and plays the rabbits (busier the more there are); its foxes output drives
+/// the den script, which plays the foxes' bass line, so one script plays through another.
+/// Rabbits boom, foxes follow, rabbits crash, foxes starve: the song's form is the cycle.
+/// In TRACKS the foxes' eyes blend over the meadow (add), and each has its own fader.
+pub fn ecology() -> Graph {
+    let mut g = Graph { resolution: [1280, 720], ..Default::default() };
+    g.tempo.bpm = 118.0;
+
+    // The meadow: shader, model, a pluck.
+    let meadow = g.add_node("meadow", [40.0, 60.0], MEADOW);
+    let rabbits = param(&mut g, ControlKind::Knob, "rabbits", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![meadow]));
+    let hop = param(&mut g, ControlKind::Knob, "hop", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![meadow]));
+    param(&mut g, ControlKind::Knob, "lush", [0.6, 0.0], [0.0, 1.0], Scope::Nodes(vec![meadow]));
+    let model = script(&mut g, "meadow", "meadow.glsl", MEADOW_SCRIPT, [40.0, 300.0]);
+    script_knob(&mut g, model, "birth", 1.0, [0.3, 2.0]);
+    script_knob(&mut g, model, "hunger", 1.0, [0.3, 2.0]);
+    script_knob(&mut g, model, "cycle", 32.0, [8.0, 128.0]);
+    script_knob(&mut g, model, "noise", 0.3, [0.0, 1.0]);
+    // Outputs: rabbits foxes flash season.
+    drive(&mut g, model, 0, rabbits, 0, 1.0);
+    drive(&mut g, model, 2, hop, 0, 1.0);
+    let r = chain(&mut g, [700.0, 300.0], &[NodeKind::Delay, NodeKind::Reverb]);
+    set(&mut g, r[0], &[(0, 0.2), (1, 0.5), (3, 0.2), (7, 0.002), (8, 0.42), (9, 0.0), (10, 0.4), (11, 0.3)]);
+    let rn = hits(&mut g, model, r[0], Scale::PentatonicMajor, 7, 67, 24, 0.12, [420.0, 300.0]);
+    let bright = audio_knob(&mut g, "bright", 0.45, r[0], 4);
+    drive(&mut g, model, 0, bright, 0, 0.3);
+    audio_knob(&mut g, "meadow_space", 0.25, r[2], 3);
+
+    // The den: shader, bass line, a growl.
+    let foxes = g.add_node("foxes", [40.0, 700.0], FOXES);
+    let fox_count = param(&mut g, ControlKind::Knob, "foxes", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![foxes]));
+    let glow = param(&mut g, ControlKind::Knob, "glow", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![foxes]));
+    let den = script(&mut g, "den", "den.glsl", DEN, [40.0, 940.0]);
+    if let Some(ModKind::Script(s)) = g.modulator_mut(den).map(|m| &mut m.kind) {
+        s.set_value("foxes", 0.0);
+    }
+    script_knob(&mut g, den, "prowl", 0.6, [0.0, 1.0]);
+    // The meadow's foxes output plays the den: a script driving a script's knob.
+    g.add_mod_route(model, den, 1).unwrap();
+    g.modulator_mut(den).unwrap().mods[0].depth = 1.0;
+    drive(&mut g, model, 1, fox_count, 0, 1.0);
+    drive(&mut g, den, 0, glow, 0, 1.0);
+    let f = chain(&mut g, [700.0, 940.0], &[NodeKind::Drive, NodeKind::Reverb]);
+    set(&mut g, f[0], &[(0, 0.66), (1, 0.66), (2, 0.55), (4, 0.2), (5, 0.45), (6, 0.5), (7, 0.005), (8, 0.4), (9, 0.3), (10, 0.25), (11, 0.3)]);
+    set(&mut g, f[2], &[(3, 0.12)]);
+    let fnotes = hits(&mut g, den, f[0], Scale::PentatonicMinor, 9, 33, 12, 0.45, [420.0, 940.0]);
+    let growl = audio_knob(&mut g, "growl", 0.3, f[1], 0);
+    drive(&mut g, model, 1, growl, 0, 0.4);
+
+    let m_dev = g.make_device(&[vec![meadow, model, rn], r].concat()).unwrap();
+    let f_dev = g.make_device(&[vec![foxes, den, fnotes], f].concat()).unwrap();
+    g.device_mut(m_dev).unwrap().name = "meadow".into();
+    let d = g.device_mut(f_dev).unwrap();
+    d.name = "den".into();
+    d.track.blend = crate::device::Blend::Add;
+    d.track.volume = 0.7;
+    g.sync_mix();
+
+    sort_bar(&mut g, &["birth", "hunger", "cycle", "noise", "lush", "bright", "meadow_space", "prowl", "growl", "rabbits", "hop", "foxes", "glow"]);
+    g
+}
+
+/// Gray-Scott: reaction-diffusion read like a music box. A shader grows the pattern (coral,
+/// mazes, labyrinths, worms, as the gardener script moves feed and kill through
+/// the seasons and drips in seeds); the same shader reports how much pattern sits under four
+/// points on the gardener's playhead column, four probes carry that back into the script, and
+/// the script plays wherever the column crosses into pattern. The picture is the score, and it
+/// grows while it plays.
+pub fn gray_scott() -> Graph {
+    let mut g = Graph { resolution: [960, 540], ..Default::default() };
+    g.tempo.bpm = 90.0;
+    let rd = g.add_node("rd", [40.0, 60.0], RD);
+    let ink = g.add_node("ink", [320.0, 60.0], INK);
+    g.connect(rd, rd, 0);
+    g.connect(rd, ink, 0);
+    let feed = param(&mut g, ControlKind::Knob, "feed", [0.01, 0.0], [0.01, 0.1], Scope::Nodes(vec![rd]));
+    let kill = param(&mut g, ControlKind::Knob, "kill", [0.04, 0.0], [0.04, 0.07], Scope::Nodes(vec![rd]));
+    let drop = param(&mut g, ControlKind::XyPad, "drop", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![rd]));
+    let drip = param(&mut g, ControlKind::Knob, "drip", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![rd]));
+    let scan = param(&mut g, ControlKind::Knob, "scan", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![rd, ink]));
+    let flash = param(&mut g, ControlKind::Knob, "flash", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![ink]));
+    param(&mut g, ControlKind::Knob, "hue", [0.55, 0.0], [0.0, 1.0], Scope::Nodes(vec![ink]));
+
+    let gardener = script(&mut g, "gardener", "gardener.glsl", GARDENER, [320.0, 300.0]);
+    // The picture into the script: four probes on the rd node's outputs, into its first four
+    // knobs (low, mid, high, top).
+    for k in 0..4u8 {
+        let id = g.add_modulator(ModKind::new(7), [40.0, 300.0 + 120.0 * k as f32]);
+        let m = g.modulator_mut(id).unwrap();
+        m.name = ["low", "mid", "high", "top"][k as usize].into();
+        if let ModKind::Probe(p) = &mut m.kind {
+            p.node = Some(rd);
+            p.feature = ProbeFeature::Output(k);
+            p.smoothing = 0.0;
+        }
+        g.add_mod_route(id, gardener, 0).unwrap();
+        let r = g.modulator_mut(gardener).unwrap().mods.last_mut().unwrap();
+        assert_eq!(r.axis, k as usize);
+        r.depth = 1.0;
+    }
+    script_knob(&mut g, gardener, "season", 8.0, [1.0, 16.0]);
+    script_knob(&mut g, gardener, "sweep", 2.0, [1.0, 8.0]);
+    script_knob(&mut g, gardener, "rain", 1.0, [0.5, 8.0]);
+    script_knob(&mut g, gardener, "threshold", 0.18, [0.05, 0.5]);
+    // Outputs: feed kill dropx dropy drip scan flash.
+    drive(&mut g, gardener, 0, feed, 0, 1.0);
+    drive(&mut g, gardener, 1, kill, 0, 1.0);
+    drive(&mut g, gardener, 2, drop, 0, 1.0);
+    drive(&mut g, gardener, 3, drop, 1, 1.0);
+    drive(&mut g, gardener, 4, drip, 0, 1.0);
+    drive(&mut g, gardener, 5, scan, 0, 1.0);
+    drive(&mut g, gardener, 6, flash, 0, 1.0);
+
+    // Audio: a soft bell, long and wet.
+    let a = chain(&mut g, [900.0, 300.0], &[NodeKind::Delay, NodeKind::Reverb]);
+    set(&mut g, a[0], &[(0, 0.0), (1, 0.34), (2, 0.56), (3, 0.35), (4, 0.4), (7, 0.01), (8, 0.8), (9, 0.15), (10, 0.9), (11, 0.5)]);
+    set(&mut g, a[2], &[(0, 0.85), (3, 0.4)]);
+    // 13 notes from C3 to E5, so the script's degree / 12 lands on that degree exactly.
+    hits(&mut g, gardener, a[0], Scale::PentatonicMajor, 0, 48, 28, 0.6, [620.0, 300.0]);
+    audio_knob(&mut g, "cutoff", 0.4, a[0], 4);
+    audio_knob(&mut g, "space", 0.4, a[2], 3);
+
+    sort_bar(&mut g, &["season", "sweep", "rain", "threshold", "hue", "cutoff", "space", "feed", "kill", "drop", "drip", "scan", "flash"]);
+    g
+}
+
+/// Phase: two players and one twelve-note figure, after Steve Reich's Piano Phase. One keeps
+/// time; the other plays slightly faster, slides a note ahead, locks in step for a while, and
+/// slides on, so the same notes keep regrouping into new patterns. The picture is two rings of
+/// the figure turning against each other, clicking into place at each lock.
+pub fn phase() -> Graph {
+    let mut g = Graph { resolution: [1280, 720], ..Default::default() };
+    g.tempo.bpm = 72.0;
+    let rings = g.add_node("rings", [40.0, 60.0], RINGS);
+    let trails = g.add_node("trails", [320.0, 60.0], TRAILS);
+    g.connect(rings, trails, 0);
+    g.connect(trails, trails, 1);
+    let on = || Scope::Nodes(vec![rings]);
+    let [a, b, ahead, af, bf, locked] =
+        ["a", "b", "ahead", "aflash", "bflash", "locked"].map(|n| param(&mut g, ControlKind::Knob, n, [0.0, 0.0], [0.0, 1.0], on()));
+    param(&mut g, ControlKind::Knob, "hue", [0.6, 0.0], [0.0, 1.0], on());
+    param(&mut g, ControlKind::Knob, "trail", [0.85, 0.0], [0.8, 0.99], Scope::Nodes(vec![trails]));
+    param(&mut g, ControlKind::Knob, "swirl", [0.0, 0.0], [-0.02, 0.02], Scope::Nodes(vec![trails]));
+
+    let ph = script(&mut g, "phase", "phase.glsl", PHASE, [40.0, 300.0]);
+    script_knob(&mut g, ph, "drift", 0.02, [0.0, 0.08]);
+    script_knob(&mut g, ph, "hold", 2.0, [0.0, 8.0]);
+    script_knob(&mut g, ph, "solo", 0.0, [0.0, 1.0]);
+    for (i, p) in [a, b, ahead, af, bf, locked].into_iter().enumerate() {
+        drive(&mut g, ph, i as u8, p, 0, 1.0);
+    }
+
+    // Audio: an electric piano-ish tone; both players on one instrument, as in the piece.
+    let s = chain(&mut g, [700.0, 300.0], &[NodeKind::Reverb]);
+    set(&mut g, s[0], &[(0, 0.0), (1, 0.34), (2, 0.5), (3, 0.3), (4, 0.45), (6, 0.4), (7, 0.002), (8, 0.7), (9, 0.2), (10, 0.5), (11, 0.4)]);
+    // From E4 up two octaves, chromatic: pitch = semitones / 24 exactly.
+    hits(&mut g, ph, s[0], Scale::Chromatic, 4, 64, 24, 0.22, [420.0, 300.0]);
+    audio_knob(&mut g, "cutoff", 0.45, s[0], 4);
+    audio_knob(&mut g, "space", 0.25, s[1], 3);
+    // Locks sound a little brighter.
+    let shine = audio_knob(&mut g, "shine", 0.3, s[0], 6);
+    drive(&mut g, ph, 5, shine, 0, 0.3);
+
+    sort_bar(&mut g, &["drift", "hold", "solo", "hue", "trail", "cutoff", "space", "shine", "swirl", "a", "b", "ahead", "aflash", "bflash", "locked"]);
+    g
+}
+
+fn compiles(g: &Graph) {
+    for n in &g.nodes {
+        let params: Vec<crate::shaders::ParamDecl> = g
+            .params_for(n.id)
+            .map(|p| crate::shaders::ParamDecl { name: p.name.clone(), ty: p.kind.glsl_type() })
+            .chain(g.mix_uniforms(n.id).into_iter().map(|name| crate::shaders::ParamDecl { name, ty: crate::graph::ParamType::Float }))
+            .collect();
+        crate::shaders::compile_entry(&n.source, &params, false).unwrap_or_else(|e| panic!("{}: {e}", n.name));
+        if crate::shaders::has_outputs(&n.source) {
+            crate::shaders::compile_entry(&n.source, &params, true).unwrap_or_else(|e| panic!("{} outputs: {e}", n.name));
+        }
+    }
+    for m in &g.modulators {
+        if let ModKind::Script(s) = &m.kind {
+            crate::script::compile(&s.source).unwrap_or_else(|e| panic!("{}: {e}", m.name));
+        }
+    }
+}
+
+/// (beat, note, velocity) for every note-on over `beats`, in 10 ms blocks.
+fn notes_played(g: &Graph, beats: f64) -> Vec<(f64, u8, u8)> {
+    let slots: HashMap<_, _> = g.audio_order().into_iter().enumerate().map(|(i, id)| (id, i)).collect();
+    let mut prog = crate::engine::modprog::ModProgram::compile(g, &slots, &HashMap::new()).unwrap();
+    let bpm = g.tempo.bpm;
+    let dt = 0.01;
+    let mut out = Vec::new();
+    for i in 0..(beats * 60.0 / bpm / dt).round() as usize {
+        let seconds = i as f64 * dt;
+        let clock = crate::modulation::Clock { beat: seconds * bpm / 60.0, seconds };
+        let block = crate::engine::modprog::Block { span_beats: dt * bpm / 60.0, frames: 480, playing: true, seconds: dt };
+        prog.run(clock, block, |_, _, _| {}, |_, m, o| {
+            if m[0] & 0xf0 == 0x90 {
+                out.push((clock.beat + o as f64 / 480.0 * dt * bpm / 60.0, m[1], m[2]));
+            }
+        });
+    }
+    out
+}
+
+#[test]
+fn lorenz_plays_chaos() {
+    let g = lorenz();
+    compiles(&g);
+    let notes = notes_played(&g, 64.0);
+    let pitches: std::collections::HashSet<u8> = notes.iter().map(|n| n.1).collect();
+    assert!(notes.len() > 30, "{} notes", notes.len());
+    assert!(pitches.len() >= 6, "a melody across both wings: {pitches:?}");
+}
+
+#[test]
+fn automaton_plays_its_rows() {
+    let g = automaton();
+    compiles(&g);
+    let notes = notes_played(&g, 32.0);
+    // Rule 90 from one cell: bar 1 is one note, and the rows grow from there.
+    let in_bar = |b: usize| notes.iter().filter(|n| (n.0 / 4.0) as usize == b).count();
+    assert_eq!(in_bar(0), 1, "{notes:?}");
+    assert!(in_bar(3) >= 2 && in_bar(7) > in_bar(0), "{:?}", (0..8).map(in_bar).collect::<Vec<_>>());
+}
+
+#[test]
+fn ecology_is_two_tracks_and_both_play() {
+    let g = ecology();
+    compiles(&g);
+    assert_eq!(g.devices.len(), 2);
+    assert_eq!(g.mix.len(), 1);
+    let notes = notes_played(&g, 128.0);
+    let low = notes.iter().filter(|n| n.1 < 50).count();
+    let high = notes.iter().filter(|n| n.1 >= 60).count();
+    assert!(low > 10 && high > 30, "foxes {low}, rabbits {high}");
+    // The rabbits' part follows the cycle: some bars are much busier than others.
+    let per_bar: Vec<usize> = (0..32).map(|b| notes.iter().filter(|n| n.1 >= 60 && (n.0 / 4.0) as usize == b).count()).collect();
+    assert!(per_bar.iter().max().unwrap() >= &(per_bar.iter().min().unwrap() + 6), "{per_bar:?}");
+}
+
+#[test]
+fn gray_scott_compiles_and_rains() {
+    let g = gray_scott();
+    compiles(&g);
+    // Without a picture the probes read 0, so only the rain plays: a low note every bar.
+    let notes = notes_played(&g, 32.0);
+    assert_eq!(notes.len(), 8, "{notes:?}");
+    assert!(notes.iter().all(|n| n.1 == 48));
+}
+
+#[test]
+fn phase_drifts_a_note_and_locks() {
+    let g = phase();
+    compiles(&g);
+    let notes = notes_played(&g, 48.0);
+    let first: Vec<f64> = notes.iter().filter(|n| n.1 < 76).map(|n| n.0).collect();
+    let second: Vec<f64> = notes.iter().filter(|n| n.1 >= 76).map(|n| n.0).collect();
+    // The first player keeps strict 16ths.
+    assert!((first.len() as i32 - 192).abs() <= 1, "{}", first.len());
+    // The second gains: more notes than the first over the same time.
+    assert!(second.len() > first.len(), "{} vs {}", second.len(), first.len());
+    // And much of the time it is locked exactly on the grid with the first.
+    let on_grid = second.iter().filter(|b| ((*b * 4.0) - (*b * 4.0).round()).abs() < 0.01).count();
+    assert!(on_grid > 32, "{on_grid} of {} on the grid", second.len());
+}
+
+#[test]
+#[ignore]
+fn write_new_examples() {
+    lorenz().save(&examples_dir().join("lorenz")).unwrap();
+    automaton().save(&examples_dir().join("automaton")).unwrap();
+    ecology().save(&examples_dir().join("ecology")).unwrap();
+    gray_scott().save(&examples_dir().join("gray-scott")).unwrap();
+    phase().save(&examples_dir().join("phase")).unwrap();
+}
+
+
+#[test]
+#[ignore]
+fn print_new_examples() {
+    for (name, g, beats) in [("lorenz", lorenz(), 128.0), ("automaton", automaton(), 48.0), ("ecology", ecology(), 256.0), ("phase", phase(), 64.0)] {
+        let notes = notes_played(&g, beats);
+        println!("== {name}: {} notes", notes.len());
+        for bar in 0..(beats / 4.0) as usize {
+            let line: Vec<String> = notes.iter().filter(|n| (n.0 / 4.0) as usize == bar).map(|n| crate::notes::note_name(n.1).to_string()).collect();
+            println!("bar {:>2} ({:>2}): {}", bar + 1, line.len(), line.join(" "));
+        }
+    }
+}
+

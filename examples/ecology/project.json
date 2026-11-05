@@ -1,0 +1,742 @@
+{
+  "nodes": [
+    {
+      "id": 0,
+      "name": "meadow1",
+      "pos": [
+        40.0,
+        60.0
+      ],
+      "inputs": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\meadow1.glsl"
+    },
+    {
+      "id": 6,
+      "name": "foxes1",
+      "pos": [
+        40.0,
+        700.0
+      ],
+      "inputs": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\foxes1.glsl"
+    },
+    {
+      "id": 13,
+      "name": "mix1",
+      "pos": [
+        320.0,
+        60.0
+      ],
+      "inputs": [
+        0,
+        6,
+        null,
+        null
+      ],
+      "shader": "shaders\\mix1.glsl"
+    }
+  ],
+  "next_id": 15,
+  "resolution": [
+    1280,
+    720
+  ],
+  "params": [
+    {
+      "id": 3,
+      "name": "birth",
+      "kind": "Knob",
+      "value": [
+        1.0,
+        0.0
+      ],
+      "default": [
+        1.0,
+        0.0
+      ],
+      "min": 0.3,
+      "max": 2.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 1,
+          "uniform": "birth",
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "hunger",
+      "kind": "Knob",
+      "value": [
+        1.0,
+        0.0
+      ],
+      "default": [
+        1.0,
+        0.0
+      ],
+      "min": 0.3,
+      "max": 2.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 1,
+          "uniform": "hunger",
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "cycle",
+      "kind": "Knob",
+      "value": [
+        32.0,
+        0.0
+      ],
+      "default": [
+        32.0,
+        0.0
+      ],
+      "min": 8.0,
+      "max": 128.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 1,
+          "uniform": "cycle",
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "noise",
+      "kind": "Knob",
+      "value": [
+        0.3,
+        0.0
+      ],
+      "default": [
+        0.3,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 1,
+          "uniform": "noise",
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "lush",
+      "kind": "Knob",
+      "value": [
+        0.6,
+        0.0
+      ],
+      "default": [
+        0.6,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          0
+        ]
+      },
+      "mods": []
+    },
+    {
+      "id": 7,
+      "name": "bright",
+      "kind": "Knob",
+      "value": [
+        0.45,
+        0.0
+      ],
+      "default": [
+        0.45,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [
+        {
+          "source": 1,
+          "depth": 0.3,
+          "axis": 0
+        }
+      ],
+      "audio": [
+        {
+          "node": 2,
+          "index": 4
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "name": "meadow_space",
+      "kind": "Knob",
+      "value": [
+        0.25,
+        0.0
+      ],
+      "default": [
+        0.25,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "audio": [
+        {
+          "node": 4,
+          "index": 3
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "name": "prowl",
+      "kind": "Knob",
+      "value": [
+        0.6,
+        0.0
+      ],
+      "default": [
+        0.6,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 7,
+          "uniform": "prowl",
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "name": "growl",
+      "kind": "Knob",
+      "value": [
+        0.3,
+        0.0
+      ],
+      "default": [
+        0.3,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [
+        {
+          "source": 1,
+          "depth": 0.4,
+          "axis": 0,
+          "output": 1
+        }
+      ],
+      "audio": [
+        {
+          "node": 9,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "id": 0,
+      "name": "rabbits",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          0
+        ]
+      },
+      "mods": [
+        {
+          "source": 1,
+          "depth": 1.0,
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "name": "hop",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          0
+        ]
+      },
+      "mods": [
+        {
+          "source": 1,
+          "depth": 1.0,
+          "axis": 0,
+          "output": 2
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "name": "foxes",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          6
+        ]
+      },
+      "mods": [
+        {
+          "source": 1,
+          "depth": 1.0,
+          "axis": 0,
+          "output": 1
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "name": "glow",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          6
+        ]
+      },
+      "mods": [
+        {
+          "source": 7,
+          "depth": 1.0,
+          "axis": 0
+        }
+      ]
+    }
+  ],
+  "next_param_id": 13,
+  "modulators": [
+    {
+      "id": 1,
+      "name": "meadow",
+      "pos": [
+        40.0,
+        300.0
+      ],
+      "kind": {
+        "Script": {
+          "file": "scripts\\meadow.glsl",
+          "values": []
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    },
+    {
+      "id": 5,
+      "name": "notes",
+      "pos": [
+        420.0,
+        300.0
+      ],
+      "kind": {
+        "Notes": {
+          "timing": "Hits",
+          "scale": "PentatonicMajor",
+          "root": 7,
+          "low": 67,
+          "range": 24,
+          "length": 0.12,
+          "channel": 0,
+          "dynamics": 0.7,
+          "target": {
+            "Instrument": 2
+          }
+        }
+      },
+      "amount": 1.0,
+      "mods": [
+        {
+          "source": 1,
+          "depth": 1.0,
+          "axis": 1
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "den",
+      "pos": [
+        40.0,
+        940.0
+      ],
+      "kind": {
+        "Script": {
+          "file": "scripts\\den.glsl",
+          "values": [
+            [
+              "foxes",
+              0.0
+            ]
+          ]
+        }
+      },
+      "amount": 1.0,
+      "mods": [
+        {
+          "source": 1,
+          "depth": 1.0,
+          "axis": 0,
+          "output": 1
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "name": "notes",
+      "pos": [
+        420.0,
+        940.0
+      ],
+      "kind": {
+        "Notes": {
+          "timing": "Hits",
+          "scale": "PentatonicMinor",
+          "root": 9,
+          "low": 33,
+          "range": 12,
+          "length": 0.45,
+          "channel": 0,
+          "dynamics": 0.7,
+          "target": {
+            "Instrument": 8
+          }
+        }
+      },
+      "amount": 1.0,
+      "mods": [
+        {
+          "source": 7,
+          "depth": 1.0,
+          "axis": 1
+        }
+      ]
+    }
+  ],
+  "tempo": {
+    "bpm": 118.0,
+    "beats_per_bar": 4
+  },
+  "link": false,
+  "audio_nodes": [
+    {
+      "id": 2,
+      "name": "synth1",
+      "pos": [
+        700.0,
+        300.0
+      ],
+      "kind": {
+        "Native": "Synth"
+      },
+      "inputs": [],
+      "output": false,
+      "params": [
+        0.2,
+        0.5,
+        0.52,
+        0.2,
+        0.55,
+        0.25,
+        0.65,
+        0.002,
+        0.42,
+        0.0,
+        0.4,
+        0.3,
+        0.6
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 3,
+      "name": "delay1",
+      "pos": [
+        940.0,
+        300.0
+      ],
+      "kind": {
+        "Native": "Delay"
+      },
+      "inputs": [
+        2
+      ],
+      "output": false,
+      "params": [
+        0.45,
+        0.45,
+        1.0,
+        0.35
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 4,
+      "name": "reverb1",
+      "pos": [
+        1180.0,
+        300.0
+      ],
+      "kind": {
+        "Native": "Reverb"
+      },
+      "inputs": [
+        3
+      ],
+      "output": true,
+      "params": [
+        0.7,
+        0.4,
+        1.0,
+        0.3
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 8,
+      "name": "synth2",
+      "pos": [
+        700.0,
+        940.0
+      ],
+      "kind": {
+        "Native": "Synth"
+      },
+      "inputs": [],
+      "output": false,
+      "params": [
+        0.66,
+        0.66,
+        0.55,
+        0.5,
+        0.2,
+        0.45,
+        0.5,
+        0.005,
+        0.4,
+        0.3,
+        0.25,
+        0.3,
+        0.6
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 9,
+      "name": "drive1",
+      "pos": [
+        940.0,
+        940.0
+      ],
+      "kind": {
+        "Native": "Drive"
+      },
+      "inputs": [
+        8
+      ],
+      "output": false,
+      "params": [
+        0.4,
+        0.7,
+        1.0
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 10,
+      "name": "reverb2",
+      "pos": [
+        1180.0,
+        940.0
+      ],
+      "kind": {
+        "Native": "Reverb"
+      },
+      "inputs": [
+        9
+      ],
+      "output": true,
+      "params": [
+        0.7,
+        0.4,
+        1.0,
+        0.12
+      ],
+      "midi": "All"
+    }
+  ],
+  "perform": {
+    "takes": [],
+    "scenes": [],
+    "quantize": "Bar",
+    "arrangement": {
+      "slots": []
+    },
+    "cues": {}
+  },
+  "midi": {
+    "mappings": [],
+    "next_id": 0,
+    "clock_out": [],
+    "disabled_inputs": []
+  },
+  "snapshots": [],
+  "devices": [
+    {
+      "id": 12,
+      "name": "meadow",
+      "members": [
+        0,
+        1,
+        5,
+        2,
+        3,
+        4
+      ],
+      "controls": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "picture": 0,
+      "track": {
+        "volume": 0.8,
+        "mute": false,
+        "opacity": 1.0,
+        "blend": "Normal"
+      }
+    },
+    {
+      "id": 14,
+      "name": "den",
+      "members": [
+        6,
+        7,
+        11,
+        8,
+        9,
+        10
+      ],
+      "controls": [
+        9,
+        10,
+        11,
+        12
+      ],
+      "picture": 6,
+      "track": {
+        "volume": 0.7,
+        "mute": false,
+        "opacity": 1.0,
+        "blend": "Add"
+      }
+    }
+  ],
+  "mix": [
+    13
+  ]
+}

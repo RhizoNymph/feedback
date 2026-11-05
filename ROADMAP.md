@@ -3,7 +3,7 @@
 > **Status (2026-11-04): every phase, the Later list, Phase 8 (fractal music), Phase 9
 > (script modulators), Phase 10 (live tweaking) and Phase 11 (devices and tracks) are cleared.** Each phase's final code is on its own branch
 > (`phase-1-transport-modulation` to `phase-11-devices`), and `main` holds all of it. What's left:
-> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-17, each
+> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-18, each
 >   with a `done` field).
 > - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-40).
 > - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-69, each with an
