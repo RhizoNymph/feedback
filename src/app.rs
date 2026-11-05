@@ -197,6 +197,8 @@ pub struct FeedbackApp {
     perform: perform_ui::PerformState,
     /// The control bar grows to two rows (scrolling vertically past that), or stays at one.
     bar_expanded: bool,
+    /// The control bar (audio input and controls) folded away, for more room for the graph.
+    bar_hidden: bool,
     bar_scroll: ScrollHandle,
     /// The page of eight controls bank encoders (Push) drive, and the encoder being touched.
     push_page: usize,
@@ -374,6 +376,7 @@ impl FeedbackApp {
             history: Default::default(),
             mouse: [0.0; 4],
             bar_expanded: true,
+            bar_hidden: false,
             bar_scroll: ScrollHandle::new(),
             push_page: 0,
             push_touch: None,

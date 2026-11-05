@@ -332,10 +332,45 @@ impl FeedbackApp {
         (rows, rows.min(if self.bar_expanded { MAX_ROWS } else { 1 }))
     }
 
-    pub(super) fn render_control_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_control_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let toggle = |hidden: bool, cx: &mut Context<Self>| {
+            div()
+                .id("bar-collapse")
+                .px_2()
+                .text_xs()
+                .text_color(rgb(colors::MUTED))
+                .cursor_pointer()
+                .hover(|s| s.text_color(rgb(colors::TEXT)))
+                .child(if hidden {
+                    format!("▸ controls ({})", self.graph.params.len())
+                } else {
+                    "▴ hide".to_string()
+                })
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(if hidden { "Show the control bar" } else { "Collapse the control bar" })
+                        .build(window, cx)
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.bar_hidden = !this.bar_hidden;
+                    cx.notify();
+                }))
+        };
+        if self.bar_hidden {
+            // A slim strip that brings it back.
+            return div()
+                .h(px(20.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .bg(rgb(colors::PANEL))
+                .border_b_1()
+                .border_color(rgb(colors::BORDER))
+                .child(toggle(true, cx))
+                .into_any_element();
+        }
         // Cards wrap; the bar grows to two rows and scrolls vertically past that.
         let (_, rows) = self.bar_rows();
-        div()
+        let bar = div()
             .id("controls")
             .track_scroll(&self.bar_scroll)
             .h(px(CARD_H * rows as f32 + GAP * (rows - 1) as f32 + 2.0 * GAP))
@@ -344,7 +379,8 @@ impl FeedbackApp {
             .flex_wrap()
             .content_start()
             .gap_2()
-            .px_2()
+            .pl_2()
+            .pr(px(24.))
             .py_2()
             .overflow_y_scroll()
             .bg(rgb(colors::PANEL))
@@ -363,7 +399,13 @@ impl FeedbackApp {
                                 it between just those."),
                 )
             })
-            .children(self.bar_params().into_iter().map(|p| self.render_param_card(p, cx)))
+            .children(self.bar_params().into_iter().map(|p| self.render_param_card(p, cx)));
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(bar)
+            .child(div().absolute().top_0().right_0().child(toggle(false, cx)))
+            .into_any_element()
     }
 
     fn render_param_card(&self, p: &Param, cx: &mut Context<Self>) -> impl IntoElement + use<> {

@@ -33,7 +33,8 @@ cargo run --release -- [project-dir]   # defaults to the current directory
 - **ALL / VISUAL / AUDIO** (top-left of the graph) filter the view. Modulators show in every
   view. Click the resolution button in the toolbar to cycle through resolutions.
 - **Control bar:** cards wrap onto up to two rows; scroll over the bar for the rest. The
-  **controls: 2 rows / 1 row** toggle in the toolbar keeps it to one row.
+  **controls: 2 rows / 1 row** toggle in the toolbar keeps it to one row, and **▴ hide** at its
+  top right folds it to a slim strip (click **▸ controls** to bring it back).
 
 ## Controls (shared uniforms)
 
