@@ -559,7 +559,7 @@ impl FeedbackApp {
         if let Some(node) = self.background {
             views.insert(
                 ViewSlot::Background,
-                ViewRequest { node, max_size: device_size(self.graph_bounds.get()), cover: true },
+                ViewRequest { node, max_size: device_size(self.graph_bounds.get()), cover: false },
             );
         }
         if let Some(node) = self.pane {
@@ -756,16 +756,16 @@ impl FeedbackApp {
         cx.notify();
     }
 
-    /// Maps a window position over the pane (contain-fit) or background (cover-fit) to node
+    /// Maps a window position over the pane or background (both contain-fit) to node
     /// pixels (origin bottom left) and updates iMouse; `click` also sets the click position.
     fn set_mouse(&mut self, view: ViewSlot, pos: Point<Pixels>, click: bool) {
-        let (bounds, cover) = match view {
-            ViewSlot::Pane => (self.pane_bounds.get(), false),
-            _ => (self.graph_bounds.get(), true),
+        let bounds = match view {
+            ViewSlot::Pane => self.pane_bounds.get(),
+            _ => self.graph_bounds.get(),
         };
         let [w, h] = self.graph.resolution.map(|v| v as f32);
         let (bw, bh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        let scale = if cover { (bw / w).max(bh / h) } else { (bw / w).min(bh / h) }.max(1e-6);
+        let scale = (bw / w).min(bh / h).max(1e-6);
         let (ox, oy) = ((bw - w * scale) / 2.0, (bh - h * scale) / 2.0);
         let x = ((f32::from(pos.x - bounds.origin.x) - ox) / scale).clamp(0.0, w);
         let y = (h - (f32::from(pos.y - bounds.origin.y) - oy) / scale).clamp(0.0, h);
@@ -1383,7 +1383,7 @@ impl FeedbackApp {
                 img(image)
                     .absolute()
                     .size_full()
-                    .object_fit(ObjectFit::Cover)
+                    .object_fit(ObjectFit::Contain)
             }))
             .child(
                 canvas(
