@@ -826,6 +826,71 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A node with `// @video file:` shows the clip upright through `iVideo` (relative to the
+    /// project folder), and reports what it's playing.
+    #[cfg(windows)]
+    #[test]
+    fn a_video_file_reaches_the_shader() {
+        let root = std::env::temp_dir().join(format!("feedback-video-node-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (w, h) = (128u32, 64u32);
+        crate::video::mf::encode_clip(&root.join("clip.mp4"), w, h, 30, 30, 2_000_000, |_, px| {
+            for (i, p) in px.chunks_exact_mut(4).enumerate() {
+                p.copy_from_slice(if (i as u32 / w) < h / 2 { &[0, 0, 255, 255] } else { &[255, 0, 0, 255] });
+            }
+        })
+        .unwrap();
+        let mut graph = Graph { resolution: [320, 180], ..Default::default() };
+        let node = graph.add_node(
+            "video",
+            [0.0, 0.0],
+            "// @video file:clip.mp4
+void mainImage(out vec4 c, in vec2 p) {
+    c = iVideoResolution.x > 0.0 ? texture(iVideo, p / iResolution.xy) : vec4(0.0, 1.0, 0.0, 1.0);
+}
+",
+        );
+        let mut scene = starter_scene(&graph);
+        scene.project_dir = Some(root.as_path().into());
+        let handle = spawn(scene);
+        let started = std::time::Instant::now();
+        let status = loop {
+            let frame = handle.frames.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            if let Some(Ok(s)) = frame.video_status.get(&node) {
+                if s.contains('×') {
+                    break s.clone();
+                }
+            }
+            if let Some(Err(e)) = frame.video_status.get(&node) {
+                panic!("{e}");
+            }
+            assert!(started.elapsed().as_secs() < 10, "no video");
+        };
+        assert!(status.contains("clip.mp4 128×64"), "{status}");
+        // A few more frames so the first decoded one has been uploaded and drawn.
+        for _ in 0..10 {
+            handle.frames.recv().unwrap();
+        }
+        let frames = handle.frames.clone();
+        std::thread::spawn(move || while frames.recv().is_ok() {});
+        let still = root.join("still.png");
+        handle.commands.send(Command::Still { node, path: still.clone() }).unwrap();
+        loop {
+            if let ExportEvent::Done(r) = handle.events.recv_timeout(std::time::Duration::from_secs(60)).unwrap() {
+                r.expect("still failed");
+                break;
+            }
+        }
+        let img = image::open(&still).unwrap().to_rgba8();
+        let (iw, ih) = img.dimensions();
+        let top = img.get_pixel(iw / 2, ih / 8).0;
+        let bottom = img.get_pixel(iw / 2, ih * 7 / 8).0;
+        assert!(top[0] > 200 && top[2] < 60, "top should be red: {top:?}");
+        assert!(bottom[2] > 200 && bottom[0] < 60, "bottom should be blue: {bottom:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Probes on the real GPU: a shader's `mainOutputs` and its image's brightness are read
     /// back live, and in export a probe modulating another node's control changes that node's
     /// frames from the second frame on (measured after each frame, used by the next).

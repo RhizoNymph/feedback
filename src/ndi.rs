@@ -16,22 +16,22 @@ struct SendCreate {
 }
 
 #[repr(C)]
-struct VideoFrameV2 {
-    xres: i32,
-    yres: i32,
-    fourcc: u32,
-    frame_rate_n: i32,
-    frame_rate_d: i32,
-    picture_aspect_ratio: f32,
-    frame_format_type: i32,
-    timecode: i64,
-    data: *mut u8,
-    line_stride_in_bytes: i32,
-    metadata: *const c_char,
-    timestamp: i64,
+pub(crate) struct VideoFrameV2 {
+    pub xres: i32,
+    pub yres: i32,
+    pub fourcc: u32,
+    pub frame_rate_n: i32,
+    pub frame_rate_d: i32,
+    pub picture_aspect_ratio: f32,
+    pub frame_format_type: i32,
+    pub timecode: i64,
+    pub data: *mut u8,
+    pub line_stride_in_bytes: i32,
+    pub metadata: *const c_char,
+    pub timestamp: i64,
 }
 
-const FOURCC_BGRA: u32 = u32::from_le_bytes(*b"BGRA");
+pub(crate) const FOURCC_BGRA: u32 = u32::from_le_bytes(*b"BGRA");
 const PROGRESSIVE: i32 = 1;
 const TIMECODE_SYNTHESIZE: i64 = i64::MAX;
 
@@ -41,8 +41,8 @@ type SendVideo = unsafe extern "C" fn(*mut c_void, *const VideoFrameV2);
 type SendDestroy = unsafe extern "C" fn(*mut c_void);
 
 /// The loaded runtime.
-struct Runtime {
-    lib: libloading::Library,
+pub(crate) struct Runtime {
+    pub lib: libloading::Library,
 }
 
 fn candidates() -> Vec<std::path::PathBuf> {
@@ -68,7 +68,7 @@ fn candidates() -> Vec<std::path::PathBuf> {
 }
 
 impl Runtime {
-    fn load() -> Option<Runtime> {
+    pub fn load() -> Option<Runtime> {
         for path in candidates().into_iter().filter(|p| p.is_file()) {
             // SAFETY: loading the NDI runtime runs its initialisers; it's a well-known library.
             let Ok(lib) = (unsafe { libloading::Library::new(&path) }) else { continue };

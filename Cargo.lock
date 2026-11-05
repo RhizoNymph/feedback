@@ -1792,6 +1792,7 @@ dependencies = [
  "vst3-host",
  "wasapi",
  "wgpu",
+ "windows 0.62.2",
  "zip",
 ]
 

@@ -1,0 +1,814 @@
+{
+  "nodes": [
+    {
+      "id": 0,
+      "name": "cam1",
+      "pos": [
+        40.0,
+        60.0
+      ],
+      "inputs": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\cam1.glsl"
+    },
+    {
+      "id": 1,
+      "name": "motion1",
+      "pos": [
+        320.0,
+        60.0
+      ],
+      "inputs": [
+        0,
+        1,
+        null,
+        null
+      ],
+      "shader": "shaders\\motion1.glsl"
+    },
+    {
+      "id": 2,
+      "name": "stage1",
+      "pos": [
+        600.0,
+        60.0
+      ],
+      "inputs": [
+        1,
+        2,
+        null,
+        null
+      ],
+      "shader": "shaders\\stage1.glsl"
+    }
+  ],
+  "next_id": 21,
+  "resolution": [
+    1280,
+    720
+  ],
+  "params": [
+    {
+      "id": 5,
+      "name": "gate",
+      "kind": "Knob",
+      "value": [
+        0.06,
+        0.0
+      ],
+      "default": [
+        0.06,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 0.5,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 3,
+          "uniform": "gate",
+          "axis": 0
+        },
+        {
+          "script": 5,
+          "uniform": "gate",
+          "axis": 0
+        },
+        {
+          "script": 8,
+          "uniform": "gate",
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "reach",
+      "kind": "Knob",
+      "value": [
+        0.7,
+        0.0
+      ],
+      "default": [
+        0.7,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 3,
+          "uniform": "reach",
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "trail",
+      "kind": "Knob",
+      "value": [
+        0.9,
+        0.0
+      ],
+      "default": [
+        0.9,
+        0.0
+      ],
+      "min": 0.7,
+      "max": 0.99,
+      "scope": {
+        "Nodes": [
+          2
+        ]
+      },
+      "mods": []
+    },
+    {
+      "id": 7,
+      "name": "growl",
+      "kind": "Knob",
+      "value": [
+        0.25,
+        0.0
+      ],
+      "default": [
+        0.25,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [
+        {
+          "source": 3,
+          "depth": 0.4,
+          "axis": 0,
+          "output": 1
+        }
+      ],
+      "audio": [
+        {
+          "node": 11,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "name": "bright",
+      "kind": "Knob",
+      "value": [
+        0.4,
+        0.0
+      ],
+      "default": [
+        0.4,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [
+        {
+          "source": 5,
+          "depth": 0.4,
+          "axis": 0,
+          "output": 2
+        }
+      ],
+      "audio": [
+        {
+          "node": 14,
+          "index": 4
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "name": "echo",
+      "kind": "Knob",
+      "value": [
+        0.3,
+        0.0
+      ],
+      "default": [
+        0.3,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "audio": [
+        {
+          "node": 15,
+          "index": 3
+        }
+      ]
+    },
+    {
+      "id": 0,
+      "name": "bass",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          2
+        ]
+      },
+      "mods": [
+        {
+          "source": 3,
+          "depth": 1.0,
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "name": "lead",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          2
+        ]
+      },
+      "mods": [
+        {
+          "source": 5,
+          "depth": 1.0,
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "drum",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          2
+        ]
+      },
+      "mods": [
+        {
+          "source": 8,
+          "depth": 1.0,
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "shimmer",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          2
+        ]
+      },
+      "mods": [
+        {
+          "source": 5,
+          "depth": 1.0,
+          "axis": 0,
+          "output": 1
+        }
+      ]
+    }
+  ],
+  "next_param_id": 10,
+  "modulators": [
+    {
+      "id": 3,
+      "name": "bass",
+      "pos": [
+        40.0,
+        300.0
+      ],
+      "kind": {
+        "Script": {
+          "file": "scripts\\bass.glsl",
+          "values": []
+        }
+      },
+      "amount": 1.0,
+      "mods": [
+        {
+          "source": 4,
+          "depth": 1.0,
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "left",
+      "pos": [
+        40.0,
+        540.0
+      ],
+      "kind": {
+        "Probe": {
+          "node": 1,
+          "feature": {
+            "Output": 0
+          },
+          "smoothing": 0.0,
+          "range": [
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    },
+    {
+      "id": 5,
+      "name": "lead",
+      "pos": [
+        320.0,
+        300.0
+      ],
+      "kind": {
+        "Script": {
+          "file": "scripts\\lead.glsl",
+          "values": []
+        }
+      },
+      "amount": 1.0,
+      "mods": [
+        {
+          "source": 6,
+          "depth": 1.0,
+          "axis": 0
+        },
+        {
+          "source": 7,
+          "depth": 1.0,
+          "axis": 1
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "right",
+      "pos": [
+        320.0,
+        540.0
+      ],
+      "kind": {
+        "Probe": {
+          "node": 1,
+          "feature": {
+            "Output": 1
+          },
+          "smoothing": 0.0,
+          "range": [
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    },
+    {
+      "id": 7,
+      "name": "top",
+      "pos": [
+        320.0,
+        660.0
+      ],
+      "kind": {
+        "Probe": {
+          "node": 1,
+          "feature": {
+            "Output": 3
+          },
+          "smoothing": 0.0,
+          "range": [
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    },
+    {
+      "id": 8,
+      "name": "drum",
+      "pos": [
+        600.0,
+        300.0
+      ],
+      "kind": {
+        "Script": {
+          "file": "scripts\\drum.glsl",
+          "values": []
+        }
+      },
+      "amount": 1.0,
+      "mods": [
+        {
+          "source": 9,
+          "depth": 1.0,
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "name": "bottom",
+      "pos": [
+        600.0,
+        540.0
+      ],
+      "kind": {
+        "Probe": {
+          "node": 1,
+          "feature": {
+            "Output": 2
+          },
+          "smoothing": 0.0,
+          "range": [
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    },
+    {
+      "id": 13,
+      "name": "notes",
+      "pos": [
+        800.0,
+        300.0
+      ],
+      "kind": {
+        "Notes": {
+          "timing": "Hits",
+          "scale": "Minor",
+          "root": 9,
+          "low": 33,
+          "range": 24,
+          "length": 0.4,
+          "channel": 0,
+          "dynamics": 0.7,
+          "target": {
+            "Instrument": 10
+          }
+        }
+      },
+      "amount": 1.0,
+      "mods": [
+        {
+          "source": 3,
+          "depth": 1.0,
+          "axis": 1
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "name": "notes",
+      "pos": [
+        800.0,
+        540.0
+      ],
+      "kind": {
+        "Notes": {
+          "timing": "Hits",
+          "scale": "Minor",
+          "root": 9,
+          "low": 57,
+          "range": 36,
+          "length": 0.2,
+          "channel": 0,
+          "dynamics": 0.7,
+          "target": {
+            "Instrument": 14
+          }
+        }
+      },
+      "amount": 1.0,
+      "mods": [
+        {
+          "source": 5,
+          "depth": 1.0,
+          "axis": 1
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "name": "notes",
+      "pos": [
+        800.0,
+        780.0
+      ],
+      "kind": {
+        "Notes": {
+          "timing": "Hits",
+          "scale": "Minor",
+          "root": 9,
+          "low": 33,
+          "range": 12,
+          "length": 0.15,
+          "channel": 0,
+          "dynamics": 0.7,
+          "target": {
+            "Instrument": 18
+          }
+        }
+      },
+      "amount": 1.0,
+      "mods": [
+        {
+          "source": 8,
+          "depth": 1.0,
+          "axis": 1
+        }
+      ]
+    }
+  ],
+  "tempo": {
+    "bpm": 100.0,
+    "beats_per_bar": 4
+  },
+  "link": false,
+  "audio_nodes": [
+    {
+      "id": 10,
+      "name": "synth1",
+      "pos": [
+        1000.0,
+        300.0
+      ],
+      "kind": {
+        "Native": "Synth"
+      },
+      "inputs": [],
+      "output": false,
+      "params": [
+        0.66,
+        1.0,
+        0.5,
+        0.3,
+        0.28,
+        0.35,
+        0.6,
+        0.002,
+        0.62,
+        0.3,
+        0.5,
+        0.5,
+        0.7
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 11,
+      "name": "drive1",
+      "pos": [
+        1240.0,
+        300.0
+      ],
+      "kind": {
+        "Native": "Drive"
+      },
+      "inputs": [
+        10
+      ],
+      "output": false,
+      "params": [
+        0.4,
+        0.7,
+        1.0
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 12,
+      "name": "reverb1",
+      "pos": [
+        1480.0,
+        300.0
+      ],
+      "kind": {
+        "Native": "Reverb"
+      },
+      "inputs": [
+        11
+      ],
+      "output": true,
+      "params": [
+        0.7,
+        0.4,
+        1.0,
+        0.12
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 14,
+      "name": "synth2",
+      "pos": [
+        1000.0,
+        540.0
+      ],
+      "kind": {
+        "Native": "Synth"
+      },
+      "inputs": [],
+      "output": false,
+      "params": [
+        0.34,
+        0.66,
+        0.55,
+        0.4,
+        0.45,
+        0.25,
+        0.4,
+        0.003,
+        0.6,
+        0.2,
+        0.6,
+        0.5,
+        0.5
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 15,
+      "name": "delay1",
+      "pos": [
+        1240.0,
+        540.0
+      ],
+      "kind": {
+        "Native": "Delay"
+      },
+      "inputs": [
+        14
+      ],
+      "output": false,
+      "params": [
+        0.45,
+        0.45,
+        1.0,
+        0.35
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 16,
+      "name": "reverb2",
+      "pos": [
+        1480.0,
+        540.0
+      ],
+      "kind": {
+        "Native": "Reverb"
+      },
+      "inputs": [
+        15
+      ],
+      "output": true,
+      "params": [
+        0.7,
+        0.4,
+        1.0,
+        0.3
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 18,
+      "name": "synth3",
+      "pos": [
+        1000.0,
+        780.0
+      ],
+      "kind": {
+        "Native": "Synth"
+      },
+      "inputs": [],
+      "output": false,
+      "params": [
+        0.0,
+        0.0,
+        0.52,
+        0.5,
+        0.3,
+        0.1,
+        0.9,
+        0.001,
+        0.55,
+        0.0,
+        0.45,
+        0.4,
+        0.9
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 19,
+      "name": "drive2",
+      "pos": [
+        1240.0,
+        780.0
+      ],
+      "kind": {
+        "Native": "Drive"
+      },
+      "inputs": [
+        18
+      ],
+      "output": true,
+      "params": [
+        0.4,
+        0.7,
+        1.0
+      ],
+      "midi": "All"
+    }
+  ],
+  "perform": {
+    "takes": [],
+    "scenes": [],
+    "quantize": "Bar",
+    "arrangement": {
+      "slots": []
+    },
+    "cues": {}
+  },
+  "midi": {
+    "mappings": [],
+    "next_id": 0,
+    "clock_out": [],
+    "disabled_inputs": []
+  },
+  "snapshots": []
+}

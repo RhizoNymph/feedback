@@ -1,0 +1,19 @@
+id = 70
+title = "Video in: a `// @video` line gives a node an iVideo texture from a camera, file, NDI or Spout"
+status = "accepted"
+date = "2026-11-05"
+phase = "12"
+context = """Nothing could bring outside pictures in: shaders only saw other nodes, their own last frame and iAudio. Cameras, video files, NDI (OBS, phones, other machines) and Spout (TouchDesigner, Resolume on this PC) were all asked for together."""
+decision = """A shader opts in with one comment line, `// @video camera` (or `camera:1`, `camera:<part of a name>`), `// @video file:<path>` (relative to the project folder, looping in real time), `// @video ndi[:<source>]` or `// @video spout[:<sender>]`. The node then gets `iVideo` (binding 8) and `iVideoResolution` (in the former padding of the globals block, zero until a frame arrives). The line is the source of truth, saved with the shader, so a source is just code: it can be copied, saved to the library and undone. The editor shows a row for such nodes with the source's status, a menu of what was found (cameras, NDI sources, Spout senders, plus 'first NDI source' and 'active Spout sender'), and a file chooser; picking rewrites the line.
+
+Each source runs on its own thread and only publishes its latest frame (BGRA, bottom row first like node textures); the render thread uploads whatever is newest when the node draws, so a slow camera or a stalled network never holds up the 60 Hz loop. Sources start when a node first asks and stop three seconds after the last node stops asking. Several nodes on one source share one capture thread.
+
+Backends, none bundling anything: cameras and files through Media Foundation's source reader (Windows decodes H.264/HEVC/MJPEG and converts to RGB32; a camera picks its best format up to 1080p, preferring 24 fps or more); NDI through the installed runtime the sender already loads (ADR-42); Spout by reading the sender list and texture info from Spout's shared memory, opening the shared D3D11 texture on our own D3D11 device (trying each GPU, since shared textures open only on the one that made them), and copying it out through a staging texture under the sender's access mutex."""
+alternatives = [
+  "A dedicated source node type in the graph (a new kind next to shader and audio nodes): more UI and project format for what one comment line does, and the source couldn't be combined with an effect in the same shader.",
+  "nokhwa or ffmpeg for capture and decoding: extra native dependencies (ffmpeg isn't installed here, UA-11), where Windows already ships the decoders.",
+  "Zero-copy Spout through D3D11/D3D12 interop into wgpu: faster, but tied to the DX12 backend while the renderer may pick Vulkan; the CPU copy is backend-neutral (FU-43).",
+]
+consequences = """Video sources are Windows-only for cameras, files and Spout (NDI works wherever its runtime does). Exports render with whatever frame a source has at that moment, so a video file isn't stepped frame-accurately offline (FU-42). One video source per node; mixing several is done by wiring nodes. Files play their picture only, not their sound (FU-42)."""
+overruled = false
+overrule_notes = ""

@@ -1,0 +1,179 @@
+//! The editor's video row for nodes with a `// @video` line: what the source is showing,
+//! a menu of the cameras, NDI sources and Spout senders found, and a file chooser.
+
+use super::*;
+use crate::video::{self, Spec};
+
+/// Video state on the app.
+#[derive(Default)]
+pub(super) struct VideoUi {
+    /// The last status per node, from the renderer.
+    pub status: HashMap<NodeId, Result<String, String>>,
+    /// Sources found by the last scan; `None` until scanned.
+    pub sources: Option<Vec<(String, Spec)>>,
+    pub scanning: bool,
+    pub menu_open: bool,
+}
+
+impl FeedbackApp {
+    /// Looks for cameras, NDI sources and Spout senders in the background.
+    pub(super) fn scan_video_sources(&mut self, cx: &mut Context<Self>) {
+        if self.video.scanning {
+            return;
+        }
+        self.video.scanning = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let found = cx.background_executor().spawn(async { video::available() }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.video.scanning = false;
+                this.video.sources = Some(found);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Rewrites the node's `// @video` line.
+    pub(super) fn set_video_source(&mut self, id: NodeId, spec: Spec, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(node) = self.graph.node(id) else { return };
+        let rewritten = video::set_spec(&node.source, &spec);
+        if *rewritten == *node.source {
+            return;
+        }
+        self.checkpoint();
+        self.graph.node_mut(id).unwrap().set_source(rewritten);
+        self.video.status.remove(&id);
+        if self.selected == Some(id) {
+            let source = self.graph.node(id).unwrap().source.to_string();
+            self.editor.update(cx, |e, cx| e.set_value(source, window, cx));
+        }
+        self.video.menu_open = false;
+        self.status = Some(format!("video source: {} (Ctrl+S saves the shader)", spec.text()).into());
+        self.push_scene();
+        cx.notify();
+    }
+
+    fn choose_video_file(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open video".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                if !video::FILE_EXTENSIONS.contains(&ext.as_str()) {
+                    this.status = Some(format!("{} doesn't look like a video ({})", path.display(), video::FILE_EXTENSIONS.join(", ")).into());
+                    cx.notify();
+                    return;
+                }
+                // Inside the project, stored relative so the project can move.
+                let rel = video::relative_to(&path, &this.project_dir).to_string_lossy().replace('\\', "/");
+                this.set_video_source(id, Spec::File(rel), window, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn render_video_row(&self, id: NodeId, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let node = self.graph.node(id)?;
+        let spec = Spec::parse(&node.source)?;
+        let (text, failed) = match self.video.status.get(&id) {
+            Some(Ok(s)) => (s.clone(), false),
+            Some(Err(e)) => (e.clone(), true),
+            None => ("starting…".to_string(), false),
+        };
+        let chip = |label: String, key: String, on: bool| {
+            div()
+                .id(SharedString::from(key))
+                .px_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .text_xs()
+                .text_color(rgb(if on { colors::TEXT } else { colors::MUTED }))
+                .bg(rgb(if on { 0x22344d } else { colors::NODE }))
+                .border_1()
+                .border_color(rgb(if on { colors::ACCENT } else { colors::BORDER }))
+                .hover(|s| s.text_color(rgb(colors::TEXT)))
+                .child(label)
+        };
+        let menu = self.video.menu_open.then(|| {
+            let mut items: Vec<AnyElement> = Vec::new();
+            match &self.video.sources {
+                _ if self.video.scanning => items.push(div().text_xs().text_color(rgb(colors::MUTED)).child("looking…").into_any_element()),
+                Some(list) if list.is_empty() => items.push(
+                    div().text_xs().text_color(rgb(colors::MUTED)).child("no cameras, NDI sources or Spout senders found").into_any_element(),
+                ),
+                Some(list) => {
+                    for (i, (label, s)) in list.iter().enumerate() {
+                        let pick = s.clone();
+                        items.push(
+                            chip(label.clone(), format!("video-src-{i}"), *s == spec)
+                                .on_click(cx.listener(move |this, _, window, cx| this.set_video_source(id, pick.clone(), window, cx)))
+                                .into_any_element(),
+                        );
+                    }
+                }
+                None => {}
+            }
+            // Generic picks that follow whatever is there.
+            for (i, (label, s)) in [
+                ("first NDI source", Spec::Ndi(String::new())),
+                ("active Spout sender", Spec::Spout(String::new())),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                items.push(
+                    chip(label.to_string(), format!("video-any-{i}"), s == spec)
+                        .on_click(cx.listener(move |this, _, window, cx| this.set_video_source(id, s.clone(), window, cx)))
+                        .into_any_element(),
+                );
+            }
+            items.push(
+                chip("rescan".to_string(), "video-rescan".to_string(), false)
+                    .on_click(cx.listener(|this, _, _, cx| this.scan_video_sources(cx)))
+                    .into_any_element(),
+            );
+            div().flex().flex_wrap().gap_1().w_full().pt_1().children(items)
+        });
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .border_b_1()
+                .border_color(rgb(colors::BORDER))
+                .child(div().text_xs().text_color(rgb(colors::MUTED)).mr_1().child("video:"))
+                .child(div().flex_1().min_w_0().truncate().font_family("Consolas").text_xs().child(spec.text()))
+                .child(
+                    chip("source ▾".to_string(), "video-menu".to_string(), self.video.menu_open).on_click(cx.listener(|this, _, _, cx| {
+                        this.video.menu_open = !this.video.menu_open;
+                        if this.video.menu_open && this.video.sources.is_none() {
+                            this.scan_video_sources(cx);
+                        }
+                        cx.notify();
+                    })),
+                )
+                .child(chip("file…".to_string(), "video-file".to_string(), false).on_click(cx.listener(move |this, _, window, cx| this.choose_video_file(id, window, cx))))
+                // What it's showing (or why not), on its own line.
+                .child(
+                    div()
+                        .w_full()
+                        .truncate()
+                        .text_xs()
+                        .text_color(rgb(if failed { colors::ERROR } else { colors::MUTED }))
+                        .child(text),
+                )
+                .children(menu)
+                .into_any_element(),
+        )
+    }
+}

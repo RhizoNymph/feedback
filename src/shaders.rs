@@ -18,7 +18,7 @@ layout(set = 0, binding = 0, std140) uniform Globals {
     float iBPM;
     float iBeat;
     float iBar;
-    vec2 feedback_pad0;
+    vec2 iVideoResolution;
 };
 layout(set = 0, binding = 1) uniform sampler feedback_sampler;
 layout(set = 0, binding = 2) uniform texture2D feedback_ch0;
@@ -31,6 +31,8 @@ layout(set = 0, binding = 5) uniform texture2D feedback_ch3;
 #define iChannel3 sampler2D(feedback_ch3, feedback_sampler)
 layout(set = 0, binding = 7) uniform texture2D feedback_audio;
 #define iAudio sampler2D(feedback_audio, feedback_sampler)
+layout(set = 0, binding = 8) uniform texture2D feedback_video;
+#define iVideo sampler2D(feedback_video, feedback_sampler)
 "#;
 
 const EPILOGUE: &str = r#"
@@ -80,7 +82,8 @@ pub struct Globals {
     pub beat: f32,
     /// Bars since the transport restarted, fractional.
     pub bar: f32,
-    pub _pad: [f32; 2],
+    /// Size of this node's `iVideo` frame in pixels; zero until its source delivers one.
+    pub video_resolution: [f32; 2],
 }
 
 /// A user uniform as seen by one node's shader.

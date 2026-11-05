@@ -1,0 +1,337 @@
+{
+  "nodes": [
+    {
+      "id": 0,
+      "name": "cam1",
+      "pos": [
+        40.0,
+        60.0
+      ],
+      "inputs": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\cam1.glsl"
+    },
+    {
+      "id": 1,
+      "name": "edges1",
+      "pos": [
+        320.0,
+        60.0
+      ],
+      "inputs": [
+        0,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\edges1.glsl"
+    },
+    {
+      "id": 2,
+      "name": "ndi1",
+      "pos": [
+        40.0,
+        300.0
+      ],
+      "inputs": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\ndi1.glsl"
+    },
+    {
+      "id": 3,
+      "name": "kaleido1",
+      "pos": [
+        320.0,
+        300.0
+      ],
+      "inputs": [
+        2,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\kaleido1.glsl"
+    },
+    {
+      "id": 4,
+      "name": "spout1",
+      "pos": [
+        40.0,
+        540.0
+      ],
+      "inputs": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\spout1.glsl"
+    },
+    {
+      "id": 5,
+      "name": "hsv1",
+      "pos": [
+        320.0,
+        540.0
+      ],
+      "inputs": [
+        4,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\hsv1.glsl"
+    },
+    {
+      "id": 8,
+      "name": "mix1",
+      "pos": [
+        600.0,
+        60.0
+      ],
+      "inputs": [
+        1,
+        3,
+        5,
+        null
+      ],
+      "shader": "shaders\\mix1.glsl"
+    }
+  ],
+  "next_id": 11,
+  "resolution": [
+    1280,
+    720
+  ],
+  "params": [
+    {
+      "id": 0,
+      "name": "phrase",
+      "kind": "Knob",
+      "value": [
+        4.0,
+        0.0
+      ],
+      "default": [
+        4.0,
+        0.0
+      ],
+      "min": 1.0,
+      "max": 16.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 6,
+          "uniform": "phrase",
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "name": "fade",
+      "kind": "Knob",
+      "value": [
+        2.0,
+        0.0
+      ],
+      "default": [
+        2.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 8.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 6,
+          "uniform": "fade",
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "cuts",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 6,
+          "uniform": "cuts",
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "strobe",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 6,
+          "uniform": "strobe",
+          "axis": 0
+        }
+      ]
+    }
+  ],
+  "next_param_id": 4,
+  "modulators": [
+    {
+      "id": 6,
+      "name": "vj",
+      "pos": [
+        40.0,
+        800.0
+      ],
+      "kind": {
+        "Script": {
+          "file": "scripts\\vj.glsl",
+          "values": []
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    }
+  ],
+  "tempo": {
+    "bpm": 120.0,
+    "beats_per_bar": 4
+  },
+  "link": false,
+  "audio_nodes": [],
+  "perform": {
+    "takes": [],
+    "scenes": [],
+    "quantize": "Bar",
+    "arrangement": {
+      "slots": []
+    },
+    "cues": {}
+  },
+  "midi": {
+    "mappings": [],
+    "next_id": 0,
+    "clock_out": [],
+    "disabled_inputs": []
+  },
+  "snapshots": [],
+  "devices": [
+    {
+      "id": 7,
+      "name": "camera",
+      "members": [
+        0,
+        1
+      ],
+      "controls": [],
+      "picture": 1,
+      "track": {
+        "volume": 0.8,
+        "mute": false,
+        "opacity": 0.0,
+        "blend": "Normal",
+        "opacity_mods": [
+          {
+            "source": 6,
+            "depth": 1.0,
+            "axis": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "ndi",
+      "members": [
+        2,
+        3
+      ],
+      "controls": [],
+      "picture": 3,
+      "track": {
+        "volume": 0.8,
+        "mute": false,
+        "opacity": 0.0,
+        "blend": "Screen",
+        "opacity_mods": [
+          {
+            "source": 6,
+            "depth": 1.0,
+            "axis": 0,
+            "output": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "name": "spout",
+      "members": [
+        4,
+        5
+      ],
+      "controls": [],
+      "picture": 5,
+      "track": {
+        "volume": 0.8,
+        "mute": false,
+        "opacity": 0.0,
+        "blend": "Screen",
+        "opacity_mods": [
+          {
+            "source": 6,
+            "depth": 1.0,
+            "axis": 0,
+            "output": 2
+          }
+        ]
+      }
+    }
+  ],
+  "mix": [
+    8
+  ]
+}

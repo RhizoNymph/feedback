@@ -1,0 +1,7 @@
+id = 43
+title = "Zero-copy Spout receive (and Spout output, FU-14)"
+phase = "12"
+priority = "low"
+why = """Spout frames are copied GPU → CPU → GPU (ADR-70). At 1080p60 that's about 500 MB/s of copying on the capture thread: fine, but a waste on a laptop, and 4K senders would feel it."""
+details = """With the DX12 backend, open the sender's shared texture as a D3D12 resource and wrap it as a wgpu texture through wgpu-hal, copying GPU to GPU. Do this together with Spout output (FU-14), which needs the same interop in the other direction."""
+status = "open"

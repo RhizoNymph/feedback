@@ -1,0 +1,7 @@
+id = 42
+title = "Video files: sound, transport sync and frame-accurate export"
+phase = "12"
+priority = "medium"
+why = """Files loop in real time on their own clock (ADR-70): they don't pause with the transport, can't be scrubbed or cued to the beat, their soundtrack is dropped, and an export takes whatever frame is current instead of the one for that moment."""
+details = """Options on the @video line (`file:clip.mp4 sync` to follow the transport, `speed=`, `beats=` to stretch a loop to N beats), a playhead uniform a script can drive (cue points as a performance tool), the file's audio into the engine as a track, and in export seeking the reader to each frame's time."""
+status = "open"

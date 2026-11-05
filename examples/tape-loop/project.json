@@ -1,0 +1,453 @@
+{
+  "nodes": [
+    {
+      "id": 0,
+      "name": "tape1",
+      "pos": [
+        40.0,
+        60.0
+      ],
+      "inputs": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\tape1.glsl"
+    },
+    {
+      "id": 1,
+      "name": "cutup1",
+      "pos": [
+        320.0,
+        60.0
+      ],
+      "inputs": [
+        0,
+        1,
+        null,
+        null
+      ],
+      "shader": "shaders\\cutup1.glsl"
+    }
+  ],
+  "next_id": 7,
+  "resolution": [
+    1280,
+    720
+  ],
+  "params": [
+    {
+      "id": 5,
+      "name": "chaos",
+      "kind": "Knob",
+      "value": [
+        0.45,
+        0.0
+      ],
+      "default": [
+        0.45,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 2,
+          "uniform": "chaos",
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "stutter",
+      "kind": "Knob",
+      "value": [
+        0.25,
+        0.0
+      ],
+      "default": [
+        0.25,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 2,
+          "uniform": "stutter",
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "density",
+      "kind": "Knob",
+      "value": [
+        0.6,
+        0.0
+      ],
+      "default": [
+        0.6,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "scripts": [
+        {
+          "script": 2,
+          "uniform": "density",
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "name": "crunch",
+      "kind": "Knob",
+      "value": [
+        0.35,
+        0.0
+      ],
+      "default": [
+        0.35,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "audio": [
+        {
+          "node": 4,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "name": "echo",
+      "kind": "Knob",
+      "value": [
+        0.25,
+        0.0
+      ],
+      "default": [
+        0.25,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": []
+      },
+      "mods": [],
+      "audio": [
+        {
+          "node": 5,
+          "index": 3
+        }
+      ]
+    },
+    {
+      "id": 0,
+      "name": "fx",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 5.0,
+      "scope": {
+        "Nodes": [
+          1
+        ]
+      },
+      "mods": [
+        {
+          "source": 2,
+          "depth": 1.0,
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "name": "hold",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          1
+        ]
+      },
+      "mods": [
+        {
+          "source": 2,
+          "depth": 1.0,
+          "axis": 0,
+          "output": 1
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "punch",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          1
+        ]
+      },
+      "mods": [
+        {
+          "source": 2,
+          "depth": 1.0,
+          "axis": 0,
+          "output": 2
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "seg",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 12.0,
+      "scope": {
+        "Nodes": [
+          1
+        ]
+      },
+      "mods": [
+        {
+          "source": 2,
+          "depth": 1.0,
+          "axis": 0,
+          "output": 3
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "split",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          1
+        ]
+      },
+      "mods": [
+        {
+          "source": 2,
+          "depth": 1.0,
+          "axis": 0,
+          "output": 4
+        }
+      ]
+    }
+  ],
+  "next_param_id": 10,
+  "modulators": [
+    {
+      "id": 2,
+      "name": "editor",
+      "pos": [
+        40.0,
+        300.0
+      ],
+      "kind": {
+        "Script": {
+          "file": "scripts\\editor.glsl",
+          "values": []
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    },
+    {
+      "id": 6,
+      "name": "notes",
+      "pos": [
+        500.0,
+        300.0
+      ],
+      "kind": {
+        "Notes": {
+          "timing": "Hits",
+          "scale": "Phrygian",
+          "root": 4,
+          "low": 40,
+          "range": 24,
+          "length": 0.1,
+          "channel": 0,
+          "dynamics": 0.7,
+          "target": {
+            "Instrument": 3
+          }
+        }
+      },
+      "amount": 1.0,
+      "mods": [
+        {
+          "source": 2,
+          "depth": 1.0,
+          "axis": 1
+        }
+      ]
+    }
+  ],
+  "tempo": {
+    "bpm": 124.0,
+    "beats_per_bar": 4
+  },
+  "link": false,
+  "audio_nodes": [
+    {
+      "id": 3,
+      "name": "synth1",
+      "pos": [
+        700.0,
+        300.0
+      ],
+      "kind": {
+        "Native": "Synth"
+      },
+      "inputs": [],
+      "output": false,
+      "params": [
+        1.0,
+        0.66,
+        0.6,
+        0.4,
+        0.4,
+        0.45,
+        0.8,
+        0.002,
+        0.55,
+        0.0,
+        0.5,
+        0.45,
+        0.6
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 4,
+      "name": "drive1",
+      "pos": [
+        940.0,
+        300.0
+      ],
+      "kind": {
+        "Native": "Drive"
+      },
+      "inputs": [
+        3
+      ],
+      "output": false,
+      "params": [
+        0.4,
+        0.7,
+        1.0
+      ],
+      "midi": "All"
+    },
+    {
+      "id": 5,
+      "name": "delay1",
+      "pos": [
+        1180.0,
+        300.0
+      ],
+      "kind": {
+        "Native": "Delay"
+      },
+      "inputs": [
+        4
+      ],
+      "output": true,
+      "params": [
+        0.45,
+        0.45,
+        1.0,
+        0.35
+      ],
+      "midi": "All"
+    }
+  ],
+  "perform": {
+    "takes": [],
+    "scenes": [],
+    "quantize": "Bar",
+    "arrangement": {
+      "slots": []
+    },
+    "cues": {}
+  },
+  "midi": {
+    "mappings": [],
+    "next_id": 0,
+    "clock_out": [],
+    "disabled_inputs": []
+  },
+  "snapshots": []
+}

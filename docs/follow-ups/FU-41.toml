@@ -1,0 +1,7 @@
+id = 41
+title = "Camera format and device choice beyond the defaults"
+phase = "12"
+priority = "low"
+why = """A camera picks its best format up to 1080p (ADR-70) and is chosen by index or name; some cameras offer 4K, 60 fps or IR streams that can't be asked for, and there's no exposure or focus control."""
+details = """Let the @video line take options (`camera:Surface 1280x720@60`), list a camera's formats in the source menu, and expose the common camera controls (exposure, white balance, focus) through IAMCameraControl / IAMVideoProcAmp as knobs."""
+status = "open"

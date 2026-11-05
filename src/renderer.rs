@@ -30,6 +30,8 @@ const TARGET_FPS: f64 = 60.0;
 const PARAMS_BINDING: u32 = 6;
 /// Must match `feedback_audio` in the shader prelude.
 const AUDIO_BINDING: u32 = 7;
+/// Must match `feedback_video` in the shader prelude.
+const VIDEO_BINDING: u32 = 8;
 pub const AUDIO_TEXTURE_WIDTH: u32 = 512;
 
 #[derive(Clone)]
@@ -108,6 +110,8 @@ pub struct Scene {
     pub mix_levels: Vec<crate::device::MixLevel>,
     /// `AUDIO_TEXTURE_WIDTH` spectrum bytes followed by as many waveform bytes.
     pub audio: Option<Arc<[u8]>>,
+    /// Where relative `// @video file:` paths are looked up.
+    pub project_dir: Option<Arc<std::path::Path>>,
 }
 
 pub struct Frame {
@@ -126,6 +130,8 @@ pub struct Frame {
     pub probe_levels: HashMap<NodeId, f32>,
     /// Render-thread time spent on this frame (encode, GPU wait, readback), in ms.
     pub work_ms: f32,
+    /// For nodes with a `// @video` source: what it's showing, or why it isn't.
+    pub video_status: HashMap<NodeId, Result<String, String>>,
 }
 
 /// Timing for one rendered frame.
@@ -179,6 +185,10 @@ struct NodeGpu {
     skipped_dt: f32,
     /// For shaders with `mainOutputs`: its pipeline and the pixel it writes.
     outputs: Option<(wgpu::RenderPipeline, Target)>,
+    /// From the source's `// @video` line.
+    video_spec: Option<crate::video::Spec>,
+    /// The last uploaded `iVideo` frame: texture, size and the source's frame number.
+    video: Option<(wgpu::Texture, wgpu::TextureView, [u32; 2], u64)>,
 }
 
 /// A BGRA8 texture plus the staging buffer it is copied into for readback. Live targets
@@ -269,6 +279,10 @@ struct Renderer {
     audio: wgpu::Texture,
     audio_view: wgpu::TextureView,
     nodes: HashMap<NodeId, NodeGpu>,
+    /// Cameras, files, NDI and Spout sources feeding `iVideo`.
+    video: std::cell::RefCell<crate::video::Hub>,
+    /// Filled while encoding nodes, handed out with the frame.
+    video_status: std::cell::RefCell<HashMap<NodeId, Result<String, String>>>,
     previews: HashMap<NodeId, Target>,
     views: HashMap<ViewSlot, Target>,
     in_flight: Option<InFlight>,
@@ -342,6 +356,7 @@ impl Renderer {
         ];
         node_entries.extend((0..MAX_INPUTS as u32).map(|i| texture_entry(2 + i)));
         node_entries.push(texture_entry(AUDIO_BINDING));
+        node_entries.push(texture_entry(VIDEO_BINDING));
         node_entries.push(wgpu::BindGroupLayoutEntry {
             binding: PARAMS_BINDING,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -456,6 +471,8 @@ impl Renderer {
             audio,
             audio_view,
             nodes: HashMap::new(),
+            video: Default::default(),
+            video_status: Default::default(),
             previews: HashMap::new(),
             views: HashMap::new(),
             in_flight: None,
@@ -528,6 +545,8 @@ impl Renderer {
             frame.param_values = std::mem::take(&mut scene.param_values);
             frame.mod_outputs = mod_outputs;
             frame.probe_levels = self.probes.levels.clone();
+            frame.video_status = std::mem::take(&mut *self.video_status.borrow_mut());
+            self.video.borrow_mut().tidy();
             frame.work_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
             self.update_throttle(frame.work_ms, frame_budget);
 
@@ -605,6 +624,8 @@ impl Renderer {
                         frame: 0,
                         skipped_dt: 0.0,
                         outputs: None,
+                        video_spec: None,
+                        video: None,
                     };
                     nodes.insert(desc.id, node);
                 }
@@ -625,6 +646,11 @@ impl Renderer {
                     .then(|| self.uniform_buffer("params", size));
                 let node = nodes.get_mut(&desc.id).unwrap();
                 node.rev = desc.rev;
+                let spec = crate::video::Spec::parse(&desc.source).map(|s| s.resolved(scene.project_dir.as_deref()));
+                if spec != node.video_spec {
+                    node.video = None;
+                    node.video_spec = spec;
+                }
                 compiled.push((
                     desc.id,
                     desc.rev,
@@ -769,6 +795,9 @@ impl Renderer {
         let mut rendered: HashSet<NodeId> = HashSet::new();
         for id in scene.order.iter().filter(|id| descs.contains_key(id) && cook.contains(id)) {
             let desc = descs[id];
+            if let Some(node) = nodes.get_mut(id) {
+                self.update_video(*id, node);
+            }
             let Some(node) = nodes.get(id) else { continue };
             let Some(pipeline) = &node.pipeline else { continue };
 
@@ -783,7 +812,7 @@ impl Renderer {
                 bpm: time.tempo.bpm as f32,
                 beat,
                 bar: beat / time.tempo.beats_per_bar.max(1) as f32,
-                _pad: [0.0; 2],
+                video_resolution: node.video.as_ref().map_or([0.0; 2], |v| [v.2[0] as f32, v.2[1] as f32]),
             };
             self.queue.write_buffer(&node.uniforms, 0, bytemuck::bytes_of(&globals));
             if !node.params.is_empty() {
@@ -832,6 +861,10 @@ impl Renderer {
             entries.push(wgpu::BindGroupEntry {
                 binding: AUDIO_BINDING,
                 resource: wgpu::BindingResource::TextureView(&self.audio_view),
+            });
+            entries.push(wgpu::BindGroupEntry {
+                binding: VIDEO_BINDING,
+                resource: wgpu::BindingResource::TextureView(node.video.as_ref().map_or(&self.black, |v| &v.1)),
             });
             entries.push(wgpu::BindGroupEntry {
                 binding: PARAMS_BINDING,
@@ -890,6 +923,43 @@ impl Renderer {
             rendered.insert(*id);
         }
         rendered
+    }
+
+    /// Uploads the newest frame from a node's `// @video` source, if it has a new one.
+    fn update_video(&self, id: NodeId, node: &mut NodeGpu) {
+        let Some(spec) = &node.video_spec else { return };
+        let (frame, status) = self.video.borrow_mut().latest(spec);
+        if let Some(status) = status {
+            self.video_status.borrow_mut().insert(id, status);
+        }
+        let Some(f) = frame else { return };
+        if node.video.as_ref().is_some_and(|v| v.3 == f.seq) {
+            return;
+        }
+        let size = [f.width, f.height];
+        if node.video.as_ref().is_none_or(|v| v.2 != size) {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("video"),
+                size: wgpu::Extent3d { width: f.width, height: f.height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                // Not sRGB: like node textures, values go to the screen as they are.
+                format: wgpu::TextureFormat::Bgra8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            node.video = Some((texture, view, size, 0));
+        }
+        let video = node.video.as_mut().unwrap();
+        self.queue.write_texture(
+            video.0.as_image_copy(),
+            &f.bgra,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(f.width * 4), rows_per_image: None },
+            wgpu::Extent3d { width: f.width, height: f.height, depth_or_array_layers: 1 },
+        );
+        video.3 = f.seq;
     }
 
     fn write_audio(&self, bytes: &[u8]) {
@@ -995,6 +1065,7 @@ impl Renderer {
             mod_outputs: HashMap::new(),
             probe_levels: HashMap::new(),
             work_ms: 0.0,
+            video_status: HashMap::new(),
         }
     }
 

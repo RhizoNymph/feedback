@@ -1,0 +1,18 @@
+id = 19
+title = "Try video in: camera, file, NDI and Spout, and the four video examples"
+phase = "12"
+blocking = false
+why = """The camera was only checked for frames arriving (nothing was looked at or saved), NDI against our own sender, and Spout against a sender made the way Spout does it, not against TouchDesigner or Resolume. The camera examples were checked with the demo clip standing in for the camera, and nothing was listened to."""
+steps = [
+  "Rebuild. Library → Video → Camera; the row above the code should say e.g. 'Surface Camera Front 1920×1080 30 fps'. If it says the camera is blocked, allow desktop apps in Windows Settings → Privacy → Camera.",
+  "examples/motion-orchestra: move your left hand (bass), right hand (arpeggio), lower body (drum), reach up (shimmer). Raise gate if it plays while you're still.",
+  "examples/time-painter: stand still, then move slowly through the slit; try sweep, turn and stutter.",
+  "examples/tape-loop: press play; try chaos and stutter; choose your own clip with 'file…' above the tape node's code.",
+  "examples/remote-mix: in TouchDesigner add a Syphon Spout Out TOP; in OBS turn on Tools → NDI Output (needs the DistroAV plugin). The ndi and spout tracks should pick them up; try cuts and strobe.",
+  "Pick sources from the 'source ▾' menu on a video node: does it list your camera, NDI sources and Spout senders?",
+  "Note envelopes, levels or tempos that sound wrong; they were set without listening.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

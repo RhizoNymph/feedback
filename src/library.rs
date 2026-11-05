@@ -345,6 +345,35 @@ pub fn save(project_dir: &Path, name: &str, source: &str) -> anyhow::Result<std:
     Ok(path)
 }
 
+/// The body shared by the video source presets: fits `iVideo` to the frame, with a dim
+/// moving pattern until the source delivers its first frame.
+macro_rules! video_source_body {
+    () => {
+        r#"const float FIT = 1.0;    // 0 stretch, 1 fill the frame (crops), 2 fit inside (bars)
+const float MIRROR = 0.0; // 1 flips left-right, like a mirror
+const float ZOOM = 1.0;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    if (iVideoResolution.x <= 0.0) {
+        // Waiting for the source (its status is shown above the code).
+        float s = step(0.5, fract((fragCoord.x + fragCoord.y) / 48.0 - iTime * 0.5));
+        fragColor = vec4(vec3(0.05 + 0.03 * s), 1.0);
+        return;
+    }
+    if (MIRROR > 0.5) uv.x = 1.0 - uv.x;
+    float frame = iResolution.x / iResolution.y;
+    float video = iVideoResolution.x / iVideoResolution.y;
+    vec2 scale = vec2(1.0);
+    if (FIT > 0.5 && FIT < 1.5) scale = frame > video ? vec2(1.0, video / frame) : vec2(frame / video, 1.0);
+    if (FIT >= 1.5) scale = frame > video ? vec2(frame / video, 1.0) : vec2(1.0, video / frame);
+    vec2 v = (uv - 0.5) * scale / ZOOM + 0.5;
+    bool inside = all(greaterThanEqual(v, vec2(0.0))) && all(lessThanEqual(v, vec2(1.0)));
+    fragColor = inside ? vec4(texture(iVideo, v).rgb, 1.0) : vec4(0.0, 0.0, 0.0, 1.0);
+}
+"#
+    };
+}
+
 const BUILTIN: &[(&str, &str, &str)] = &[
     // ---------------------------------------------------------------- Generate
     ("Generate", "Gradient", r#"// Animated two-colour gradient. Tweak the colours and angle.
@@ -553,6 +582,81 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     float d = length(p) - r;
     vec3 col = mix(vec3(1.0, 0.3, 0.2), vec3(1.0, 0.9, 0.3), bass);
     fragColor = vec4(col * smoothstep(0.01, 0.0, d) + col * 0.02 / max(d, 0.01), 1.0);
+}
+"#),
+    // ---------------------------------------------------------------- Video
+    ("Video", "Camera", concat!("// A camera, fitted to the frame. Pick the source above the code.\n// @video camera\n", video_source_body!())),
+    ("Video", "Video File", concat!("// A video file, looping in real time. Choose the file above the code.\n// @video file:\n", video_source_body!())),
+    ("Video", "NDI In", concat!("// Video from an NDI source on the network (OBS, a phone, another machine).\n// @video ndi\n", video_source_body!())),
+    ("Video", "Spout In", concat!("// Video shared by a Spout sender on this PC (TouchDesigner, Resolume, OBS).\n// @video spout\n", video_source_body!())),
+    ("Video", "Motion", r#"// Lights up what moved since the last frame of iChannel0 (wire a camera in); outputs motion per side.
+// @self 1
+// outputs: left, right, bottom, top
+// Alpha keeps this frame's brightness so the next frame can compare against it.
+const vec3 COLOR = vec3(1.0, 0.35, 0.1);
+const float GAIN = 6.0;
+const float DIM = 0.35;
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+float moved(vec2 uv) {
+    return abs(luma(texture(iChannel0, uv).rgb) - texture(iChannel1, uv).a);
+}
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec3 src = texture(iChannel0, uv).rgb;
+    float m = clamp(moved(uv) * GAIN - 0.1, 0.0, 1.0);
+    fragColor = vec4(mix(src * DIM, COLOR, m), luma(src));
+}
+// How much moved in each half of the frame, 0..1, for probes.
+void mainOutputs(out vec4 values) {
+    vec4 sum = vec4(0.0);
+    for (int y = 0; y < 12; y++) {
+        for (int x = 0; x < 12; x++) {
+            vec2 uv = (vec2(x, y) + 0.5) / 12.0;
+            float m = clamp(moved(uv) * GAIN - 0.1, 0.0, 1.0);
+            sum += m * vec4(step(uv.x, 0.5), step(0.5, uv.x), step(uv.y, 0.5), step(0.5, uv.y));
+        }
+    }
+    values = clamp(sum / 72.0 * 3.0, 0.0, 1.0);
+}
+"#),
+    ("Video", "Slit Scan", r#"// Time smear: each frame slides the picture along and paints a fresh slit of iChannel0 at the edge.
+// @self 1
+const float SPEED = 2.0;      // pixels per frame
+const float VERTICAL = 0.0;   // 1 slides upward instead of to the left
+const float SLIT = 0.5;       // where in the source the slit is taken, 0..1
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec2 px = 1.0 / iResolution.xy;
+    bool vertical = VERTICAL > 0.5;
+    float along = vertical ? 1.0 - uv.y : uv.x;
+    float edge = vertical ? SPEED * px.y : SPEED * px.x;
+    if (along > 1.0 - edge) {
+        // The newest slit, taken from the source's centre line.
+        vec2 s = vertical ? vec2(uv.x, SLIT) : vec2(SLIT, uv.y);
+        fragColor = vec4(texture(iChannel0, s).rgb, 1.0);
+    } else {
+        vec2 shift = vertical ? vec2(0.0, -SPEED * px.y) : vec2(SPEED * px.x, 0.0);
+        fragColor = texture(iChannel1, uv + shift);
+    }
+}
+"#),
+    ("Video", "Chroma Key", r#"// Green screen: shows iChannel1 wherever iChannel0 is close to KEY.
+const vec3 KEY = vec3(0.1, 0.8, 0.2);
+const float THRESHOLD = 0.25;
+const float SOFTNESS = 0.1;
+const float SPILL = 0.5;      // pulls green spill out of the edges
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec3 fg = texture(iChannel0, uv).rgb;
+    vec3 bg = texture(iChannel1, uv).rgb;
+    // Compare colour, not brightness, so shadows on the screen still key.
+    vec2 cfg = vec2(fg.r - fg.g, fg.b - fg.g);
+    vec2 ckey = vec2(KEY.r - KEY.g, KEY.b - KEY.g);
+    float d = length(cfg - ckey);
+    float a = smoothstep(THRESHOLD, THRESHOLD + SOFTNESS, d);
+    float g = max(fg.r, fg.b);
+    fg.g = mix(fg.g, min(fg.g, g), SPILL * (1.0 - a));
+    fragColor = vec4(mix(bg, fg, a), 1.0);
 }
 "#),
     // ---------------------------------------------------------------- Color

@@ -392,6 +392,39 @@ from every action appear in the status bar along the bottom of the window.
   warm-up so feedback nodes look as they do live.
 - **Zip project** packs the project folder (minus `exports/`) into a zip.
 
+## Video in
+
+Any shader can take a picture from outside: add one line and it gets `iVideo` (and
+`iVideoResolution`, zero until the first frame arrives). Library → **Video** has ready-made
+**Camera**, **Video File**, **NDI In** and **Spout In** nodes that fit the picture to the
+frame (`FIT`, `MIRROR`, `ZOOM`), plus **Motion** (lights up what moved, and reports motion per
+side for probes), **Slit Scan** and **Chroma Key**.
+
+```glsl
+// @video camera              the first camera (camera:1, or camera:<part of its name>)
+// @video file:clips/a.mp4    a video file, relative to the project, looping in real time
+// @video ndi:PC (OBS)        an NDI source on the network (ndi alone: the first found)
+// @video spout:TDSyphonSpoutOut   a Spout sender on this PC (spout alone: the active one)
+```
+
+- Above the code of a video node, a row shows what it's getting (or why not), **source ▾**
+  lists the cameras, NDI sources and Spout senders found, and **file…** picks a video file.
+  Picking rewrites the line; Ctrl+S saves it with the shader.
+- Each source runs on its own thread and only hands over its newest frame, so a slow camera
+  or network never slows rendering. Sources stop a few seconds after no node uses them.
+- Cameras and files use Windows' own decoders (H.264, HEVC, MJPEG...), so nothing else is
+  needed. NDI needs an NDI runtime (as for NDI output). Spout works with TouchDesigner,
+  Resolume, OBS's Spout plugin and others.
+- Files play their picture only, on their own clock (FU-42).
+- **Video examples:**
+  - `motion-orchestra`: play by moving. Left of the camera plays the bass, right an
+    arpeggio, the bottom a drum, reaching up a shimmer; still is silent.
+  - `time-painter`: slit-scan photography; a script sweeps the slit across the room,
+    freezes it on beats and plays where it is.
+  - `tape-loop`: a video file (a bundled procedural loop) cut up to the beat: an editor
+    script picks one of six looks every 16th and each cut plays a note.
+  - `remote-mix`: camera, NDI and Spout as three tracks, crossfaded by a VJ script.
+
 ## Live output and shader export
 
 - **OUT** on a node header opens an output window showing that node. It goes fullscreen on
@@ -405,6 +438,8 @@ from every action appear in the status bar along the bottom of the window.
   - Shadertoy: controls become constants at their current values.
   - ISF: controls become ISF inputs (sliders and knobs → float, toggles → bool, buttons →
     event, XY → point2D), and `iChannel0` becomes `inputImage`.
+  - `iVideo` becomes Shadertoy's `iChannel2` (give it a Webcam or Video input) and ISF's
+    `videoImage` input.
 
 See [ROADMAP.md](ROADMAP.md) for what's planned next.
 
@@ -419,6 +454,7 @@ uniform float iBPM, iBeat, iBar;                          // transport: tempo, b
 uniform vec4 iMouse;                                      // pane drag / Alt-drag on background
 sampler2D iChannel0..iChannel3;                           // the node's inputs
 sampler2D iAudio;                                         // spectrum (y=0.25) + waveform (y=0.75)
+sampler2D iVideo; uniform vec2 iVideoResolution;          // with a `// @video` line (see Video in)
 // plus one uniform per control in scope for this node (after modulation)
 
 // Optional: values for Probe modulators to read (x, y, z, w). Runs once per frame as a

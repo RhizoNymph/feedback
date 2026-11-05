@@ -3,10 +3,10 @@
 > **Status (2026-11-04): every phase, the Later list, Phase 8 (fractal music), Phase 9
 > (script modulators), Phase 10 (live tweaking) and Phase 11 (devices and tracks) are cleared.** Each phase's final code is on its own branch
 > (`phase-1-transport-modulation` to `phase-11-devices`), and `main` holds all of it. What's left:
-> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-18, each
+> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-19, each
 >   with a `done` field).
-> - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-40).
-> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-69, each with an
+> - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-43).
+> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-70, each with an
 >   `overruled` field).
 > - **Performance (2026-10-31):** on the RTX 3050 Ti laptop, the heavy benchmark (38 nodes at
 >   1080p plus a 9-node audio chain) holds 60.00 fps over 95 s with a 2560×1440 output window
@@ -437,6 +437,17 @@ ADR-65. Follow-ups: FU-37, FU-38. To try: UA-16.
   open folder in the library, devices listing their face (ADR-69); a status bar at the bottom
   and a wrapping toolbar (ADR-66). FU-38 done; new: FU-39, FU-40. To try: UA-17.
 - Next: per-track clips (track × scene) and the Live bridge (a MIDI channel per device) (FU-37).
+
+### Video in
+
+Status (2026-11-05): **done** (branch `video-input`). Decision: ADR-70. Follow-ups: FU-41 to
+FU-43. To try: UA-19.
+
+- ~~Sources~~: a `// @video` line gives a node `iVideo` from a camera or video file (Media
+  Foundation), an NDI source, or a Spout sender; capture threads hand over only their latest
+  frame. A source menu and file chooser in the editor.
+- ~~Presets~~: Camera, Video File, NDI In, Spout In, Motion, Slit Scan, Chroma Key.
+- ~~Examples~~: motion-orchestra, time-painter, tape-loop, remote-mix.
 
 ## Licensing
 

@@ -13,6 +13,7 @@ mod rename_ui;
 mod scripts_ui;
 mod settings_ui;
 mod undo;
+mod video_ui;
 mod timeline_ui;
 mod transport_ui;
 mod tracks_ui;
@@ -129,6 +130,8 @@ enum Drag {
 
 pub struct FeedbackApp {
     graph: Graph,
+    /// Video sources: status, the source menu.
+    video: video_ui::VideoUi,
     project_dir: PathBuf,
     renderer: RendererHandle,
 
@@ -325,6 +328,7 @@ impl FeedbackApp {
         let audio = AudioEngine::new(crate::settings::Settings::load());
         let (midi, midi_rx) = midi_ui::MidiState::new(Some(audio.midi_queue.clone()));
         let mut app = Self {
+            video: Default::default(),
             graph,
             project_dir,
             renderer,
@@ -481,6 +485,10 @@ impl FeedbackApp {
         for (id, level) in frame.probe_levels {
             self.mod_band_levels.insert(id, level);
         }
+        if frame.video_status != self.video.status {
+            self.video.status = frame.video_status;
+            cx.notify();
+        }
         if let Some(engine) = &self.audio.engine {
             let peers = engine.stats.link_peers.load(std::sync::atomic::Ordering::Relaxed);
             self.link_peers = (peers != u64::MAX).then_some(peers);
@@ -618,6 +626,7 @@ impl FeedbackApp {
                 .collect(),
             mix_levels: self.graph.mix_levels(),
             audio: self.audio_texture.clone(),
+            project_dir: Some(self.project_dir.as_path().into()),
         };
         *self.renderer.scene.lock().unwrap() = scene;
     }
@@ -1631,6 +1640,7 @@ impl FeedbackApp {
                     ),
             )
             .child(self.render_node_uniforms(id, cx))
+            .children(self.render_video_row(id, cx))
             .child(self.tweakable_editor(cx))
             .child(
                 div()

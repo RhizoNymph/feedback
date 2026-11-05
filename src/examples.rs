@@ -951,3 +951,402 @@ fn print_new_examples() {
     }
 }
 
+
+// ------------------------------------------------------------------------- video examples
+
+const BASS: &str = include_str!("../examples/motion-orchestra/scripts/bass.glsl");
+const LEAD: &str = include_str!("../examples/motion-orchestra/scripts/lead.glsl");
+const DRUM: &str = include_str!("../examples/motion-orchestra/scripts/drum.glsl");
+const STAGE: &str = include_str!("../examples/motion-orchestra/shaders/stage1.glsl");
+const SLIT: &str = include_str!("../examples/time-painter/shaders/slit1.glsl");
+const GRADE: &str = include_str!("../examples/time-painter/shaders/grade1.glsl");
+const PAINTER: &str = include_str!("../examples/time-painter/scripts/painter.glsl");
+const CUTUP: &str = include_str!("../examples/tape-loop/shaders/cutup1.glsl");
+const EDITOR: &str = include_str!("../examples/tape-loop/scripts/editor.glsl");
+const VJ: &str = include_str!("../examples/remote-mix/scripts/vj.glsl");
+
+/// A built-in library preset's source.
+fn preset(name: &str) -> String {
+    crate::library::builtin().into_iter().find(|p| p.name == name).unwrap_or_else(|| panic!("no preset {name}")).source
+}
+
+/// The Camera preset, mirrored (so moving left moves left on screen).
+fn mirrored_camera() -> String {
+    let s = preset("Camera");
+    assert!(s.contains("const float MIRROR = 0.0;"));
+    s.replace("const float MIRROR = 0.0;", "const float MIRROR = 1.0;")
+}
+
+/// A probe on `node` reading `feature`, feeding the next free knob of `script` one to one.
+fn probe_into(g: &mut Graph, node: Id, feature: ProbeFeature, name: &str, script: Id, pos: [f32; 2]) -> Id {
+    let id = g.add_modulator(ModKind::new(7), pos);
+    let m = g.modulator_mut(id).unwrap();
+    m.name = name.into();
+    if let ModKind::Probe(p) = &mut m.kind {
+        p.node = Some(node);
+        p.feature = feature;
+        p.smoothing = 0.0;
+    }
+    g.add_mod_route(id, script, 0).unwrap();
+    g.modulator_mut(script).unwrap().mods.last_mut().unwrap().depth = 1.0;
+    id
+}
+
+/// Motion orchestra: play music by moving in front of the camera. The Motion preset lights up
+/// what changed since the last frame and reports how much moved in each half of the picture;
+/// four probes carry that to three scripts. Movement on the left plays the bass (busier and
+/// wider the more you move), on the right an arpeggio over a four-bar progression, along the
+/// bottom a drum, and reaching into the top a high shimmer. Keep still and it's silent. The
+/// stage shows the motion with smoky trails, each voice lighting its own edge as it plays.
+pub fn motion_orchestra() -> Graph {
+    let mut g = Graph { resolution: [1280, 720], ..Default::default() };
+    g.tempo.bpm = 100.0;
+    let cam = g.add_node("cam", [40.0, 60.0], &mirrored_camera());
+    let motion = g.add_node("motion", [320.0, 60.0], &preset("Motion"));
+    g.connect(cam, motion, 0);
+    g.connect(motion, motion, 1);
+    let stage = g.add_node("stage", [600.0, 60.0], STAGE);
+    g.connect(motion, stage, 0);
+    g.connect(stage, stage, 1);
+    let on = || Scope::Nodes(vec![stage]);
+    let [bass_light, lead_light, drum_light, shimmer_light] =
+        ["bass", "lead", "drum", "shimmer"].map(|n| param(&mut g, ControlKind::Knob, n, [0.0, 0.0], [0.0, 1.0], on()));
+    param(&mut g, ControlKind::Knob, "trail", [0.9, 0.0], [0.7, 0.99], on());
+
+    // Motion outputs: left, right, bottom, top.
+    let bass = script(&mut g, "bass", "bass.glsl", BASS, [40.0, 300.0]);
+    probe_into(&mut g, motion, ProbeFeature::Output(0), "left", bass, [40.0, 540.0]);
+    let lead = script(&mut g, "lead", "lead.glsl", LEAD, [320.0, 300.0]);
+    probe_into(&mut g, motion, ProbeFeature::Output(1), "right", lead, [320.0, 540.0]);
+    probe_into(&mut g, motion, ProbeFeature::Output(3), "top", lead, [320.0, 660.0]);
+    let drum = script(&mut g, "drum", "drum.glsl", DRUM, [600.0, 300.0]);
+    probe_into(&mut g, motion, ProbeFeature::Output(2), "bottom", drum, [600.0, 540.0]);
+    // One gate for all three: how much motion counts (raise it in a busy room).
+    let gate = script_knob(&mut g, bass, "gate", 0.06, [0.0, 0.5]);
+    for s in [lead, drum] {
+        g.param_mut(gate).unwrap().scripts.push(ScriptBinding { script: s, uniform: "gate".into(), axis: 0 });
+    }
+    script_knob(&mut g, bass, "reach", 0.7, [0.0, 1.0]);
+    drive(&mut g, bass, 0, bass_light, 0, 1.0);
+    drive(&mut g, lead, 0, lead_light, 0, 1.0);
+    drive(&mut g, lead, 1, shimmer_light, 0, 1.0);
+    drive(&mut g, drum, 0, drum_light, 0, 1.0);
+
+    // Audio. Bass: a round saw, A minor from A1.
+    let b = chain(&mut g, [1000.0, 300.0], &[NodeKind::Drive, NodeKind::Reverb]);
+    set(&mut g, b[0], &[(0, 0.66), (1, 1.0), (2, 0.5), (3, 0.3), (4, 0.28), (5, 0.35), (6, 0.6), (7, 0.002), (8, 0.62), (9, 0.3), (10, 0.5), (11, 0.5), (12, 0.7)]);
+    set(&mut g, b[2], &[(3, 0.12)]);
+    hits(&mut g, bass, b[0], Scale::Minor, 9, 33, 24, 0.4, [800.0, 300.0]);
+    let growl = audio_knob(&mut g, "growl", 0.25, b[1], 0);
+    drive(&mut g, bass, 1, growl, 0, 0.4);
+    // Lead: a bright pluck with echoes, from A3.
+    let l = chain(&mut g, [1000.0, 540.0], &[NodeKind::Delay, NodeKind::Reverb]);
+    set(&mut g, l[0], &[(0, 0.34), (1, 0.66), (2, 0.55), (3, 0.4), (4, 0.45), (6, 0.4), (7, 0.003), (8, 0.6), (9, 0.2), (10, 0.6), (11, 0.5), (12, 0.5)]);
+    hits(&mut g, lead, l[0], Scale::Minor, 9, 57, 36, 0.2, [800.0, 540.0]);
+    let bright = audio_knob(&mut g, "bright", 0.4, l[0], 4);
+    drive(&mut g, lead, 2, bright, 0, 0.4);
+    audio_knob(&mut g, "echo", 0.3, l[1], 3);
+    // Drum: a sine thump with a fast filter snap.
+    let d = chain(&mut g, [1000.0, 780.0], &[NodeKind::Drive]);
+    set(&mut g, d[0], &[(0, 0.0), (1, 0.0), (3, 0.5), (4, 0.3), (5, 0.1), (6, 0.9), (7, 0.001), (8, 0.55), (9, 0.0), (10, 0.45), (11, 0.4), (12, 0.9)]);
+    hits(&mut g, drum, d[0], Scale::Minor, 9, 33, 12, 0.15, [800.0, 780.0]);
+
+    sort_bar(&mut g, &["gate", "reach", "trail", "growl", "bright", "echo", "bass", "lead", "drum", "shimmer"]);
+    g
+}
+
+/// Time painter: slit-scan photography from the camera. Each frame the picture slides along
+/// and a fresh one-pixel slit of the camera is painted at the edge, so across the frame is
+/// time: still things become stripes and moving things smear into shapes. A script sweeps the
+/// slit across the room and back, freezes the scan for a 16th on some beats (hard stripes) and
+/// turns it between sideways and upward every few bars; it plays an arpeggio from where the
+/// slit is, louder when the room is brighter (a probe on the camera). The live camera sits in
+/// the corner with the slit marked.
+pub fn time_painter() -> Graph {
+    let mut g = Graph { resolution: [1280, 720], ..Default::default() };
+    g.tempo.bpm = 76.0;
+    let cam = g.add_node("cam", [40.0, 60.0], &mirrored_camera());
+    let slit = g.add_node("slit", [320.0, 60.0], SLIT);
+    g.connect(cam, slit, 0);
+    g.connect(slit, slit, 1);
+    let grade = g.add_node("grade", [600.0, 60.0], GRADE);
+    g.connect(slit, grade, 0);
+    g.connect(cam, grade, 1);
+    let speed = param(&mut g, ControlKind::Knob, "speed", [0.0, 0.0], [0.0, 8.0], Scope::Nodes(vec![slit]));
+    let at = param(&mut g, ControlKind::Knob, "slit", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![slit, grade]));
+    let vertical = param(&mut g, ControlKind::Knob, "vertical", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![slit, grade]));
+    let flash = param(&mut g, ControlKind::Knob, "flash", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![grade]));
+    let hue = param(&mut g, ControlKind::Knob, "hue", [0.08, 0.0], [0.0, 1.0], Scope::Nodes(vec![grade]));
+    param(&mut g, ControlKind::Toggle, "inset", [1.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![grade]));
+
+    let painter = script(&mut g, "painter", "painter.glsl", PAINTER, [40.0, 300.0]);
+    probe_into(&mut g, cam, ProbeFeature::Brightness, "light", painter, [40.0, 540.0]);
+    script_knob(&mut g, painter, "sweep", 4.0, [1.0, 16.0]);
+    script_knob(&mut g, painter, "turn", 8.0, [0.0, 32.0]);
+    script_knob(&mut g, painter, "pace", 2.0, [0.5, 8.0]);
+    script_knob(&mut g, painter, "stutter", 0.4, [0.0, 1.0]);
+    // Outputs: speed (pixels, so 1/8 of the 0..8 knob), slit, vertical, flash.
+    drive(&mut g, painter, 0, speed, 0, 1.0 / 8.0);
+    drive(&mut g, painter, 1, at, 0, 1.0);
+    drive(&mut g, painter, 2, vertical, 0, 1.0);
+    drive(&mut g, painter, 3, flash, 0, 1.0);
+    // The wash turns slowly round the colour wheel.
+    let drift = g.add_modulator(ModKind::Lfo(Lfo { shape: Shape::Saw, rate: Rate::Beats(256.0), phase: 0.0, bipolar: false }), [320.0, 540.0]);
+    g.modulator_mut(drift).unwrap().name = "drift".into();
+    drive(&mut g, drift, 0, hue, 0, 1.0);
+
+    // Audio: a soft, slightly detuned pluck with long echoes, D major pentatonic from D3.
+    let a = chain(&mut g, [800.0, 300.0], &[NodeKind::Delay, NodeKind::Reverb]);
+    set(&mut g, a[0], &[(0, 0.66), (1, 0.34), (2, 0.56), (3, 0.5), (4, 0.35), (5, 0.2), (6, 0.5), (7, 0.02), (8, 0.7), (9, 0.3), (10, 0.75), (11, 0.6), (12, 0.55)]);
+    hits(&mut g, painter, a[0], Scale::PentatonicMajor, 2, 50, 24, 0.45, [600.0, 300.0]);
+    audio_knob(&mut g, "echo", 0.4, a[1], 3);
+    audio_knob(&mut g, "space", 0.45, a[2], 3);
+
+    sort_bar(&mut g, &["sweep", "turn", "pace", "stutter", "hue", "inset", "echo", "space", "speed", "slit", "vertical", "flash"]);
+    g
+}
+
+/// Tape loop: a video file cut up to the beat. The tape is `media/loop.mp4`, a short
+/// procedural loop made for this example (choose your own with "file…" above the tape node's
+/// code). An editor script picks one of six looks every 16th (straight, mirrored,
+/// kaleidoscope, RGB split, posterized blocks, negative), starts every bar straight, and
+/// sometimes freezes a frame for a stutter. Each cut plays a note, so the edit is the rhythm.
+pub fn tape_loop() -> Graph {
+    let mut g = Graph { resolution: [1280, 720], ..Default::default() };
+    g.tempo.bpm = 124.0;
+    let source = preset("Video File");
+    assert!(source.contains("// @video file:\n"));
+    let tape = g.add_node("tape", [40.0, 60.0], &source.replace("// @video file:\n", "// @video file:media/loop.mp4\n"));
+    let cut = g.add_node("cutup", [320.0, 60.0], CUTUP);
+    g.connect(tape, cut, 0);
+    g.connect(cut, cut, 1);
+    let on = || Scope::Nodes(vec![cut]);
+    let fx = param(&mut g, ControlKind::Knob, "fx", [0.0, 0.0], [0.0, 5.0], on());
+    let hold = param(&mut g, ControlKind::Knob, "hold", [0.0, 0.0], [0.0, 1.0], on());
+    let punch = param(&mut g, ControlKind::Knob, "punch", [0.0, 0.0], [0.0, 1.0], on());
+    let seg = param(&mut g, ControlKind::Knob, "seg", [0.0, 0.0], [0.0, 12.0], on());
+    let split = param(&mut g, ControlKind::Knob, "split", [0.0, 0.0], [0.0, 1.0], on());
+
+    let editor = script(&mut g, "editor", "editor.glsl", EDITOR, [40.0, 300.0]);
+    script_knob(&mut g, editor, "chaos", 0.45, [0.0, 1.0]);
+    script_knob(&mut g, editor, "stutter", 0.25, [0.0, 1.0]);
+    script_knob(&mut g, editor, "density", 0.6, [0.0, 1.0]);
+    for (i, p) in [fx, hold, punch, seg, split].into_iter().enumerate() {
+        drive(&mut g, editor, i as u8, p, 0, 1.0);
+    }
+
+    // Audio: square blips through drive and a short echo, E Phrygian from E2.
+    let a = chain(&mut g, [700.0, 300.0], &[NodeKind::Drive, NodeKind::Delay]);
+    set(&mut g, a[0], &[(0, 1.0), (1, 0.66), (2, 0.6), (3, 0.4), (4, 0.4), (5, 0.45), (6, 0.8), (7, 0.002), (8, 0.55), (9, 0.0), (10, 0.5), (11, 0.45), (12, 0.6)]);
+    hits(&mut g, editor, a[0], Scale::Phrygian, 4, 40, 24, 0.1, [500.0, 300.0]);
+    audio_knob(&mut g, "crunch", 0.35, a[1], 0);
+    audio_knob(&mut g, "echo", 0.25, a[2], 3);
+
+    sort_bar(&mut g, &["chaos", "stutter", "density", "crunch", "echo", "fx", "hold", "punch", "seg", "split"]);
+    g
+}
+
+/// Remote mix: three video sources as three tracks: the camera (edge-traced), the first NDI
+/// source on the network (through a kaleidoscope) and the active Spout sender on this PC
+/// (colour-shifted). A VJ script brings one forward every few bars with a crossfade, or cuts
+/// on the beat, and can strobe the one in front; its outputs move the tracks' opacity. With
+/// nothing sending NDI or Spout those tracks show a dim waiting pattern: start OBS's NDI
+/// output, or a Syphon Spout Out TOP in TouchDesigner, and they pick it up.
+pub fn remote_mix() -> Graph {
+    let mut g = Graph { resolution: [1280, 720], ..Default::default() };
+    g.tempo.bpm = 120.0;
+    let cam = g.add_node("cam", [40.0, 60.0], &mirrored_camera());
+    let edges = g.add_node("edges", [320.0, 60.0], &preset("Edge Detect"));
+    g.connect(cam, edges, 0);
+    let ndi = g.add_node("ndi", [40.0, 300.0], &preset("NDI In"));
+    let kaleido = g.add_node("kaleido", [320.0, 300.0], &preset("Kaleidoscope"));
+    g.connect(ndi, kaleido, 0);
+    let spout = g.add_node("spout", [40.0, 540.0], &preset("Spout In"));
+    let hsv = g.add_node("hsv", [320.0, 540.0], &preset("HSV Adjust"));
+    g.connect(spout, hsv, 0);
+
+    let vj = script(&mut g, "vj", "vj.glsl", VJ, [40.0, 800.0]);
+    script_knob(&mut g, vj, "phrase", 4.0, [1.0, 16.0]);
+    script_knob(&mut g, vj, "fade", 2.0, [0.0, 8.0]);
+    script_knob(&mut g, vj, "cuts", 0.0, [0.0, 1.0]);
+    script_knob(&mut g, vj, "strobe", 0.0, [0.0, 1.0]);
+
+    use crate::device::Blend;
+    let tracks = [("camera", vec![cam, edges], Blend::Normal), ("ndi", vec![ndi, kaleido], Blend::Screen), ("spout", vec![spout, hsv], Blend::Screen)];
+    for (k, (name, members, blend)) in tracks.into_iter().enumerate() {
+        let id = g.make_device(&members).unwrap();
+        let d = g.device_mut(id).unwrap();
+        d.name = name.into();
+        d.track.blend = blend;
+        d.track.opacity = 0.0;
+        d.track.opacity_mods.push(crate::modulation::ModRoute { source: vj, depth: 1.0, axis: 0, output: k as u8 });
+    }
+    g.sync_mix();
+    sort_bar(&mut g, &["phrase", "fade", "cuts", "strobe"]);
+    g
+}
+
+/// A script's outputs over time at 120 BPM: (beat, outputs) every `step` beats.
+fn script_outputs(source: &str, beats: f64, step: f64) -> Vec<(f64, Vec<f32>)> {
+    let code = std::sync::Arc::new(crate::script::compile(source).unwrap());
+    let mut i = crate::script::Instance::new(code);
+    i.reset(1);
+    let bpm = 120.0;
+    let dt = 0.005;
+    let mut out = Vec::new();
+    let mut next = 0.0;
+    let mut t = 0.0;
+    while t * bpm / 60.0 < beats {
+        i.set_time(t, t * bpm / 60.0, bpm);
+        i.update(dt as f32, &mut |_, _| {});
+        if t * bpm / 60.0 >= next {
+            out.push((t * bpm / 60.0, (0..8).map(|k| i.output(k)).collect()));
+            next += step;
+        }
+        t += dt;
+    }
+    out
+}
+
+/// Sets a script modulator's knob (its base value; a probe adds to it).
+fn set_knob(g: &mut Graph, name: &str, uniform: &str, v: f32) {
+    let id = g.modulators.iter().find(|m| m.name == name).unwrap().id;
+    if let Some(ModKind::Script(s)) = g.modulator_mut(id).map(|m| &mut m.kind) {
+        s.set_value(uniform, v);
+    }
+}
+
+#[test]
+fn motion_orchestra_is_silent_until_you_move() {
+    let g = motion_orchestra();
+    compiles(&g);
+    assert!(notes_played(&g, 16.0).is_empty(), "notes while nothing moves");
+    // Movement on the left: the bass, between A1 and A3.
+    let mut left = g.clone();
+    set_knob(&mut left, "bass", "left", 0.8);
+    let notes = notes_played(&left, 16.0);
+    assert!(notes.len() >= 16, "{}", notes.len());
+    assert!(notes.iter().all(|n| (33..=57).contains(&n.1)), "{notes:?}");
+    assert!(notes.iter().map(|n| n.1).collect::<std::collections::HashSet<_>>().len() > 3, "the line should walk");
+    // On the right: the arpeggio, higher up.
+    let mut right = g.clone();
+    set_knob(&mut right, "lead", "right", 0.8);
+    let notes = notes_played(&right, 16.0);
+    assert!(notes.len() >= 48, "{}", notes.len());
+    assert!(notes.iter().all(|n| n.1 >= 57), "{notes:?}");
+    // Along the bottom: the drum on the beat.
+    let mut bottom = g.clone();
+    set_knob(&mut bottom, "drum", "bottom", 0.3);
+    let notes = notes_played(&bottom, 16.0);
+    // (The beat at time zero can fall before the first block.)
+    assert!((15..=16).contains(&notes.len()), "{notes:?}");
+}
+
+#[test]
+fn time_painter_sweeps_and_plays_the_slit() {
+    let g = time_painter();
+    compiles(&g);
+    let notes = notes_played(&g, 32.0);
+    // Every 8th, pitched by where the slit is: low at the left, high at the right.
+    assert_eq!(notes.len(), 64, "{}", notes.len());
+    let lowest = notes.iter().map(|n| n.1).min().unwrap();
+    let highest = notes.iter().map(|n| n.1).max().unwrap();
+    assert!(lowest <= 52 && highest >= 70, "{lowest}..{highest}");
+    let out = script_outputs(PAINTER, 64.0, 0.25);
+    // The slit sweeps 0.08..0.92; the scan freezes on some beats; it turns after 8 bars.
+    let slits: Vec<f32> = out.iter().map(|o| o.1[1]).collect();
+    assert!(slits.iter().cloned().fold(1.0, f32::min) < 0.1 && slits.iter().cloned().fold(0.0, f32::max) > 0.9);
+    assert!(out.iter().any(|o| o.1[0] == 0.0) && out.iter().any(|o| o.1[0] == 2.0));
+    assert!(out.iter().filter(|o| o.0 < 31.9).all(|o| o.1[2] == 0.0));
+    assert!(out.iter().filter(|o| o.0 > 32.1).all(|o| o.1[2] == 1.0));
+}
+
+#[test]
+fn tape_loop_cuts_on_the_beat() {
+    let g = tape_loop();
+    compiles(&g);
+    assert!(g.nodes[0].source.contains("// @video file:media/loop.mp4"));
+    let notes = notes_played(&g, 32.0);
+    // Every bar starts straight, on the low note.
+    let downbeats: Vec<_> = notes.iter().filter(|n| (n.0 % 4.0) < 0.01).collect();
+    assert_eq!(downbeats.len(), 8, "{notes:?}");
+    assert!(downbeats.iter().all(|n| n.1 == 40), "{downbeats:?}");
+    assert!(notes.len() > 30, "{}", notes.len());
+    let out = script_outputs(EDITOR, 32.0, 0.25);
+    let looks: std::collections::HashSet<i32> = out.iter().map(|o| (o.1[0] * 5.0).round() as i32).collect();
+    assert!(looks.len() >= 5, "{looks:?}");
+    assert!(out.iter().any(|o| o.1[1] == 1.0), "no stutter");
+}
+
+#[test]
+fn remote_mix_is_three_video_tracks_taking_turns() {
+    let g = remote_mix();
+    compiles(&g);
+    assert_eq!(g.devices.len(), 3);
+    let specs: Vec<_> = g.nodes.iter().filter_map(|n| crate::video::Spec::parse(&n.source)).collect();
+    assert_eq!(specs.len(), 3, "{specs:?}");
+    // Two beats into each 16-beat phrase the fade is done: one track fully up, the rest down.
+    let out = script_outputs(VJ, 48.0, 0.5);
+    for phrase in 0..3 {
+        let at = out.iter().find(|o| o.0 >= phrase as f64 * 16.0 + 2.5).unwrap();
+        let levels = &at.1[..3];
+        assert!(levels[phrase] > 0.99, "phrase {phrase}: {levels:?}");
+        assert_eq!(levels.iter().filter(|v| **v < 0.01).count(), 2, "{levels:?}");
+    }
+    // Mid-fade, two tracks share the picture.
+    let mid = out.iter().find(|o| o.0 >= 17.0).unwrap();
+    assert!(mid.1[0] > 0.2 && mid.1[1] > 0.2, "{:?}", &mid.1[..3]);
+}
+
+/// Writes the procedural clip `examples/tape-loop/media/loop.mp4`: eight seconds that loop
+/// seamlessly (bands of colour scrolling, three blobs orbiting, a bar bouncing).
+#[cfg(windows)]
+#[test]
+#[ignore]
+fn write_tape_loop_clip() {
+    let (w, h, fps, seconds) = (640u32, 360u32, 30u32, 8u32);
+    let frames = fps * seconds;
+    let path = examples_dir().join("tape-loop").join("media").join("loop.mp4");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let tau = std::f32::consts::TAU;
+    crate::video::mf::encode_clip(&path, w, h, fps, frames, 1_200_000, |i, px| {
+        let t = i as f32 / frames as f32;
+        let blobs: Vec<(f32, f32)> = (0..3)
+            .map(|k| {
+                let a = tau * (t * (k as f32 + 1.0) + k as f32 / 3.0);
+                (0.5 + 0.3 * a.cos() * (1.0 - 0.2 * k as f32), 0.5 + 0.28 * (2.0 * a).sin())
+            })
+            .collect();
+        let bar = 0.12 + 0.76 * (tau * t * 2.0).sin().abs();
+        for y in 0..h {
+            for x in 0..w {
+                let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
+                let band = ((u * 3.0 + v * 2.0 - t * 4.0).rem_euclid(1.0) * 6.0).floor() / 6.0;
+                let mut c = [0.5 + 0.5 * (tau * band).cos(), 0.5 + 0.5 * (tau * (band + 0.33)).cos(), 0.5 + 0.5 * (tau * (band + 0.67)).cos()];
+                c = c.map(|x| x * 0.45);
+                let field: f32 = blobs.iter().map(|(bx, by)| 0.012 / (((u - bx) * 16.0 / 9.0).powi(2) + (v - by).powi(2) + 1e-4)).sum();
+                if field > 1.0 {
+                    let edge = (field - 1.0).min(1.0);
+                    c = c.map(|x| x * (1.0 - edge) + edge);
+                } else if field > 0.85 {
+                    c = [0.0; 3];
+                }
+                if (v - bar).abs() < 0.03 {
+                    c = [1.0, 0.95, 0.3];
+                }
+                let p = ((y * w + x) * 4) as usize;
+                px[p..p + 4].copy_from_slice(&[(c[2] * 255.0) as u8, (c[1] * 255.0) as u8, (c[0] * 255.0) as u8, 255]);
+            }
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+#[ignore]
+fn write_video_examples() {
+    motion_orchestra().save(&examples_dir().join("motion-orchestra")).unwrap();
+    time_painter().save(&examples_dir().join("time-painter")).unwrap();
+    tape_loop().save(&examples_dir().join("tape-loop")).unwrap();
+    remote_mix().save(&examples_dir().join("remote-mix")).unwrap();
+}
