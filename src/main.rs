@@ -17,6 +17,7 @@ mod notes;
 mod modulation;
 mod renderer;
 mod script;
+mod terminal;
 mod tweak;
 mod settings;
 mod shader_export;

@@ -1,0 +1,18 @@
+id = 21
+title = "Try the Claude pane: a session in the project folder"
+phase = "12"
+blocking = false
+why = """The pane was checked by starting claude in it, typing a prompt and reading the answer, resizing, and closing it (the claude processes were gone afterwards). Your account, your keyboard layout and a real working session weren't tried."""
+steps = [
+  "Rebuild and open a project. Click Claude in the toolbar: the pane opens right of the graph and claude starts there; its /status should show the project folder as the working directory.",
+  "Ask it to change something (e.g. 'make the first node's colour warmer'). feedback doesn't reload files changed on disk yet (FU-52): reopen the project to see the edit, and don't save that node from feedback first or you overwrite it.",
+  "Try the keys: Shift+Tab (modes), Esc (interrupt), Ctrl+C twice (quit), arrows in menus, Shift+Enter for a new line, Ctrl+V with text and with a screenshot on the clipboard.",
+  "Ctrl+S, Ctrl+Z and Esc should go to Claude while the pane has focus, and to feedback again after you click the graph.",
+  "Drag the pane's left edge: Claude should re-layout to the new width.",
+  "Close the pane (×) and check Task Manager: no claude.exe (or node, bash) left from it. Open it again, then quit feedback: same.",
+  "Note anything that looks wrong: missing glyphs, colours, misaligned boxes, keys that don't work.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

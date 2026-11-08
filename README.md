@@ -425,6 +425,22 @@ side for probes), **Slit Scan** and **Chroma Key**.
     script picks one of six looks every 16th and each cut plays a note.
   - `remote-mix`: camera, NDI and Spout as three tracks, crossfaded by a VJ script.
 
+## Claude pane
+
+**Claude** in the toolbar opens a pane right of the graph running [Claude Code](https://claude.com/claude-code)
+(the `claude` CLI, which must be on PATH) with the project folder as its working directory, so
+you can ask it to write or change shaders and scripts while the instrument runs.
+
+- Click the pane to type into it. While it has focus every key goes to Claude, including
+  Ctrl+C, Ctrl+S, Esc and Shift+Tab; click the graph to give the keys back to feedback.
+  Ctrl+V pastes text (with an image on the clipboard, Claude reads it itself). Shift+Enter
+  makes a new line. The wheel scrolls back through the output.
+- Drag the pane's left edge to resize it; Claude re-lays out to fit. **restart** starts a fresh
+  session; **×** (or the toolbar button again) closes the pane and ends the session and
+  everything it started. Quitting feedback ends it too.
+- feedback doesn't watch the folder yet, so reopen the project to pick up files Claude has
+  changed (FU-52). No mouse selection yet (FU-50); see ADR-72 for how it works.
+
 ## Live output and shader export
 
 - **OUT** on a node header opens an output window showing that node. It goes fullscreen on

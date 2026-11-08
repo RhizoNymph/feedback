@@ -1,0 +1,7 @@
+id = 54
+title = "Claude pane: font size, and process cleanup off Windows"
+phase = "12"
+priority = "low"
+why = """The terminal font is fixed at 13 px (Cascadia Mono, else Consolas). On Windows a job object makes sure everything the session started dies with the pane or the app (ADR-72); on macOS and Linux there's only the PTY hangup, which doesn't reach processes that detach."""
+details = """Ctrl+wheel and Ctrl+= / Ctrl+- in the pane to change the font size, saved in settings. Off Windows, start the child in its own process group and kill the group on close; on Linux also set PR_SET_PDEATHSIG so it dies with feedback."""
+status = "open"

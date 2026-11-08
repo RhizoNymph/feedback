@@ -2,6 +2,7 @@
 
 mod audio_nodes_ui;
 mod audio_ui;
+mod claude_ui;
 mod controls;
 mod export_ui;
 mod library_ui;
@@ -95,6 +96,7 @@ use crate::graph::View as GraphView;
 enum Panel {
     Pane,
     Editor,
+    Claude,
 }
 
 enum Drag {
@@ -183,6 +185,9 @@ pub struct FeedbackApp {
     drag: Option<Drag>,
     editor_width: f32,
     pane_width: f32,
+    /// The Claude pane: an interactive `claude` session in the project folder (ADR-72).
+    claude: Option<Entity<crate::terminal::TerminalView>>,
+    claude_width: f32,
 
     hover_param: Option<ParamId>,
     param_edit: Option<ParamEdit>,
@@ -365,6 +370,8 @@ impl FeedbackApp {
             drag: None,
             editor_width: EDITOR_W,
             pane_width: PANE_W,
+            claude: None,
+            claude_width: claude_ui::CLAUDE_W,
             hover_param: None,
             param_edit: None,
             audio,
@@ -850,16 +857,19 @@ impl FeedbackApp {
             }
             Some(Drag::Wire { mouse, .. }) => *mouse = local,
             Some(Drag::Resize { panel, start_x, start_w }) => {
-                let other = match panel {
-                    Panel::Editor => self.pane.map_or(0.0, |_| self.pane_width),
-                    Panel::Pane => self.selected.map_or(0.0, |_| self.editor_width),
-                };
+                let widths = [
+                    (Panel::Editor, self.selected.map_or(0.0, |_| self.editor_width)),
+                    (Panel::Pane, self.pane.map_or(0.0, |_| self.pane_width)),
+                    (Panel::Claude, self.claude.as_ref().map_or(0.0, |_| self.claude_width)),
+                ];
+                let other: f32 = widths.iter().filter(|(p, _)| p != panel).map(|(_, w)| w).sum();
                 let max = (self.window_width.get() - other - MIN_GRAPH_W).max(MIN_PANEL_W);
                 // Handles sit on the panel's left edge, so dragging left widens it.
                 let width = (*start_w + f32::from(*start_x - position.x)).clamp(MIN_PANEL_W, max);
                 match panel {
                     Panel::Editor => self.editor_width = width,
                     Panel::Pane => self.pane_width = width,
+                    Panel::Claude => self.claude_width = width,
                 }
             }
             Some(Drag::Control { param, mode }) => {
@@ -981,6 +991,7 @@ impl FeedbackApp {
                     let start_w = match panel {
                         Panel::Editor => this.editor_width,
                         Panel::Pane => this.pane_width,
+                        Panel::Claude => this.claude_width,
                     };
                     this.drag = Some(Drag::Resize { panel, start_x: ev.position.x, start_w });
                     cx.notify();
@@ -1048,6 +1059,14 @@ impl FeedbackApp {
                         this.show_midi = false;
                         cx.notify();
                     })),
+            )
+            .child(
+                Button::new("claude")
+                    .small()
+                    .when(self.claude.is_some(), |b| b.primary())
+                    .label("Claude")
+                    .tooltip("Open Claude Code in a pane, working in the project folder (closing the pane ends it)")
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_claude(window, cx))),
             )
             .child(
                 Button::new("save")
@@ -1697,6 +1716,7 @@ impl Render for FeedbackApp {
                     .when(self.show_perform, |d| d.child(self.render_perform_panel(cx)))
                     .child(self.render_graph(cx))
                     .children(self.pane.map(|id| self.render_pane(id, cx)))
+                    .children(self.claude.clone().map(|view| self.render_claude(view, cx)))
                     .children(self.selected.map(|id| {
                         if self.graph.node(id).is_some() {
                             self.render_editor(id, cx).into_any_element()
