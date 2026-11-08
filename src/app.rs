@@ -4,6 +4,7 @@ mod audio_nodes_ui;
 mod audio_ui;
 mod controls;
 mod export_ui;
+mod layout;
 mod library_ui;
 mod midi_ui;
 mod modulators_ui;
@@ -42,9 +43,16 @@ use crate::renderer::{self, NodeDesc, RendererHandle, Scene, TransportState, Vie
 use crate::shaders::{self, ParamDecl};
 use controls::{ControlDrag, ParamEdit};
 use export_ui::{ExportDialog, ExportProgress};
+use layout::PaneKind;
 use modulators_ui::{MOD_COLOR, ModField, RouteOwner};
 
-gpui_kit::actions!(feedback, [Save, TogglePause, Restart, AddNode, DeleteNode, CloseEditor, Undo, Redo, MakeKnob]);
+gpui_kit::actions!(
+    feedback,
+    [
+        Save, TogglePause, Restart, AddNode, DeleteNode, CloseEditor, Undo, Redo, MakeKnob,
+        ToggleMaximize, TogglePrimarySidebar, ToggleSecondarySidebar, ToggleBottomPanel,
+    ]
+);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -58,6 +66,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-delete", DeleteNode, None),
         KeyBinding::new("escape", CloseEditor, None),
         KeyBinding::new("alt-k", MakeKnob, None),
+        // Layout (ADR-73), as in VS Code: Ctrl+B and Ctrl+Alt+B fold the primary and secondary
+        // sidebars, Ctrl+J the bottom panel, and Ctrl+K Ctrl+M maximizes (VS Code's "maximize
+        // editor group"). Ctrl+Shift+M does the same in one keystroke.
+        KeyBinding::new("ctrl-b", TogglePrimarySidebar, None),
+        KeyBinding::new("ctrl-alt-b", ToggleSecondarySidebar, None),
+        KeyBinding::new("ctrl-j", ToggleBottomPanel, None),
+        KeyBinding::new("ctrl-k ctrl-m", ToggleMaximize, None),
+        KeyBinding::new("ctrl-shift-m", ToggleMaximize, None),
     ]);
 }
 
@@ -200,8 +216,11 @@ pub struct FeedbackApp {
     perform: perform_ui::PerformState,
     /// The control bar grows to two rows (scrolling vertically past that), or stays at one.
     bar_expanded: bool,
-    /// The control bar (audio input and controls) folded away, for more room for the graph.
-    bar_hidden: bool,
+    /// Collapsed sidebars and control bar (kept in the settings file), and the last saved copy.
+    layout: crate::settings::Layout,
+    saved_layout: crate::settings::Layout,
+    /// The maximized pane and the one last clicked in (ADR-73).
+    panes: layout::Panes,
     bar_scroll: ScrollHandle,
     /// The page of eight controls bank encoders (Push) drive, and the encoder being touched.
     push_page: usize,
@@ -325,7 +344,8 @@ impl FeedbackApp {
         .detach();
 
         let library = library::load(&project_dir);
-        let audio = AudioEngine::new(crate::settings::Settings::load());
+        let settings = crate::settings::Settings::load();
+        let audio = AudioEngine::new(settings.clone());
         let (midi, midi_rx) = midi_ui::MidiState::new(Some(audio.midi_queue.clone()));
         let mut app = Self {
             video: Default::default(),
@@ -380,7 +400,9 @@ impl FeedbackApp {
             history: Default::default(),
             mouse: [0.0; 4],
             bar_expanded: true,
-            bar_hidden: false,
+            layout: settings.layout,
+            saved_layout: settings.layout,
+            panes: Default::default(),
             bar_scroll: ScrollHandle::new(),
             push_page: 0,
             push_touch: None,
@@ -550,6 +572,10 @@ impl FeedbackApp {
         if self.tracks_view {
             visible = self.track_pictures().into_iter().collect();
         }
+        // Another pane is maximized over the graph: none of its previews are on screen.
+        if !self.pane_shown(layout::PaneKind::Graph) {
+            visible.clear();
+        }
         // The Push 2 display needs its node's preview even when it's scrolled away.
         if self.push2.connected() {
             visible.extend(self.display_node());
@@ -567,13 +593,14 @@ impl FeedbackApp {
             ]
         };
         let mut views = HashMap::new();
-        if let Some(node) = self.background {
+        // A view hidden behind a maximized pane isn't rendered (it comes back on restore).
+        if let Some(node) = self.background.filter(|_| self.pane_shown(layout::PaneKind::Graph)) {
             views.insert(
                 ViewSlot::Background,
                 ViewRequest { node, max_size: device_size(self.graph_bounds.get()), cover: false },
             );
         }
-        if let Some(node) = self.pane {
+        if let Some(node) = self.pane.filter(|_| self.pane_shown(layout::PaneKind::View)) {
             views.insert(
                 ViewSlot::Pane,
                 ViewRequest { node, max_size: device_size(self.pane_bounds.get()), cover: false },
@@ -1018,36 +1045,21 @@ impl FeedbackApp {
                     .small()
                     .when(self.show_library, |b| b.primary())
                     .label("Library")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_library = !this.show_library;
-                        this.show_midi = false;
-                        this.show_perform = false;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_left_panel(layout::LeftPanel::Library, cx))),
             )
             .child(
                 Button::new("midi")
                     .small()
                     .when(self.show_midi, |b| b.primary())
                     .label(if self.midi.learn.is_some() { "MIDI ●" } else { "MIDI" })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_midi = !this.show_midi;
-                        this.show_library = false;
-                        this.show_perform = false;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_left_panel(layout::LeftPanel::Midi, cx))),
             )
             .child(
                 Button::new("perform")
                     .small()
                     .when(self.show_perform, |b| b.primary())
                     .label(if self.perform.recording.is_some() { "PERFORM ●" } else { "PERFORM" })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_perform = !this.show_perform;
-                        this.show_library = false;
-                        this.show_midi = false;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_left_panel(layout::LeftPanel::Perform, cx))),
             )
             .child(
                 Button::new("save")
@@ -1450,6 +1462,15 @@ impl FeedbackApp {
             })
             .when(self.tracks_view, |d| d.child(self.render_tracks(cx)))
             .child(self.render_view_chips(cx))
+            .child(
+                div()
+                    .absolute()
+                    .top_1()
+                    .right_2()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(self.maximize_button(PaneKind::Graph, cx)),
+            )
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.activate_pane(PaneKind::Graph)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -1489,15 +1510,29 @@ impl FeedbackApp {
             )
     }
 
+    /// The outer box of the viewer pane or the editor: its own width with a resize handle on
+    /// its left edge, or the whole pane area when maximized. Clicks in it make it the pane
+    /// Ctrl+K Ctrl+M maximizes.
+    fn panel_frame(&self, panel: Panel, cx: &mut Context<Self>) -> Div {
+        let (kind, width) = match panel {
+            Panel::Pane => (PaneKind::View, self.pane_width),
+            Panel::Editor => (PaneKind::Editor, self.editor_width),
+        };
+        let frame = div()
+            .h_full()
+            .flex()
+            .capture_any_mouse_down(cx.listener(move |this, _, _, _| this.activate_pane(kind)));
+        if self.maximized_pane() == Some(kind) {
+            frame.flex_1().min_w_0()
+        } else {
+            frame.w(px(width)).flex_shrink_0().child(self.resize_handle(panel, cx))
+        }
+    }
+
     fn render_pane(&self, id: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self.graph.node(id).map(|n| n.name.clone()).unwrap_or_default();
         let pane_bounds = self.pane_bounds.clone();
-        div()
-            .w(px(self.pane_width))
-            .flex_shrink_0()
-            .h_full()
-            .flex()
-            .child(self.resize_handle(Panel::Pane, cx))
+        self.panel_frame(Panel::Pane, cx)
             .child(
                 div()
                     .flex_1()
@@ -1516,6 +1551,7 @@ impl FeedbackApp {
                     .text_sm()
                     .text_color(rgb(colors::TEXT))
                     .child(div().flex_1().child(name))
+                    .child(self.maximize_button(PaneKind::View, cx))
                     .child(
                         Button::new("close-pane")
                             .xsmall()
@@ -1557,12 +1593,7 @@ impl FeedbackApp {
     fn render_editor(&self, id: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
         let node = self.graph.node(id).unwrap();
         let error = self.errors.get(&id).cloned();
-        div()
-            .w(px(self.editor_width))
-            .flex_shrink_0()
-            .h_full()
-            .flex()
-            .child(self.resize_handle(Panel::Editor, cx))
+        self.panel_frame(Panel::Editor, cx)
             .child(
                 div()
                     .flex_1()
@@ -1573,7 +1604,10 @@ impl FeedbackApp {
                     .bg(rgb(colors::PANEL))
             .child(
                 div()
-                    .h(px(36.))
+                    .min_h(px(36.))
+                    // Wraps in a narrow editor so the layout buttons and × stay on screen.
+                    .flex_wrap()
+                    .py_1()
                     .px_2()
                     .gap_2()
                     .flex()
@@ -1582,6 +1616,7 @@ impl FeedbackApp {
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(140.))
                             .flex()
                             .flex_col()
                             .child(div().text_sm().child(node.name.clone()))
@@ -1629,6 +1664,8 @@ impl FeedbackApp {
                                 this.delete_node(&DeleteNode, window, cx)
                             })),
                     )
+                    .child(self.maximize_button(PaneKind::Editor, cx))
+                    .when(self.maximized_pane().is_none(), |d| d.child(self.editor_collapse_button(cx)))
                     .child(
                         Button::new("close-editor")
                             .small()
@@ -1668,6 +1705,11 @@ impl Render for FeedbackApp {
         let started = Instant::now();
         self.window_width.set(f32::from(window.viewport_size().width));
         self.sync_bpm_field(window, cx);
+        // A maximized pane that has been closed lets go, so reopening it doesn't re-maximize.
+        let max = self.maximized_pane();
+        if max.is_none() {
+            self.panes.maximized = None;
+        }
         let tree = div()
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::save))
@@ -1679,6 +1721,10 @@ impl Render for FeedbackApp {
             .on_action(cx.listener(Self::make_knob))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::close_editor))
+            .on_action(cx.listener(Self::toggle_maximize))
+            .on_action(cx.listener(Self::toggle_primary_sidebar))
+            .on_action(cx.listener(Self::toggle_secondary_sidebar))
+            .on_action(cx.listener(Self::toggle_bottom_panel))
             .size_full()
             .relative()
             .flex()
@@ -1692,18 +1738,17 @@ impl Render for FeedbackApp {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .when(self.show_library, |d| d.child(self.render_library(cx)))
-                    .when(self.show_midi, |d| d.child(self.render_midi_panel(cx)))
-                    .when(self.show_perform, |d| d.child(self.render_perform_panel(cx)))
-                    .child(self.render_graph(cx))
-                    .children(self.pane.map(|id| self.render_pane(id, cx)))
-                    .children(self.selected.map(|id| {
+                    .when(max.is_none(), |d| d.children(self.render_left_sidebar(cx)))
+                    .when(self.pane_shown(PaneKind::Graph), |d| d.child(self.render_graph(cx)))
+                    .children(self.pane.filter(|_| self.pane_shown(PaneKind::View)).map(|id| self.render_pane(id, cx)))
+                    .children(self.selected.filter(|_| self.pane_shown(PaneKind::Editor)).map(|id| {
                         if self.graph.node(id).is_some() {
                             self.render_editor(id, cx).into_any_element()
                         } else {
                             self.render_script_editor(id, cx).into_any_element()
                         }
-                    })),
+                    }))
+                    .when(max.is_none() && self.layout.right && self.editor_open(), |d| d.child(self.render_right_strip(cx))),
             )
             .children(self.render_timeline(cx))
             .child(self.render_status_bar())

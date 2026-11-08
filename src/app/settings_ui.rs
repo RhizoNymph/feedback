@@ -41,7 +41,9 @@ impl FeedbackApp {
     }
 
     fn apply_audio_settings(&mut self, cx: &mut Context<Self>) {
-        let Some(d) = self.audio_settings.take() else { return };
+        let Some(mut d) = self.audio_settings.take() else { return };
+        // The draft was copied when the dialog opened; keep the layout as it is now.
+        d.draft.layout = self.layout;
         if let Err(e) = d.draft.save() {
             self.status = Some(format!("could not save settings: {e:#}").into());
         }

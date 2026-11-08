@@ -449,6 +449,16 @@ FU-43. To try: UA-19.
 - ~~Presets~~: Camera, Video File, NDI In, Spout In, Motion, Slit Scan, Chroma Key.
 - ~~Examples~~: motion-orchestra, time-painter, tape-loop, remote-mix.
 
+### Pane layout
+
+Status (2026-11-08): **done** (branch `pane-layout`). Decision: ADR-73. Follow-ups: FU-55 to
+FU-57. To try: UA-22.
+
+- ~~Collapsing~~: the left sidebar (library, MIDI, PERFORM), the editor and the timeline fold
+  to slim strips like the control bar, remembered in the settings file.
+- ~~Maximizing~~: the graph, viewer pane and editor each have a maximize / restore icon.
+- ~~Shortcuts~~: Ctrl+B, Ctrl+Alt+B, Ctrl+J, Ctrl+K Ctrl+M (or Ctrl+Shift+M).
+
 ## Licensing
 
 The app will be distributed free. Including Link means it must be released under the GPL with

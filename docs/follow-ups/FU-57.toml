@@ -1,0 +1,7 @@
+id = 57
+title = "MIDI and Push 2 targets for maximizing and collapsing"
+phase = "12"
+priority = "low"
+why = """During a set you may want a pad that maximizes the viewer pane and brings the graph back, without reaching for the keyboard. The layout actions (ADR-73) are keyboard and mouse only."""
+details = """Add `mapping::Target` variants for 'maximize graph / viewer / editor' and 'toggle sidebar', learnable like the BG targets, and list them in the MIDI panel."""
+status = "open"

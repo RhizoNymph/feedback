@@ -333,32 +333,19 @@ impl FeedbackApp {
     }
 
     pub(super) fn render_control_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        // Same toggle as the sidebars' (ADR-73): the arrow points where the panel goes.
         let toggle = |hidden: bool, cx: &mut Context<Self>| {
-            div()
-                .id("bar-collapse")
-                .px_2()
-                .text_xs()
-                .text_color(rgb(colors::MUTED))
-                .cursor_pointer()
-                .hover(|s| s.text_color(rgb(colors::TEXT)))
-                .child(if hidden {
-                    format!("▸ controls ({})", self.graph.params.len())
-                } else {
-                    "▴ hide".to_string()
-                })
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(if hidden { "Show the control bar" } else { "Collapse the control bar" })
-                        .build(window, cx)
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.bar_hidden = !this.bar_hidden;
-                    cx.notify();
-                }))
+            super::layout::fold_toggle(
+                "bar-collapse",
+                if hidden { format!("▾ controls ({})", self.graph.params.len()) } else { "▴ hide".to_string() },
+                if hidden { "Show the control bar" } else { "Collapse the control bar" }.into(),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.set_layout(|l| l.bar = !l.bar, cx)))
         };
-        if self.bar_hidden {
+        if self.layout.bar {
             // A slim strip that brings it back.
             return div()
-                .h(px(20.))
+                .h(px(super::layout::STRIP))
                 .flex_shrink_0()
                 .flex()
                 .items_center()

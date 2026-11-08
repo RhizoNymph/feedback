@@ -1,0 +1,17 @@
+id = 22
+title = "Try collapsing the sidebars and maximizing panes"
+phase = "12"
+blocking = false
+why = """The layout (ADR-73) was checked by clicking and by its unit tests, but the shortcuts were only tried on a US keyboard, and nobody has performed with a maximized viewer yet."""
+steps = [
+  "Rebuild. Press Ctrl+B: the library folds to a strip on the left; click the strip (or Ctrl+B) to bring it back. Try the same with MIDI and PERFORM open.",
+  "Select a node, press Ctrl+Alt+B: the editor folds to a strip on the right. On a keyboard where right Alt is AltGr, try both the left Ctrl+Alt and AltGr+B.",
+  "Record a take in PERFORM, open its timeline (edit), press Ctrl+J to fold and unfold it.",
+  "Open a node's PANE, click in it and press Ctrl+K Ctrl+M (or Ctrl+Shift+M): it should fill the pane area; press again to get the same layout back. Try the maximize icons on the graph and editor too.",
+  "Quit and restart: collapsed sidebars should still be collapsed, nothing maximized.",
+  "Note anything that feels wrong while playing: e.g. whether a maximized viewer should also hide the control bar.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

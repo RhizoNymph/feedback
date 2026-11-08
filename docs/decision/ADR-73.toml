@@ -1,0 +1,25 @@
+id = 73
+title = "Sidebars collapse to slim strips and any pane can be maximized, with VS Code shortcuts"
+status = "accepted"
+date = "2026-11-08"
+phase = "12"
+context = """Only the control bar could be folded away (`▴ hide`). The library, MIDI and PERFORM panels, the code editor and the timeline drawer could only be closed, which loses the place (and for the editor, the selection), and there was no way to give the whole window to one pane: the viewer pane while performing, the editor while writing a long shader, the graph while patching. Asked for: collapsible sidebars, a maximize/restore icon on each pane, and keyboard shortcuts in the VS Code style."""
+decision = """The layout is named after VS Code's. The primary sidebar is the left panel (Library, MIDI or PERFORM). The secondary sidebar is the code editor on the right (node or script). The bottom panel is the timeline drawer. The panes are the graph (with the TRACKS view), the viewer pane and the code editor, which is both a pane and the secondary sidebar.
+
+Collapsing: each sidebar has a small text toggle in the control bar's style, with the arrow pointing where the panel goes: `◂ hide` in a 20 px header over the left sidebar, `▸ hide` in the editor's header, `▾ hide` in the timeline's header, `▴ hide` on the control bar. A collapsed left or right sidebar becomes a 20 px strip with an arrow and its name in stacked letters; the timeline and the control bar become a 20 px strip with `▴ timeline · <take>` or `▾ controls (n)`. Clicking a strip brings the panel back. The control bar's 'show' arrow changed from ▸ to ▾ so all four use the same rule.
+
+Maximizing: the graph, the viewer pane and the editor each have a Lucide maximize icon (top right of the graph; in the header of the pane and editor). Maximized, that pane takes the whole row between the control bar and the timeline; the restore icon puts it back. Maximizing only hides things: widths, collapsed sidebars and which panels are open are untouched, so restoring is exact. The control bar and timeline stay; they fold on their own. Panes hidden behind a maximized one aren't rendered (no graph previews or background view while the viewer or editor is maximized, no viewer while the graph or editor is). If the maximized pane closes (Esc on the editor, × on the viewer), the maximize is dropped so reopening it doesn't surprise anyone.
+
+Shortcuts: Ctrl+B (primary sidebar; opens the library if no panel is open), Ctrl+Alt+B (secondary sidebar), Ctrl+J (bottom panel; opens the last take's timeline if none is open) as in VS Code. Ctrl+K Ctrl+M maximizes or restores, VS Code's 'maximize editor group' chord, with Ctrl+Shift+M as a one-keystroke alias for live use. None of these were bound by the app or by gpui-kit's text input (checked against gpui-base's bindings). Keyboard maximize applies to the pane last clicked in (graph by default, falling back to the graph if that pane closed). A sidebar shortcut pressed while a pane is maximized restores the layout and shows that sidebar.
+
+Persistence: which sidebars and the control bar are collapsed is kept in `%APPDATA%/feedback/settings.json` under `layout`, written (read-modify-write, so audio settings aren't clobbered) whenever it changes. It belongs to the machine and screen, not the project. The maximized pane and the active pane are not kept: a maximize is a momentary focus, and starting a session with the graph hidden would look broken."""
+alternatives = [
+  "gpui-component's dock (DockArea with panels and zoom): it has collapse and zoom built in, but would mean rebuilding the whole window around its panel model, the resize handles and the measured-bounds feedback the renderer uses.",
+  "Collapse by closing (what the toolbar buttons already did): loses the selection and which panel was open; a strip keeps both one click away.",
+  "Maximize as a real fullscreen window: OUT windows already cover projection; maximizing inside the window keeps the toolbar, transport and controls at hand.",
+  "Ctrl+Shift+M alone for maximize: in VS Code it opens the Problems panel; the Ctrl+K Ctrl+M chord matches VS Code's own maximize and the alias keeps it to one keystroke when performing.",
+  "Keep maximize state in settings or the project: reopening into a lone pane would look like the rest of the UI had vanished.",
+]
+consequences = """The left sidebar is 20 px shorter (its header). The viewer pane has a close (×) but no collapse; it isn't a sidebar. Ctrl+Alt+B is AltGr on many European keyboards, where AltGr+B usually types nothing, so it should still reach the app, but this is untested (UA-22). Panel widths still reset each run (FU-55). The active pane follows the mouse only and isn't highlighted (FU-56). Layout actions have no MIDI or Push targets yet (FU-57). The app now registers gpui-kit's default icon assets, so component icons that used to be blank (e.g. in menus) may now show."""
+overruled = false
+overrule_notes = ""

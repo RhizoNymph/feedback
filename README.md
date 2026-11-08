@@ -21,7 +21,9 @@ cargo run --release -- [project-dir]   # defaults to the current directory
 - **Resizing:** drag the left edge of the editor or the pane.
 - **Ctrl+N** adds a node fed by the selected one, **Ctrl+P** plays/stops the transport,
   **Ctrl+Shift+P** restarts it, **Ctrl+Delete** deletes the selected node (or selected
-  modulators), and **Esc** closes the editor.
+  modulators), and **Esc** closes the editor. **Ctrl+B**, **Ctrl+Alt+B**, **Ctrl+J** and
+  **Ctrl+K Ctrl+M** fold the sidebars and maximize panes (see
+  [Layout](#layout-collapsing-sidebars-and-maximizing-panes)).
 - **Undo / redo:** **Ctrl+Z** undoes graph edits (adding, deleting, wiring, moving, routing,
   renaming). **Ctrl+Shift+Z** or **Ctrl+Y** redoes. Control values and editor text aren't part
   of this history; the editor has its own undo.
@@ -34,7 +36,39 @@ cargo run --release -- [project-dir]   # defaults to the current directory
   view. Click the resolution button in the toolbar to cycle through resolutions.
 - **Control bar:** cards wrap onto up to two rows; scroll over the bar for the rest. The
   **controls: 2 rows / 1 row** toggle in the toolbar keeps it to one row, and **▴ hide** at its
-  top right folds it to a slim strip (click **▸ controls** to bring it back).
+  top right folds it to a slim strip (click **▾ controls** to bring it back).
+
+## Layout: collapsing sidebars and maximizing panes
+
+The window has a primary sidebar on the left (the **Library**, **MIDI** or **PERFORM** panel),
+the panes in the middle (the **graph**, the **viewer pane** a node's PANE button opens, and the
+**code editor**), and a bottom panel (the **timeline** drawer of a take). The code editor is
+also the secondary sidebar on the right.
+
+- **Collapse a sidebar:** click its **hide** toggle (**◂ hide** at the top of the left sidebar,
+  **▸ hide** in the editor's header, **▾ hide** in the timeline's header, **▴ hide** on the
+  control bar). It folds to a slim strip with an arrow and its name; click the strip to bring
+  it back. Which sidebars are collapsed is remembered between runs (in
+  `%APPDATA%/feedback/settings.json`).
+- **Maximize a pane:** the maximize icon at the top right of the graph, the viewer pane or the
+  editor makes that pane fill the whole pane area. The restore icon in the same place puts the
+  layout back exactly as it was: same widths, same sidebars. Maximizing isn't remembered
+  between runs. The control bar and the timeline stay where they are; fold them separately.
+  Panes hidden behind a maximized one aren't rendered, so maximizing the viewer also saves
+  the GPU work of the graph's previews.
+- **Shortcuts** (as in VS Code):
+
+  | Keys | Does |
+  | --- | --- |
+  | **Ctrl+B** | Collapse or expand the primary (left) sidebar. With no panel open, opens the library. |
+  | **Ctrl+Alt+B** | Collapse or expand the secondary (right) sidebar, the code editor. |
+  | **Ctrl+J** | Collapse or expand the bottom panel (the timeline); with none open, opens the last take's. |
+  | **Ctrl+K Ctrl+M** | Maximize the pane you last clicked in, or restore the layout. |
+  | **Ctrl+Shift+M** | The same as Ctrl+K Ctrl+M, in one keystroke. |
+
+  Ctrl+K Ctrl+M is VS Code's "maximize editor group". A sidebar shortcut pressed while a pane
+  is maximized restores the layout and shows that sidebar. The toolbar's Library, MIDI and
+  PERFORM buttons also bring a collapsed sidebar back.
 
 ## Controls (shared uniforms)
 

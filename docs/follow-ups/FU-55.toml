@@ -1,0 +1,7 @@
+id = 55
+title = "Keep the editor and viewer pane widths with the layout"
+phase = "12"
+priority = "low"
+why = """Collapsed sidebars are remembered between runs (ADR-73), but the widths you drag the editor and viewer pane to reset to 520 px and 480 px each time."""
+details = """Add `editor_width` and `pane_width` to `settings::Layout` and save them when a resize drag ends (not on every move). Clamp them to the window on load so a run on a smaller screen doesn't start with panels wider than the window."""
+status = "open"
