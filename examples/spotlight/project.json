@@ -1,0 +1,247 @@
+{
+  "nodes": [
+    {
+      "id": 0,
+      "name": "mask1",
+      "pos": [
+        40.0,
+        60.0
+      ],
+      "inputs": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\mask1.glsl"
+    },
+    {
+      "id": 1,
+      "name": "cam1",
+      "pos": [
+        40.0,
+        300.0
+      ],
+      "inputs": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\cam1.glsl"
+    },
+    {
+      "id": 2,
+      "name": "beams1",
+      "pos": [
+        320.0,
+        60.0
+      ],
+      "inputs": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\beams1.glsl"
+    },
+    {
+      "id": 3,
+      "name": "echo1",
+      "pos": [
+        320.0,
+        300.0
+      ],
+      "inputs": [
+        0,
+        3,
+        null,
+        null
+      ],
+      "shader": "shaders\\echo1.glsl"
+    },
+    {
+      "id": 4,
+      "name": "back1",
+      "pos": [
+        600.0,
+        60.0
+      ],
+      "inputs": [
+        2,
+        3,
+        null,
+        null
+      ],
+      "shader": "shaders\\back1.glsl"
+    },
+    {
+      "id": 5,
+      "name": "comp1",
+      "pos": [
+        880.0,
+        60.0
+      ],
+      "inputs": [
+        4,
+        1,
+        0,
+        null
+      ],
+      "shader": "shaders\\comp1.glsl"
+    }
+  ],
+  "next_id": 8,
+  "resolution": [
+    1280,
+    720
+  ],
+  "params": [
+    {
+      "id": 0,
+      "name": "aim",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          2
+        ]
+      },
+      "mods": [
+        {
+          "source": 6,
+          "depth": 1.0,
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "name": "size",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          2
+        ]
+      },
+      "mods": [
+        {
+          "source": 7,
+          "depth": 2.5,
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "echo",
+      "kind": "Knob",
+      "value": [
+        0.93,
+        0.0
+      ],
+      "default": [
+        0.93,
+        0.0
+      ],
+      "min": 0.6,
+      "max": 0.99,
+      "scope": {
+        "Nodes": [
+          3
+        ]
+      },
+      "mods": []
+    }
+  ],
+  "next_param_id": 3,
+  "modulators": [
+    {
+      "id": 6,
+      "name": "where",
+      "pos": [
+        320.0,
+        540.0
+      ],
+      "kind": {
+        "Probe": {
+          "node": 0,
+          "feature": {
+            "Output": 1
+          },
+          "smoothing": 0.85,
+          "range": [
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    },
+    {
+      "id": 7,
+      "name": "how much",
+      "pos": [
+        600.0,
+        540.0
+      ],
+      "kind": {
+        "Probe": {
+          "node": 0,
+          "feature": {
+            "Output": 0
+          },
+          "smoothing": 0.85,
+          "range": [
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    }
+  ],
+  "tempo": {
+    "bpm": 96.0,
+    "beats_per_bar": 4
+  },
+  "link": false,
+  "audio_nodes": [],
+  "perform": {
+    "takes": [],
+    "scenes": [],
+    "quantize": "Bar",
+    "arrangement": {
+      "slots": []
+    },
+    "cues": {}
+  },
+  "midi": {
+    "mappings": [],
+    "next_id": 0,
+    "clock_out": [],
+    "disabled_inputs": []
+  },
+  "snapshots": []
+}

@@ -21,6 +21,7 @@ mod tweak;
 mod settings;
 mod shader_export;
 mod shaders;
+mod segment;
 mod video;
 
 use gpui_kit::component::{Theme, ThemeMode};

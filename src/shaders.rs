@@ -33,6 +33,8 @@ layout(set = 0, binding = 7) uniform texture2D feedback_audio;
 #define iAudio sampler2D(feedback_audio, feedback_sampler)
 layout(set = 0, binding = 8) uniform texture2D feedback_video;
 #define iVideo sampler2D(feedback_video, feedback_sampler)
+layout(set = 0, binding = 9) uniform texture2D feedback_mask;
+#define iMask sampler2D(feedback_mask, feedback_sampler)
 "#;
 
 const EPILOGUE: &str = r#"

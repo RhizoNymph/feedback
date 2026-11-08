@@ -1,0 +1,7 @@
+id = 47
+title = "One worker for all segment nodes; change prompts without reloading"
+phase = "13"
+priority = "low"
+why = """Each (source, prompts) pair starts its own worker process with its own copy of the models (about 400 MB VRAM, 5–15 s to load), and editing the @segment line restarts it (ADR-71). Two segment nodes with different prompts on a 4 GB GPU is tight."""
+details = """Keep one worker per pipeline and multiplex sessions over it, with a session id in each message. Send PROMPTS to a running session instead of restarting it; the worker already handles PROMPTS mid-stream. Batch frames from several sources through one YOLOE call."""
+status = "open"

@@ -1,0 +1,14 @@
+id = 44
+title = "EdgeTAM tracker between detector passes (the design's 60 fps path), via TensorRT"
+phase = "13"
+priority = "medium"
+why = """The design runs a cheap per-frame tracker so masks hold 60 fps while the detector runs at 5–20 Hz. In eager PyTorch on the RTX 3050 Ti (on battery, 17 W cap), EdgeTAM measured about 200 ms for the RepViT backbone at 1024 px (most of it unfused BatchNorm and elementwise kernels) plus about 120 ms per object for memory attention and decoding (SDPA fell back to slow kernels), against about 45 ms a frame for YOLOE with masks (ADR-71). Re-measure on mains power first."""
+details = """Export EdgeTAM's image encoder, memory attention and decoder to TensorRT FP16 (or ONNX Runtime with the TensorRT EP) at 512–768 px, batching objects through one memory-attention call.
+
+Write a streaming tracker on SAM2Base.track_step (the edgetam-dimos package only has an offline video predictor):
+- one memory bank per object: a seed condition frame plus the last 6 frames;
+- re-seed from detector masks when IoU drifts below about 0.7;
+- detector reconciliation as in the design: Hungarian assignment, a miss counter and `user_locked`.
+
+Run the detector every Nth frame on a second CUDA stream. Aim for under 16 ms at 4 objects."""
+status = "open"

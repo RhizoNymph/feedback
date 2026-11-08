@@ -33,6 +33,9 @@ pub fn shadertoy(name: &str, source: &str, params: &[&Param], bpm: f64, beats_pe
     if source.contains("iAudio") {
         out.push_str("// iAudio: put a Shadertoy audio input (Music/Microphone) on iChannel3.\n#define iAudio iChannel3\n");
     }
+    if source.contains("iMask") {
+        out.push_str("// iMask: put a mask (e.g. a Buffer) on iChannel3; r is coverage.\n#define iMask iChannel3\n");
+    }
     if source.contains("iVideo") {
         out.push_str("// iVideo: put a Shadertoy Webcam or Video input on iChannel2.\n#define iVideo iChannel2\n#define iVideoResolution iChannelResolution[2].xy\n");
     }
@@ -52,6 +55,10 @@ pub fn isf(name: &str, description: &str, source: &str, params: &[&Param], bpm: 
             inputs.push(format!("{{ \"NAME\": \"{input}\", \"TYPE\": \"image\" }}"));
             defines.push_str(&format!("#define iChannel{i} {input}\n"));
         }
+    }
+    if source.contains("iMask") {
+        inputs.push("{ \"NAME\": \"maskImage\", \"TYPE\": \"image\" }".to_string());
+        defines.push_str("#define iMask maskImage\n");
     }
     if source.contains("iVideo") {
         inputs.push("{ \"NAME\": \"videoImage\", \"TYPE\": \"image\" }".to_string());
@@ -95,7 +102,7 @@ pub fn isf(name: &str, description: &str, source: &str, params: &[&Param], bpm: 
     out.push_str(&transport_defines(bpm, beats_per_bar, "TIME"));
     out.push_str(&defines);
     // ISF reads images through IMG_NORM_PIXEL; channels are only ever passed to texture().
-    if source.contains("iChannel") || source.contains("iVideo") {
+    if source.contains("iChannel") || source.contains("iVideo") || source.contains("iMask") {
         out.push_str("#define texture(img, uv) IMG_NORM_PIXEL(img, uv)\n");
     }
     out.push('\n');

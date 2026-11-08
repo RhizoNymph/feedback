@@ -1,0 +1,9 @@
+id = 48
+title = "Relational prompts and per-instance data for scripts"
+phase = "13"
+priority = "low"
+why = """Two gaps (ADR-71):
+- The design's relational prompt, 'woman with blonde hair's face' (detect both, keep faces overlapping a woman mask by more than 80%), isn't supported.
+- Scripts only see what a shader's mainOutputs computes from iMask (coverage, centre, top), not the instance list (ids, prompts, scores) the worker already sends."""
+details = """Parse `A's B` in the @segment line into two prompts plus an overlap filter in the registry. Expose the instance list to scripts, for example as per-instance probes or a probe feature 'count of prompt N'."""
+status = "open"

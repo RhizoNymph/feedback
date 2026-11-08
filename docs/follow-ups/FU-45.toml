@@ -1,0 +1,11 @@
+id = 45
+title = "Remote segmentation pipeline (frames to a GPU server)"
+phase = "13"
+priority = "medium"
+why = """The design's Target B (SAM 3.1 detector + EdgeTAM on an RTX 3090) and running heavy models off the laptop both need a remote pipeline; segment::Kind has room for it (ADR-71)."""
+details = """Add `Kind::Remote { addr }` with its own `run`:
+- **Transport.** JPEG or H.264 frames over TCP or WebSocket, with masks back as run-length or PNG planes tagged with the frame seq. Keep the local protocol's message shapes, so the same worker can sit behind a small server (`segment/serve.py`).
+- **Pairing.** The hub already pairs masks with recent frames; widen RECENT for round-trip latency.
+- **Choosing a pipeline.** A settings entry (server address, local/remote), with the status line naming the pipeline.
+- **Server side.** SAM 3.1 detector split into TensorRT engines (DART-style), prompts batched through the decoder, and an EdgeTAM tracker (FU-44)."""
+status = "open"

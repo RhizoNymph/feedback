@@ -1,0 +1,35 @@
+id = 71
+title = "Segmentation: a `// @segment` line gives a video node `iMask`, made by a swappable pipeline (local first)"
+status = "accepted"
+date = "2026-11-08"
+phase = "13"
+context = """Wanted: a node that finds things in video by text prompt ("person", "red car") and produces a mask that composites, shaders and scripts can use, so an effect applies only where the model found something. The work should run in a pipeline that can be local (this machine's GPU) or remote (frames shipped to a GPU server), with remote coming later. The design doc proposed a slow detector (YOLOE-26 on the laptop, SAM 3.1 on a 3090) plus a per-frame EdgeTAM tracker and an instance registry. Its first open question was whether EdgeTAM can hold the frame rate on the laptop's RTX 3050 Ti (4 GB)."""
+decision = """**Shader side.** A node with a `// @video <source>` line and a `// @segment person; red car` line gets `iMask` (binding 9), in the same orientation as `iVideo`:
+- `r` is coverage (soft edges);
+- `g` is the instance (`int(g*255+.5)`, stable while tracked);
+- `b` is the prompt (1.. in written order).
+
+The node is shown the video frame its newest mask was made from, so `iVideo` and `iMask` stay in step: video runs at the mask rate, a frame or two late. If the pipeline stalls for over 0.5 s, the node falls back to live video, and drops the mask if the pipeline failed.
+
+**Presets.** Library → Segment has Segment Mask, Segment Cutout and Segment Preview: one body with `VIEW` 0..3, where 3 is the aligned plain video. Their `mainOutputs` give amount, x, y and top for probes and scripts. Composite → Masked Blend applies a blend only inside (or outside) a mask.
+
+**Pipelines (src/segment).** `Kind` enumerates the pipelines; each has a `run(spec, io)` that takes frames from `Io::next_frame` and calls `Io::publish` with masks tagged with the frame's `seq`. The hub keys sessions by (video source, prompts, kind), starts them on demand, pairs masks with recent frames and stops them 10 s after the last use. `Kind::current()` is `Local` for now; Remote becomes another variant with its own `run`.
+
+**Local pipeline.**
+- A Python worker (segment/worker.py, embedded in the binary and written to %LOCALAPPDATA%\\feedback\\segment) runs in a venv made by segment/setup.ps1. It talks length-prefixed messages over stdin/stdout.
+- Frames are box-filtered to at most 960 wide and sent as RGB, with two in flight; the worker skips stale frames.
+- YOLOE-26s-seg (Ultralytics) finds every instance of the prompts in the newest frame at 480 px. Masks are scaled straight from the model's resolution to half the sent size.
+- A registry keeps slots stable by greedy mask-IoU matching (same prompt, IoU ≥ 0.3). It holds an instance through 2 missed frames and caps at 8 instances.
+- A leading colour word ("red car") is also checked against the mean colour in the mask, since YOLOE's text match often ignores it.
+- The worker reads stdin only after its models load: on Windows, a thread blocked reading a pipe stalled `import torch`. The app waits for its "ready" message before sending anything.
+
+**Why no EdgeTAM yet.** Measured on the 3050 Ti (on battery, capped at 17 W), EdgeTAM in eager PyTorch took about 200 ms for the backbone plus 120 ms per object each frame. YOLOE-26s with masks took about 45 ms a frame end to end (about 22 masks/s), so the detector alone is the faster path here. EdgeTAM goes in as the tracker stage when it's fast enough (FU-44)."""
+alternatives = [
+  "The doc's detector+EdgeTAM split as specified: the tracker is the slow part on this GPU in PyTorch, the opposite of the plan's assumption; kept as FU-44 behind TensorRT.",
+  "In-process inference from Rust (ONNX Runtime/TensorRT through `ort`): no Python, but YOLOE's text-prompt re-parameterisation, SAM-family memory banks and model updates all live in PyTorch code; a worker process also crashes alone and is the same shape a remote pipeline needs.",
+  "A dedicated segmentation node type: like ADR-70, a comment line keeps it code (copyable, saved to the library, undoable) and combinable with effects in the same shader.",
+  "Live video with the latest (older) mask: smoother picture but the mask trails anything moving; aligned frames were chosen since masks are for compositing.",
+]
+consequences = """Needs a one-time setup (Python, about 3 GB with CUDA PyTorch) and an NVIDIA GPU for useful speed; until then segment nodes say how to set it up. YOLOE is AGPL-3.0 (Ultralytics): fine with this GPL-3.0 project and as a separate process, but worth revisiting before any non-GPL use. Each session is its own worker with its own models (about 400 MB of VRAM), and changing prompts restarts it (FU-47). There are no click or scribble refinements yet (FU-46)."""
+overruled = false
+overrule_notes = ""

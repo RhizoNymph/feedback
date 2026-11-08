@@ -32,6 +32,8 @@ const PARAMS_BINDING: u32 = 6;
 const AUDIO_BINDING: u32 = 7;
 /// Must match `feedback_video` in the shader prelude.
 const VIDEO_BINDING: u32 = 8;
+/// Must match `feedback_mask` in the shader prelude.
+const MASK_BINDING: u32 = 9;
 pub const AUDIO_TEXTURE_WIDTH: u32 = 512;
 
 #[derive(Clone)]
@@ -132,6 +134,8 @@ pub struct Frame {
     pub work_ms: f32,
     /// For nodes with a `// @video` source: what it's showing, or why it isn't.
     pub video_status: HashMap<NodeId, Result<String, String>>,
+    /// For nodes with a `// @segment` line: what the pipeline is finding, or why it isn't.
+    pub segment_status: HashMap<NodeId, Result<String, String>>,
 }
 
 /// Timing for one rendered frame.
@@ -189,6 +193,10 @@ struct NodeGpu {
     video_spec: Option<crate::video::Spec>,
     /// The last uploaded `iVideo` frame: texture, size and the source's frame number.
     video: Option<(wgpu::Texture, wgpu::TextureView, [u32; 2], u64)>,
+    /// From the source's `// @segment` line (only used with a `// @video` line).
+    segment_spec: Option<crate::segment::Spec>,
+    /// The last uploaded `iMask`, like `video`.
+    mask: Option<(wgpu::Texture, wgpu::TextureView, [u32; 2], u64)>,
 }
 
 /// A BGRA8 texture plus the staging buffer it is copied into for readback. Live targets
@@ -283,6 +291,9 @@ struct Renderer {
     video: std::cell::RefCell<crate::video::Hub>,
     /// Filled while encoding nodes, handed out with the frame.
     video_status: std::cell::RefCell<HashMap<NodeId, Result<String, String>>>,
+    /// Segmentations feeding `iMask`.
+    segment: std::cell::RefCell<crate::segment::Hub>,
+    segment_status: std::cell::RefCell<HashMap<NodeId, Result<String, String>>>,
     previews: HashMap<NodeId, Target>,
     views: HashMap<ViewSlot, Target>,
     in_flight: Option<InFlight>,
@@ -357,6 +368,7 @@ impl Renderer {
         node_entries.extend((0..MAX_INPUTS as u32).map(|i| texture_entry(2 + i)));
         node_entries.push(texture_entry(AUDIO_BINDING));
         node_entries.push(texture_entry(VIDEO_BINDING));
+        node_entries.push(texture_entry(MASK_BINDING));
         node_entries.push(wgpu::BindGroupLayoutEntry {
             binding: PARAMS_BINDING,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -473,6 +485,8 @@ impl Renderer {
             nodes: HashMap::new(),
             video: Default::default(),
             video_status: Default::default(),
+            segment: Default::default(),
+            segment_status: Default::default(),
             previews: HashMap::new(),
             views: HashMap::new(),
             in_flight: None,
@@ -546,7 +560,9 @@ impl Renderer {
             frame.mod_outputs = mod_outputs;
             frame.probe_levels = self.probes.levels.clone();
             frame.video_status = std::mem::take(&mut *self.video_status.borrow_mut());
+            frame.segment_status = std::mem::take(&mut *self.segment_status.borrow_mut());
             self.video.borrow_mut().tidy();
+            self.segment.borrow_mut().tidy();
             frame.work_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
             self.update_throttle(frame.work_ms, frame_budget);
 
@@ -626,6 +642,8 @@ impl Renderer {
                         outputs: None,
                         video_spec: None,
                         video: None,
+                        segment_spec: None,
+                        mask: None,
                     };
                     nodes.insert(desc.id, node);
                 }
@@ -650,6 +668,11 @@ impl Renderer {
                 if spec != node.video_spec {
                     node.video = None;
                     node.video_spec = spec;
+                }
+                let segment = crate::segment::Spec::parse(&desc.source);
+                if segment != node.segment_spec {
+                    node.mask = None;
+                    node.segment_spec = segment;
                 }
                 compiled.push((
                     desc.id,
@@ -867,6 +890,10 @@ impl Renderer {
                 resource: wgpu::BindingResource::TextureView(node.video.as_ref().map_or(&self.black, |v| &v.1)),
             });
             entries.push(wgpu::BindGroupEntry {
+                binding: MASK_BINDING,
+                resource: wgpu::BindingResource::TextureView(node.mask.as_ref().map_or(&self.black, |v| &v.1)),
+            });
+            entries.push(wgpu::BindGroupEntry {
                 binding: PARAMS_BINDING,
                 resource: node.param_buffer.as_entire_binding(),
             });
@@ -925,41 +952,39 @@ impl Renderer {
         rendered
     }
 
-    /// Uploads the newest frame from a node's `// @video` source, if it has a new one.
+    /// Uploads the newest frame from a node's `// @video` source, if it has a new one. With a
+    /// `// @segment` line too, the frame goes to the segmentation and the node shows the
+    /// frame its newest mask was made from, so `iVideo` and `iMask` stay in step.
     fn update_video(&self, id: NodeId, node: &mut NodeGpu) {
         let Some(spec) = &node.video_spec else { return };
         let (frame, status) = self.video.borrow_mut().latest(spec);
         if let Some(status) = status {
             self.video_status.borrow_mut().insert(id, status);
         }
-        let Some(f) = frame else { return };
-        if node.video.as_ref().is_some_and(|v| v.3 == f.seq) {
-            return;
+        let mut show = frame.clone();
+        if let Some(segment) = &node.segment_spec {
+            let key = crate::segment::Key { video: spec.clone(), spec: segment.clone(), kind: crate::segment::Kind::current() };
+            let (aligned, status) = self.segment.borrow_mut().update(&key, frame.as_ref());
+            let failed = matches!(status, Some(Err(_)));
+            if let Some(status) = status {
+                self.segment_status.borrow_mut().insert(id, status);
+            }
+            match aligned {
+                // A live pipeline: show its mask with the frame it came from. One that has
+                // stalled or failed falls back to live video (and no mask once failed).
+                Some(a) if !failed && a.at.elapsed() < std::time::Duration::from_millis(500) => {
+                    if a.video.is_some() {
+                        show = a.video.clone();
+                    }
+                    let m = &a.mask;
+                    upload_rgba8(&self.device, &self.queue, &mut node.mask, wgpu::TextureFormat::Rgba8Unorm, m.width, m.height, &m.rgba, m.seq);
+                }
+                _ if failed => node.mask = None,
+                _ => {}
+            }
         }
-        let size = [f.width, f.height];
-        if node.video.as_ref().is_none_or(|v| v.2 != size) {
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("video"),
-                size: wgpu::Extent3d { width: f.width, height: f.height, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                // Not sRGB: like node textures, values go to the screen as they are.
-                format: wgpu::TextureFormat::Bgra8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&Default::default());
-            node.video = Some((texture, view, size, 0));
-        }
-        let video = node.video.as_mut().unwrap();
-        self.queue.write_texture(
-            video.0.as_image_copy(),
-            &f.bgra,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(f.width * 4), rows_per_image: None },
-            wgpu::Extent3d { width: f.width, height: f.height, depth_or_array_layers: 1 },
-        );
-        video.3 = f.seq;
+        let Some(f) = show else { return };
+        upload_rgba8(&self.device, &self.queue, &mut node.video, wgpu::TextureFormat::Bgra8Unorm, f.width, f.height, &f.bgra, f.seq);
     }
 
     fn write_audio(&self, bytes: &[u8]) {
@@ -1066,6 +1091,7 @@ impl Renderer {
             probe_levels: HashMap::new(),
             work_ms: 0.0,
             video_status: HashMap::new(),
+            segment_status: HashMap::new(),
         }
     }
 
@@ -1160,6 +1186,49 @@ fn ensure_target_fmt<'a, K>(
 }
 
 /// A render target of `format` with two staging buffers for readback.
+/// Uploads a 4-byte-per-pixel frame (video BGRA, masks RGBA) into `slot` (texture, view,
+/// size, frame number), making the texture when the size changes and skipping a frame it
+/// already holds.
+#[allow(clippy::too_many_arguments)]
+fn upload_rgba8(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    slot: &mut Option<(wgpu::Texture, wgpu::TextureView, [u32; 2], u64)>,
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+    data: &[u8],
+    seq: u64,
+) {
+    if slot.as_ref().is_some_and(|v| v.3 == seq) {
+        return;
+    }
+    let size = [width, height];
+    if slot.as_ref().is_none_or(|v| v.2 != size) {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("video"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            // Not sRGB: like node textures, values go to the screen as they are.
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        *slot = Some((texture, view, size, 0));
+    }
+    let v = slot.as_mut().unwrap();
+    queue.write_texture(
+        v.0.as_image_copy(),
+        data,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None },
+        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+    );
+    v.3 = seq;
+}
+
 fn new_target(device: &wgpu::Device, size: [u32; 2], format: wgpu::TextureFormat) -> Target {
     let bpp = format.block_copy_size(None).unwrap_or(4);
     let texture = device.create_texture(&wgpu::TextureDescriptor {

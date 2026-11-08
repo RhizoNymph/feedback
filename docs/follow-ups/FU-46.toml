@@ -1,0 +1,7 @@
+id = 46
+title = "Click and scribble refinement per instance (user_locked)"
+phase = "13"
+priority = "medium"
+why = """The design lets a click select an instance and add positive or negative points to it alone, a shaded area become points or a mask prompt, and a corrected instance be locked against the detector. The local pipeline has none of this yet (ADR-71): an instance is only what YOLOE finds."""
+details = """Clicks on a segment node's preview map to video coordinates and go to the pipeline as messages. The instance is chosen by which mask contains the click; a click outside every mask starts a new instance. This needs a promptable segmenter, such as the EdgeTAM/SAM decoder (FU-44) or YOLOE visual prompts (SAVPE, for 'more like this'). A negative click prunes an instance by retiring its ID."""
+status = "open"

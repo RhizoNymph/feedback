@@ -9,6 +9,8 @@ use crate::video::{self, Spec};
 pub(super) struct VideoUi {
     /// The last status per node, from the renderer.
     pub status: HashMap<NodeId, Result<String, String>>,
+    /// The same for nodes with a `// @segment` line: what the pipeline finds.
+    pub segment_status: HashMap<NodeId, Result<String, String>>,
     /// Sources found by the last scan; `None` until scanned.
     pub sources: Option<Vec<(String, Spec)>>,
     pub scanning: bool,
@@ -77,6 +79,28 @@ impl FeedbackApp {
             });
         })
         .detach();
+    }
+
+    /// For nodes that also segment: the prompts and what the pipeline is finding.
+    fn render_segment_line(&self, id: NodeId, source: &str) -> Option<AnyElement> {
+        let spec = crate::segment::Spec::parse(source)?;
+        let (text, failed) = match self.video.segment_status.get(&id) {
+            Some(Ok(s)) => (s.clone(), false),
+            Some(Err(e)) => (e.clone(), true),
+            None => ("starting…".to_string(), false),
+        };
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .gap_1()
+                .text_xs()
+                .child(div().text_color(rgb(colors::MUTED)).child("segment:"))
+                .child(div().font_family("Consolas").child(spec.text()))
+                .child(div().text_color(rgb(colors::MUTED)).child(format!("({})", crate::segment::Kind::current().name())))
+                .child(div().flex_1().min_w_0().truncate().text_color(rgb(if failed { colors::ERROR } else { colors::MUTED })).child(text))
+                .into_any_element(),
+        )
     }
 
     pub(super) fn render_video_row(&self, id: NodeId, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -172,6 +196,7 @@ impl FeedbackApp {
                         .text_color(rgb(if failed { colors::ERROR } else { colors::MUTED }))
                         .child(text),
                 )
+                .children(self.render_segment_line(id, &node.source))
                 .children(menu)
                 .into_any_element(),
         )

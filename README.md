@@ -425,6 +425,42 @@ side for probes), **Slit Scan** and **Chroma Key**.
     script picks one of six looks every 16th and each cut plays a note.
   - `remote-mix`: camera, NDI and Spout as three tracks, crossfaded by a VJ script.
 
+## Segmentation
+
+A video node can also find things in its picture by name. Add a `// @segment` line under
+the `// @video` line and the node gets `iMask`, a mask of every instance of those prompts,
+in step with `iVideo` (the node shows the frame each mask was made from):
+
+```glsl
+// @video camera
+// @segment person; red cup      prompts separated by ; or ,
+// iMask.r  coverage, 0..1 with soft edges
+// iMask.g  which instance: int(g * 255.0 + 0.5), 1.., stable while it's tracked
+// iMask.b  which prompt:   int(b * 255.0 + 0.5), 1.. in the order written
+```
+
+- Library → **Segment**:
+  - **Segment Mask** is white where something was found; wire it into a composite's mask
+    input.
+  - **Segment Cutout** keeps only the found parts.
+  - **Segment Preview** tints and outlines each instance.
+  - All three report amount, x, y and top as outputs for probes and scripts.
+- **Composite → Masked Blend** blends iChannel1 over iChannel0 only where iChannel2 (the
+  mask) is bright, or only outside it with `INVERT`.
+- **One-time setup:** the local pipeline runs in Python on your NVIDIA GPU. Run
+  `segment\setup.ps1` (about 3 GB). Until then the node's row says it isn't set up. Models
+  download the first time a node segments.
+- **What the row shows:** the prompts, what's found (`person ×2`), masks per second and the
+  pipeline.
+- **How it finds things:** YOLOE-26 finds the instances (open vocabulary). A leading colour
+  word ("red car") is also checked against the colour inside each mask. Instances keep their
+  number from frame to frame by overlap, and up to 8 are tracked.
+- **Changing prompts:** editing the line restarts the pipeline (a few seconds).
+- **Coming later:** remote pipelines that ship the work to a GPU server, and click
+  refinement (ADR-71, FU-44 to FU-48).
+- **Example:** `spotlight` cuts you out of the camera and puts you in front of two lamps that
+  follow you and widen as you come closer, with an echo of your outline behind you.
+
 ## Live output and shader export
 
 - **OUT** on a node header opens an output window showing that node. It goes fullscreen on

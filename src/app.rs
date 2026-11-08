@@ -489,6 +489,10 @@ impl FeedbackApp {
             self.video.status = frame.video_status;
             cx.notify();
         }
+        if frame.segment_status != self.video.segment_status {
+            self.video.segment_status = frame.segment_status;
+            cx.notify();
+        }
         if let Some(engine) = &self.audio.engine {
             let peers = engine.stats.link_peers.load(std::sync::atomic::Ordering::Relaxed);
             self.link_peers = (peers != u64::MAX).then_some(peers);

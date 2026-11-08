@@ -964,6 +964,8 @@ const PAINTER: &str = include_str!("../examples/time-painter/scripts/painter.gls
 const CUTUP: &str = include_str!("../examples/tape-loop/shaders/cutup1.glsl");
 const EDITOR: &str = include_str!("../examples/tape-loop/scripts/editor.glsl");
 const VJ: &str = include_str!("../examples/remote-mix/scripts/vj.glsl");
+const BEAMS: &str = include_str!("../examples/spotlight/shaders/beams1.glsl");
+const ECHO: &str = include_str!("../examples/spotlight/shaders/echo1.glsl");
 
 /// A built-in library preset's source.
 fn preset(name: &str) -> String {
@@ -1186,6 +1188,53 @@ pub fn remote_mix() -> Graph {
     g
 }
 
+/// A Segment preset, mirrored, showing `view` (0 mask, 3 the video in step with it).
+fn mirrored_segment(view: &str) -> String {
+    let s = preset("Segment Mask");
+    assert!(s.contains("const float MIRROR = 0.0;") && s.contains("const float VIEW = 0.0;"));
+    s.replace("const float MIRROR = 0.0;", "const float MIRROR = 1.0;").replace("const float VIEW = 0.0;", &format!("const float VIEW = {view};"))
+}
+
+/// Spotlight: you, cut out of the camera by segmentation, in front of a stage you control by
+/// standing in it. Two lamps swing their beams to wherever you are and open up the closer you
+/// come (probes on the mask's centre and coverage), and every move leaves a glowing echo of
+/// your outline behind you. The mask goes to a Masked Blend, which puts the camera only where
+/// you are and the stage everywhere else.
+pub fn spotlight() -> Graph {
+    let mut g = Graph { resolution: [1280, 720], ..Default::default() };
+    g.tempo.bpm = 96.0;
+    let mask = g.add_node("mask", [40.0, 60.0], &mirrored_segment("0.0"));
+    let cam = g.add_node("cam", [40.0, 300.0], &mirrored_segment("3.0"));
+    let beams = g.add_node("beams", [320.0, 60.0], BEAMS);
+    let echo = g.add_node("echo", [320.0, 300.0], ECHO);
+    g.connect(mask, echo, 0);
+    g.connect(echo, echo, 1);
+    let back = g.add_node("back", [600.0, 60.0], &preset("Blend Modes"));
+    g.connect(beams, back, 0);
+    g.connect(echo, back, 1);
+    let comp = g.add_node("comp", [880.0, 60.0], &preset("Masked Blend"));
+    g.connect(back, comp, 0);
+    g.connect(cam, comp, 1);
+    g.connect(mask, comp, 2);
+
+    let aim = param(&mut g, ControlKind::Knob, "aim", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![beams]));
+    let size = param(&mut g, ControlKind::Knob, "size", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![beams]));
+    param(&mut g, ControlKind::Knob, "echo", [0.93, 0.0], [0.6, 0.99], Scope::Nodes(vec![echo]));
+    // The mask's outputs: amount, x, y, top.
+    for (output, name, target, depth, pos) in [(1u8, "where", aim, 1.0, [320.0, 540.0]), (0, "how much", size, 2.5, [600.0, 540.0])] {
+        let id = g.add_modulator(ModKind::new(7), pos);
+        let m = g.modulator_mut(id).unwrap();
+        m.name = name.into();
+        if let ModKind::Probe(p) = &mut m.kind {
+            p.node = Some(mask);
+            p.feature = ProbeFeature::Output(output);
+            p.smoothing = 0.85;
+        }
+        drive(&mut g, id, 0, target, 0, depth);
+    }
+    g
+}
+
 /// A script's outputs over time at 120 BPM: (beat, outputs) every `step` beats.
 fn script_outputs(source: &str, beats: f64, step: f64) -> Vec<(f64, Vec<f32>)> {
     let code = std::sync::Arc::new(crate::script::compile(source).unwrap());
@@ -1349,4 +1398,28 @@ fn write_video_examples() {
     time_painter().save(&examples_dir().join("time-painter")).unwrap();
     tape_loop().save(&examples_dir().join("tape-loop")).unwrap();
     remote_mix().save(&examples_dir().join("remote-mix")).unwrap();
+}
+
+#[test]
+#[ignore]
+fn write_spotlight() {
+    spotlight().save(&examples_dir().join("spotlight")).unwrap();
+}
+
+#[test]
+fn spotlight_segments_the_camera_into_a_masked_blend() {
+    let g = spotlight();
+    compiles(&g);
+    let node = |name: &str| g.nodes.iter().find(|n| n.name == format!("{name}1")).unwrap();
+    for name in ["mask", "cam"] {
+        let src = &node(name).source;
+        assert_eq!(crate::segment::Spec::parse(src).unwrap().prompts, vec!["person"]);
+        assert_eq!(crate::video::Spec::parse(src), Some(crate::video::Spec::Camera(String::new())));
+    }
+    // The composite takes the stage, the camera and the mask, in that order.
+    let comp = node("comp");
+    let ids = |n: &str| Some(node(n).id);
+    assert_eq!(&comp.inputs[..3], &[ids("back"), ids("cam"), ids("mask")]);
+    assert!(comp.source.contains("iChannel2"));
+    assert_eq!(g.modulators.iter().filter(|m| matches!(m.kind, ModKind::Probe(_))).count(), 2);
 }

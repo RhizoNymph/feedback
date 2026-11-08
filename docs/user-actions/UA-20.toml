@@ -1,0 +1,17 @@
+id = 20
+title = "Try segmentation: set up the local pipeline, then the presets and the spotlight example"
+phase = "13"
+blocking = false
+why = """Segmentation was tested on a still photo (people by a bus) through the real worker and the app's pipeline code, never on your camera (I don't look at camera images). Speed was measured on battery with the GPU capped at 17 W, so expect different numbers on mains power."""
+steps = [
+  "Plug in the charger: on battery the RTX 3050 Ti is capped at 17 W and runs much slower.",
+  "Run segment\\setup.ps1 in PowerShell (about 3 GB; %LOCALAPPDATA%\\feedback\\segment\\venv already exists on this machine, so it should finish quickly).",
+  "Rebuild. Library → Segment → Segment Preview. The segment line above the code should go from 'loading…' to 'person ×1, cup ×0 · N masks/s'. Note the masks/s.",
+  "Change the @segment line (e.g. '// @segment person; bottle; red cup') and Ctrl+S; the worker restarts with the new prompts after a few seconds.",
+  "examples/spotlight: walk across the frame. The lamps should follow you and open up as you come closer, with an echo of your outline. If the picture or mask lags your movement, say how much.",
+  "Wire a Segment Mask into the third input (iChannel2) of Composite → Masked Blend, with any two sources on the first two inputs.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""
