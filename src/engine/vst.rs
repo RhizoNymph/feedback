@@ -20,6 +20,10 @@ pub type SharedPlugin = Arc<Mutex<Plugin>>;
 pub fn load(path: &std::path::Path, sample_rate: f32) -> anyhow::Result<SharedPlugin> {
     let mut plugin = vst3_host::simple::load_plugin_with_settings(path, sample_rate as f64, MAX_BLOCK)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
+    // The host only switches on buses a plugin marks "default active"; an instrument that
+    // leaves its MIDI input off would never get notes. Turn the first event input on (plugins
+    // without one just return an error).
+    let _ = plugin.set_bus_active(vst3_host::audio::MediaType::Event, vst3_host::audio::BusDirection::Input, 0, true);
     plugin.start_processing().map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(Arc::new(Mutex::new(plugin)))
 }
@@ -51,7 +55,12 @@ impl Processor for Vst3Processor {
     fn midi(&mut self, msg: [u8; 3], offset: usize) {
         let Some(event) = MidiEvent::from_midi_bytes(&msg) else { return };
         if let Ok(mut p) = self.plugin.try_lock() {
-            let _ = p.send_midi_event_at(event, offset as i32);
+            let sent = p.send_midi_event_at(event, offset as i32);
+            #[cfg(test)]
+            if let Err(e) = &sent {
+                eprintln!("send_midi_event_at: {e:?}");
+            }
+            let _ = sent;
         }
     }
 
@@ -78,7 +87,12 @@ impl Processor for Vst3Processor {
             b.resize(n, 0.0);
         }
         self.buffers.block_size = n;
-        if p.process_audio(&mut self.buffers).is_ok() {
+        let done = p.process_audio(&mut self.buffers);
+        #[cfg(test)]
+        if let Err(e) = &done {
+            eprintln!("process_audio: {e:?}");
+        }
+        if done.is_ok() {
             let [l, r] = out;
             l[..n].copy_from_slice(&self.buffers.outputs[0][..n]);
             r[..n].copy_from_slice(&self.buffers.outputs[1.min(self.buffers.outputs.len() - 1)][..n]);
@@ -92,14 +106,22 @@ mod tests {
 
     /// Loads an installed instrument and plays a note through the processor. Needs plugins:
     /// `VST3_TEST=<path to .vst3> cargo test vst_instrument -- --ignored --nocapture`.
+    /// `VST3_NOTE=36` plays another note; `VST3_PARAMS=1` lists the parameters.
     #[test]
     #[ignore]
     fn vst_instrument_plays() {
         let path = std::env::var("VST3_TEST").expect("set VST3_TEST");
         let t = std::time::Instant::now();
         let plugin = load(std::path::Path::new(&path), 48_000.0).expect("load");
-        println!("loaded {} in {:?}", plugin.lock().unwrap().info().name, t.elapsed());
-        println!("{} parameters", plugin.lock().unwrap().get_parameters().map(|p| p.len()).unwrap_or(0));
+        { let p = plugin.lock().unwrap(); let i = p.info(); println!("loaded {} in {:?}: category {:?}, {} audio in, {} out", i.name, t.elapsed(), i.category, i.audio_inputs, i.audio_outputs); }
+        let params = plugin.lock().unwrap().get_parameters().unwrap_or_default();
+        println!("{} parameters", params.len());
+        if std::env::var_os("VST3_PARAMS").is_some() {
+            for q in &params {
+                println!("  param {} {} = {:.3}", q.id, q.name, q.value);
+            }
+        }
+        println!("audio buses: {:?}", plugin.lock().unwrap().audio_bus_layout());
         let mut proc = Vst3Processor::new(plugin.clone(), 48_000.0);
         let ctx = Ctx { sample_rate: 48_000.0, frames: 441, bpm: 120.0, playing: true, ..Default::default() };
         let (mut l, mut r) = (vec![0.0; 441], vec![0.0; 441]);
@@ -107,7 +129,8 @@ mod tests {
         let mut peak = 0f32;
         for i in 0..200 {
             if i == 2 {
-                proc.midi([0x90, 60, 110], 0);
+                let note = std::env::var("VST3_NOTE").ok().and_then(|n| n.parse().ok()).unwrap_or(60u8);
+                proc.midi([0x90, note, 110], 0);
             }
             proc.process(&ctx, silent, [&mut l, &mut r]);
             peak = l.iter().chain(&r).fold(peak, |m, s| m.max(s.abs()));

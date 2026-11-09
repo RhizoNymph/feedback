@@ -1,0 +1,12 @@
+id = 59
+title = "Tearout Farm (nih-plug) loads but stays silent on a note"
+phase = "13"
+priority = "medium"
+why = """Tearout Farm (C:\\Program Files\\VSTPlugins, com.nih-plug.tearout-plug) is now found by the scan and loads in about 15 ms. It reports Instrument|Synth with no audio input, a stereo output and 207 parameters. In the engine test harness, a note-on (tried notes 36, 48, 60 and 72 at velocity 110, over 9 s) gives all-zero output. process_audio and send_midi_event_at return no error, and its level parameters (sub, body, reverb) are up. Mini V3 plays through the same harness. Switching its MIDI input bus on explicitly made no difference."""
+details = """Things to check next:
+- Whether it needs a moving transport position (ProcessContext projectTimeMusic / continuous samples), since it has burst and duck parameters.
+- Whether it needs a note-off or a note ID, or opening its editor first.
+- Whether it plays in Ableton on this machine.
+
+Probe with `VST3_TEST="C:\\Program Files\\VSTPlugins\\Tearout Farm.vst3" VST3_NOTE=36 VST3_PARAMS=1 cargo test --release vst_instrument -- --ignored --nocapture`."""
+status = "open"

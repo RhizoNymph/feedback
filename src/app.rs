@@ -236,6 +236,7 @@ pub struct FeedbackApp {
     /// Installed VST3 plugins (filled in by a background scan).
     plugin_catalog: Vec<audio_nodes_ui::PluginEntry>,
     library_sections: library_ui::LibrarySections,
+    plugins_scanning: bool,
     push2: crate::push2::Push2Display,
     /// The node the Push 2 display shows: the last one a MIDI control was turned for.
     push_focus: Option<NodeId>,
@@ -400,6 +401,7 @@ impl FeedbackApp {
             audio_settings: None,
             plugin_catalog: Vec::new(),
             library_sections,
+            plugins_scanning: false,
             push2: crate::push2::Push2Display::spawn(),
             push_focus: None,
             export_dialog: None,
@@ -426,14 +428,7 @@ impl FeedbackApp {
         app.listen_for_export_events(cx);
         app.start_midi(midi_rx, cx);
         app.midi.hub.forward_notes(app.audio.notes_queue.clone(), app.audio_sync.notes_ports.clone());
-        cx.spawn(async move |this, cx| {
-            let list = cx.background_executor().spawn(async { audio_nodes_ui::scan_plugins() }).await;
-            let _ = this.update(cx, |this, cx| {
-                this.plugin_catalog = list;
-                cx.notify();
-            });
-        })
-        .detach();
+        app.rescan_plugins(cx);
         app.sync_engine_transport();
         app
     }

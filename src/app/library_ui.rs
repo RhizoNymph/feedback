@@ -125,6 +125,25 @@ impl FeedbackApp {
         cx.notify();
     }
 
+    /// Looks for installed plugins again, off the UI thread (at startup and from the VST3
+    /// section's "rescan").
+    pub(super) fn rescan_plugins(&mut self, cx: &mut Context<Self>) {
+        if self.plugins_scanning {
+            return;
+        }
+        self.plugins_scanning = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let list = cx.background_executor().spawn(async { super::audio_nodes_ui::scan_plugins() }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.plugins_scanning = false;
+                this.plugin_catalog = list;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Reads the user library again (after saving, renaming or deleting something).
     pub(super) fn reload_user_library(&mut self) {
         self.script_library = library::scripts();
@@ -406,8 +425,28 @@ impl FeedbackApp {
                     .on_click(cx.listener(move |this, _, _, cx| this.add_audio_node(kind, cx)))
             }))
             .child(self.library_header("VST3 Plugins", audio_nodes_ui::AUDIO_COLOR, None, cx))
-            .when(open("VST3 Plugins") && self.plugin_catalog.is_empty(), |d| {
-                d.child(div().px_3().text_xs().text_color(rgb(colors::MUTED)).child("scanning…"))
+            .when(open("VST3 Plugins"), |d| {
+                let folders = audio_nodes_ui::vst3_roots().iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
+                d.child(
+                    div()
+                        .px_3()
+                        .pb_1()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(rgb(colors::MUTED))
+                        .child(div().flex_1().child(if self.plugins_scanning {
+                            "scanning…".to_string()
+                        } else {
+                            format!("{} found", self.plugin_catalog.len())
+                        }))
+                        .child(
+                            chip("plugins-rescan".into(), "rescan".into(), false)
+                                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("Looks in {folders} and the CLAP folders")).build(window, cx))
+                                .on_click(cx.listener(|this, _, _, cx| this.rescan_plugins(cx))),
+                        ),
+                )
             })
             .when(open("VST3 Plugins"), |d| {
                 d.children(self.plugin_catalog.iter().enumerate().map(|(i, p)| {

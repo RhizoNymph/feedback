@@ -8,7 +8,7 @@ use crate::graph::{AudioBinding, AudioKind, MidiIn};
 
 use super::*;
 
-/// An installed VST3 plugin, from the startup scan.
+/// An installed VST3 or CLAP plugin, from the plugin scan.
 #[derive(Clone)]
 pub(super) struct PluginEntry {
     pub name: String,
@@ -23,25 +23,9 @@ pub(super) struct PluginEntry {
 /// `.vst3` files and bundles, reading `moduleinfo.json` where a bundle has one. For plugins
 /// without it, instrument-or-effect is guessed from the name and corrected when loaded.
 pub(super) fn scan_plugins() -> Vec<PluginEntry> {
-    let mut roots = vec![std::path::PathBuf::from(r"C:\Program Files\Common Files\VST3")];
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        roots.push(std::path::PathBuf::from(local).join("Programs").join("Common").join("VST3"));
-    }
     let mut found = Vec::new();
-    fn walk(dir: &std::path::Path, depth: usize, found: &mut Vec<std::path::PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
-        for e in entries.flatten() {
-            let path = e.path();
-            let is_vst = path.extension().is_some_and(|x| x.eq_ignore_ascii_case("vst3"));
-            if is_vst {
-                found.push(path);
-            } else if depth < 3 && path.is_dir() {
-                walk(&path, depth + 1, found);
-            }
-        }
-    }
-    for r in &roots {
-        walk(r, 0, &mut found);
+    for r in &vst3_roots() {
+        walk_vst3(r, 0, &mut found);
     }
     let mut list: Vec<PluginEntry> = found
         .into_iter()
@@ -67,6 +51,46 @@ pub(super) fn scan_plugins() -> Vec<PluginEntry> {
     list.sort_by(|a, b| (!a.instrument, a.name.to_lowercase()).cmp(&(!b.instrument, b.name.to_lowercase())));
     list.dedup_by(|a, b| a.path == b.path && a.clap_id == b.clap_id);
     list
+}
+
+/// Where VST3 plugins are looked for: the standard folders, plus the VSTPlugins folders many
+/// installers and DAWs (Ableton's custom folder, Steinberg) use. Only `.vst3` is picked up
+/// there, so the VST2 `.dll`s that usually share those folders are ignored.
+pub(super) fn vst3_roots() -> Vec<std::path::PathBuf> {
+    let mut roots: Vec<std::path::PathBuf> = [
+        r"C:\Program Files\Common Files\VST3",
+        r"C:\Program Files\VSTPlugins",
+        r"C:\Program Files\Steinberg\VSTPlugins",
+    ]
+    .into_iter()
+    .map(std::path::PathBuf::from)
+    .collect();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        roots.push(std::path::PathBuf::from(local).join("Programs").join("Common").join("VST3"));
+    }
+    roots
+}
+
+/// Collects `.vst3` files and bundles under `dir`. A bundle counts only if it has a Windows
+/// binary inside (`Contents/x86_64-win/*.vst3`); an empty or wrapper folder named `.vst3`
+/// (as left by unzipping) is searched into instead of listed.
+fn walk_vst3(dir: &std::path::Path, depth: usize, found: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let path = e.path();
+        let is_vst = path.extension().is_some_and(|x| x.eq_ignore_ascii_case("vst3"));
+        if is_vst && (path.is_file() || has_windows_binary(&path)) {
+            found.push(path);
+        } else if depth < 3 && path.is_dir() {
+            walk_vst3(&path, depth + 1, found);
+        }
+    }
+}
+
+fn has_windows_binary(bundle: &std::path::Path) -> bool {
+    std::fs::read_dir(bundle.join("Contents").join("x86_64-win"))
+        .map(|d| d.flatten().any(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("vst3"))))
+        .unwrap_or(false)
 }
 
 /// CLAP plugins: `.clap` files in the standard folders. CLAP has no metadata files, so each
@@ -865,5 +889,32 @@ mod tests {
         for p in list.iter().take(5) {
             println!("  {} ({}) inst={} {}", p.name, p.vendor, p.instrument, p.path);
         }
+    }
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::walk_vst3;
+
+    #[test]
+    fn bundles_need_a_windows_binary_and_wrappers_are_searched() {
+        let root = std::env::temp_dir().join(format!("feedback-vst-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let real = root.join("Real.vst3/Contents/x86_64-win");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("Real.vst3"), b"").unwrap();
+        std::fs::create_dir_all(root.join("Empty.vst3")).unwrap();
+        // Unzipped as a folder named like a bundle, with the bundle inside.
+        let inner = root.join("Wrapped.zip.vst3/Inner.vst3/Contents/x86_64-win");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("Inner.vst3"), b"").unwrap();
+        std::fs::write(root.join("Single.vst3"), b"").unwrap();
+        std::fs::write(root.join("Old.dll"), b"").unwrap();
+        let mut found = Vec::new();
+        walk_vst3(&root, 0, &mut found);
+        let mut names: Vec<String> = found.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["Inner.vst3", "Real.vst3", "Single.vst3"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

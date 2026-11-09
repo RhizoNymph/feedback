@@ -299,6 +299,10 @@ instruments and effects placed in the graph.
   snapshots can drive it. Add shader nodes to that control's scope and the same value moves the
   picture too.
 - **Plugins:** **VST3 PLUGINS** in the library lists installed VST3 and CLAP plugins.
+  - VST3 plugins are found in `C:\Program Files\Common Files\VST3` (the standard place),
+    `C:\Program Files\VSTPlugins`, `C:\Program Files\Steinberg\VSTPlugins` and
+    `%LOCALAPPDATA%\Programs\Common\VST3`; CLAP in the CLAP folders. **rescan** picks up
+    plugins installed while feedback is running.
   - **Edit** opens the plugin's own window.
   - After you turn a knob in that window, the node shows that parameter; ctrl-click it to make
     it a control. CLAP nodes list their first parameters as `↑` chips instead.

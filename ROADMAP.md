@@ -5,7 +5,7 @@
 > (`phase-1-transport-modulation` to `phase-11-devices`), and `main` holds all of it. What's left:
 > - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-23, each
 >   with a `done` field).
-> - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-58).
+> - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-59).
 > - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-74, each with an
 >   `overruled` field).
 > - **Performance (2026-10-31):** on the RTX 3050 Ti laptop, the heavy benchmark (38 nodes at
