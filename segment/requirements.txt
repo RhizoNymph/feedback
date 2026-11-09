@@ -1,3 +1,5 @@
 # The local segmentation pipeline's Python packages (ADR-71); PyTorch comes from its own
 # CUDA index, see setup.ps1.
 ultralytics>=8.4.200
+# Faces and hands (ADR-75). Brings opencv-contrib-python, the same cv2 as ultralytics'.
+mediapipe>=0.10.20

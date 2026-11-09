@@ -1,0 +1,13 @@
+id = 60
+title = "Faces and hands: profiles, left/right, and speed with many people"
+phase = "13"
+priority = "low"
+why = """The MediaPipe path (ADR-75) finds frontal faces and hands well but has limits:
+- A face in profile is missed. In zidane.jpg the man shouting side-on isn't found.
+- Left and right hands aren't told apart, though MediaPipe reports handedness.
+- Each person searched for hands costs 15-30 ms of CPU."""
+details = """Ideas:
+- **Profiles:** fall back to YOLOE's "head" box, or the top of the person mask, as a rough face when the landmarker misses a person it found before.
+- **`left hand` / `right hand` prompts:** MediaPipe's handedness assumes a mirrored (selfie) picture, so the labels flip unless the camera is mirrored. That should follow the node's mirror setting.
+- **Speed:** a hand box found last frame could be searched with the landmark model alone (no palm detector), much as video mode does for the whole frame."""
+status = "open"

@@ -1,0 +1,15 @@
+id = 24
+title = "Try face and hand segmentation on the camera"
+phase = "13"
+blocking = false
+why = """I checked faces and hands through the worker's wire protocol on the stock bus.jpg and zidane.jpg photos. It found 2 of 2 frontal faces and 3 hands on the bus (the profile face in zidane.jpg is missed), at about 12 masks/s. It wasn't tried on a camera (I don't look at camera images) or in the running app with a moving picture."""
+steps = [
+  "Run segment\setup.ps1 again (it adds mediapipe), or run `%LOCALAPPDATA%\feedback\segment\venv\Scripts\python.exe -m pip install mediapipe`.",
+  "Library → Segment → Segment Preview on the camera, with the line `// @segment face; hand`. Your face should get an oval and each hand a hand-shaped mask, following you smoothly. The row shows the masks per second.",
+  "Hold a hand close to the camera with nothing else in view: it should still be found.",
+  "Open the example `silver-ramp` and point it at a photo of a person.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

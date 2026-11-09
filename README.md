@@ -509,11 +509,20 @@ in step with `iVideo` (the node shows the frame each mask was made from):
 - **How it finds things:** YOLOE-26 finds the instances (open vocabulary). A leading colour
   word ("red car") is also checked against the colour inside each mask. Instances keep their
   number from frame to frame by overlap, and up to 8 are tracked.
+- **Faces and hands:** YOLOE barely knows faces or hands as objects, so the prompts `face`
+  and `hand` (or `faces`, `hands`) go to MediaPipe's face and hand landmarkers instead. A
+  face is its oval (forehead to chin) and a hand is its outline with the fingers. They're
+  found on the whole frame and around each person, so they work at webcam distance and
+  across a room, and mix with other prompts (`face; hand; person`). Faces in profile aren't
+  found (ADR-75).
 - **Changing prompts:** editing the line restarts the pipeline (a few seconds).
 - **Coming later:** remote pipelines that ship the work to a GPU server, and click
   refinement (ADR-71, FU-44 to FU-48).
 - **Example:** `spotlight` cuts you out of the camera and puts you in front of two lamps that
   follow you and widen as you come closer, with an echo of your outline behind you.
+  `silver-ramp` blacks out the people in a picture and washes the rest with a white, silver
+  and blue ramp that glitters in the silver and glows in the blue, keeping faces and hands
+  as they are.
 
 ## Claude pane
 

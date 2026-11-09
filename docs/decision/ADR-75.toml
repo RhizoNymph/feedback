@@ -1,0 +1,37 @@
+id = 75
+title = "Face and hand prompts go to MediaPipe's landmarkers, on the whole frame and on crops around the people YOLOE finds"
+status = "accepted"
+date = "2026-11-09"
+phase = "13"
+context = """`// @segment face` found nothing. YOLOE-26 scores "face" at 0.01-0.06 on faces it plainly sees (and "head" at 0.03-0.06), against 0.84-0.90 for "person" in the same photo and a cut-off of 0.25. The m and l models and a close-up crop did no better. Its training data labels whole people and hardly ever faces, so a face is part of a person to it, not an object. Lowering the cut-off lets in junk without reliably finding faces. Hands were wanted too, and they behave the same way."""
+decision = """**Routing.**
+- The prompts `face`, `faces`, `human face` and `person face` go to MediaPipe's Face Landmarker, and `hand`, `hands` and `human hand` go to its Hand Landmarker. Every other prompt still goes to YOLOE, and they can be mixed (`face; hand; person`).
+- When faces or hands are asked for, YOLOE also looks for "person" (hidden unless it's a prompt too), to know where to look.
+
+**Where the landmarkers look.**
+- MediaPipe's detectors shrink what they're given to 128 px (faces) or 192 px (palms), so a face across the room disappears on the whole frame. Each frame they run on:
+  - the whole frame, in video mode, which tracks from frame to frame. This covers close-ups like a hand in front of a webcam, where there may be no person to find.
+  - crops around the 4 biggest people. For faces, these are two squares at the top of the box, one about as wide as the person and one about a head and a half. For hands, the whole person.
+- Results found twice (overlapping boxes) are kept once.
+- The crops use the people from the frame before, so the landmarkers run on 4 CPU threads while YOLOE runs on the GPU.
+
+**Masks.**
+- A face is its face-oval polygon (forehead to chin, no hair or ears).
+- A hand is the palm polygon plus a stroke along each finger bone, as wide as 0.3 of the palm's length.
+- Both are drawn at twice the size and scaled down for soft edges. They go through the same registry as YOLOE's instances (stable numbers, 8 at most) and come out in `iMask` the same way.
+
+**Setup.**
+- `mediapipe` is in segment/requirements.txt. It brings opencv-contrib-python, which is the same version as ultralytics' opencv-python, so they share cv2.
+- The two models (4 MB and 8 MB) download into the models folder the first time a face or hand prompt is used.
+
+**Measured** on the RTX 3050 Ti laptop with frames from 810x1080 bus.jpg (4 people, 2 faces, 3 hands): about 12 masks/s (85 ms) for `face; hand`, against about 6 (170 ms) with the landmarkers run one after another after YOLOE. 1280x720 zidane.jpg (2 people): about 25 masks/s."""
+alternatives = """- **Lowering YOLOE's cut-off for face prompts.** The scores for real faces (0.01-0.06) overlap noise. Rejected.
+- **OpenCV's YuNet face detector.** It's already installed with no new dependency, but it gives a box and five points, so the mask would be an ellipse. It also has no hand model. Rejected for the landmarkers' real outlines.
+- **MediaPipe on the whole frame only.** It found no faces in either test photo, because they were too small after shrinking. Rejected; the person crops are what make it work beyond webcam distance.
+- **The GPU delegate.** MediaPipe's GPU delegate isn't available on Windows, so the landmarkers run on the CPU (XNNPACK) in threads instead."""
+consequences = """- Faces in profile aren't found: the face landmarker needs a mostly frontal face (FU-60).
+- Each extra person adds roughly 15-30 ms of CPU for hands, so crowds slow the masks down. Only the 4 biggest people are searched.
+- Left and right hands aren't told apart yet (FU-60).
+- The 8-instance limit is shared, so `face; hand; person` on a busy picture can fill up with the highest scores first."""
+overruled = false
+overrule_notes = ""

@@ -1,7 +1,8 @@
-# Sets up the local segmentation pipeline (ADR-71): a Python environment with PyTorch (CUDA)
-# and Ultralytics in %LOCALAPPDATA%\feedback\segment\venv, where the app looks for it.
+# Sets up the local segmentation pipeline (ADR-71): a Python environment with PyTorch (CUDA),
+# Ultralytics and MediaPipe in %LOCALAPPDATA%\feedback\segment\venv, where the app looks for it.
 # Needs Python 3.10+ (python.org) and an NVIDIA GPU for useful speed; about 3 GB of downloads.
-# Models (YOLOE-26, ~30 MB, plus its text encoder) download the first time a node segments.
+# Models (YOLOE-26, ~30 MB, plus its text encoder; MediaPipe's face and hand landmarkers,
+# 12 MB) download the first time a node segments.
 $ErrorActionPreference = "Stop"
 $base = Join-Path $env:LOCALAPPDATA "feedback\segment"
 $venv = Join-Path $base "venv"
