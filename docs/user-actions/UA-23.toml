@@ -1,0 +1,15 @@
+id = 23
+title = "Try the Image node, dropping files on the graph, and the collapsible library"
+phase = "13"
+blocking = false
+why = """I checked these in the app on a copy of the spotlight example with bus.jpg as the picture. The picture showed, the segment mask found the 4 people at 60 fps, a section opened before a restart was still open after it, and expand all opened every section. Dropping a file from Explorer couldn't be tested with synthetic input, and other pictures and formats were not tried."""
+steps = [
+  "Library: every section should start closed. Open a couple, restart feedback on the same project, and check they're still open. Then try ▾ expand all and ▸ collapse all, and scroll: the bar should stay at the top.",
+  "Library → Video → Image, then file… and pick a PNG with transparency: it should show with its transparency kept, fitted inside the frame.",
+  "Drag a JPEG and a video file from Explorer onto the graph: you should get an Image node and a Video File node at the pointer, named after the files. Note whether the graph outline lights up while you drag.",
+  "Open the picture in an editor, change it and save: the node should update within about a second.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

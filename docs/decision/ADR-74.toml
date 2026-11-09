@@ -1,0 +1,27 @@
+id = 74
+title = "Pictures are an `image:` video source; library sections start closed and are remembered per project outside the project file"
+status = "accepted"
+date = "2026-11-08"
+phase = "13"
+context = """Two requests:
+- There was no node that shows a chosen picture file.
+- The library panel had grown long. Its categories should start collapsed, with expand all and collapse all buttons that stay at the top, and the panel should remember which sections were open in each project."""
+decision = """**Pictures.**
+- A picture is another `// @video` source: `image:<path>`, relative to the project like `file:`. It reaches the shader as `iVideo`/`iVideoResolution`, so everything that takes video also takes a picture: the fit and mirror presets, `// @segment` masks, probes, export.
+- The picture is decoded with the `image` crate (PNG, JPEG, BMP, GIF and WebP features added), keeps its alpha and is capped at 4096 px on its long side.
+- It reloads when the file's modified time changes, so you can paint in another program and see it live.
+- It is re-sent once a second as a new frame, so a segmentation pipeline on it keeps producing masks and a live status.
+- Library → Video → **Image** fits the picture inside the frame with transparent bars (`FIT` 2). The editor's **file…** takes videos or pictures and picks `file:` or `image:` by extension.
+- Dropping files from Explorer on the graph adds an Image node per picture and a Video File node per video at the pointer, named after the file.
+
+**Library sections.**
+- Every section is collapsible: Modulators, Scripts, Devices, Audio Nodes (renamed from Audio, which clashed with the shader category of the same name), VST3 Plugins and each shader category. All start closed.
+- The hint line and **▾ expand all / ▸ collapse all** sit in a bar above the scrolling list, so they stay put.
+- The open sections are saved per project folder (canonical path) in `%APPDATA%/feedback/library-sections.json` as soon as they change. They are not in project.json, so opening a section doesn't mark the project as changed, isn't undone by Ctrl+Z, and doesn't wait for Ctrl+S."""
+alternatives = """- **A separate `// @image` directive and `iImage` texture.** This would need another binding, upload path and export mapping for something `iVideo` already carries. It was rejected; the cost is that the uniform is called iVideo even for a still.
+- **Storing the open sections in project.json.** That would tie a view preference to saving and undo, and touch every example project. It was rejected; the cost is that the memory doesn't travel with a copied or moved project folder.
+- **Real sticky headers inside the scroll view.** gpui has no `position: sticky`, so the bar is a separate element above the scroll view."""
+consequences = """- Animated GIFs show their first frame only (FU-58).
+- Moving or renaming a project folder forgets its open sections, which then all start closed again."""
+overruled = false
+overrule_notes = ""

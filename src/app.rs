@@ -235,7 +235,7 @@ pub struct FeedbackApp {
     audio_settings: Option<settings_ui::AudioSettingsDialog>,
     /// Installed VST3 plugins (filled in by a background scan).
     plugin_catalog: Vec<audio_nodes_ui::PluginEntry>,
-    show_plugins: bool,
+    library_sections: library_ui::LibrarySections,
     push2: crate::push2::Push2Display,
     /// The node the Push 2 display shows: the last one a MIDI control was turned for.
     push_focus: Option<NodeId>,
@@ -260,6 +260,7 @@ pub struct FeedbackApp {
 
 impl FeedbackApp {
     pub fn new(project_dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let library_sections = library_ui::LibrarySections::load(&project_dir);
         let (graph, status) = match Graph::load(&project_dir) {
             Ok(g) => (g, None),
             Err(e) if project_dir.join(crate::graph::PROJECT_FILE).exists() => {
@@ -398,7 +399,7 @@ impl FeedbackApp {
             audio_sync: Default::default(),
             audio_settings: None,
             plugin_catalog: Vec::new(),
-            show_plugins: false,
+            library_sections,
             push2: crate::push2::Push2Display::spawn(),
             push_focus: None,
             export_dialog: None,
@@ -1395,6 +1396,8 @@ impl FeedbackApp {
             .h_full()
             .overflow_hidden()
             .bg(rgb(colors::BG))
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.border_2().border_color(rgb(colors::ACCENT)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.drop_files(paths.paths(), window, cx)))
             .children(background.map(|image| {
                 img(image)
                     .absolute()

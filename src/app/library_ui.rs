@@ -29,6 +29,79 @@ const MOD_DESCRIPTIONS: [&str; 9] = [
     "Your own system in a few lines of GLSL: state, knobs, outputs and notes (hit).",
 ];
 
+/// The sections above the shader categories, in panel order.
+const FIXED_SECTIONS: [&str; 5] = ["Modulators", "Scripts", "Devices", "Audio Nodes", "VST3 Plugins"];
+
+/// Which library sections are open. Everything starts closed; what you open is remembered per
+/// project folder in `%APPDATA%/feedback/library-sections.json`, written straight away (so it
+/// doesn't wait for Ctrl+S, mark the project changed, or get undone with the graph).
+#[derive(Default)]
+pub(super) struct LibrarySections {
+    /// Where it's kept, and this project's key in it.
+    file: Option<std::path::PathBuf>,
+    project: String,
+    open: BTreeSet<String>,
+}
+
+impl LibrarySections {
+    pub fn load(project_dir: &std::path::Path) -> Self {
+        Self::load_from(crate::settings::app_file("library-sections.json"), project_dir)
+    }
+
+    fn load_from(file: Option<std::path::PathBuf>, project_dir: &std::path::Path) -> Self {
+        let project = std::fs::canonicalize(project_dir)
+            .unwrap_or_else(|_| project_dir.to_path_buf())
+            .to_string_lossy()
+            .into_owned();
+        let open = file
+            .as_ref()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|s| serde_json::from_str::<HashMap<String, BTreeSet<String>>>(&s).ok())
+            .and_then(|mut all| all.remove(&project))
+            .unwrap_or_default();
+        LibrarySections { file, project, open }
+    }
+
+    pub fn is_open(&self, name: &str) -> bool {
+        self.open.contains(name)
+    }
+
+    pub fn toggle(&mut self, name: &str) {
+        if !self.open.remove(name) {
+            self.open.insert(name.to_string());
+        }
+        self.save();
+    }
+
+    pub fn set_all(&mut self, names: &[String], open: bool) {
+        if open {
+            self.open.extend(names.iter().cloned());
+        } else {
+            self.open.clear();
+        }
+        self.save();
+    }
+
+    /// Rewrites this project's entry, keeping the others'. Failing to save only loses the
+    /// remembered layout, so errors are ignored.
+    fn save(&self) {
+        let Some(file) = &self.file else { return };
+        let mut all: HashMap<String, BTreeSet<String>> =
+            std::fs::read_to_string(file).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        if self.open.is_empty() {
+            all.remove(&self.project);
+        } else {
+            all.insert(self.project.clone(), self.open.clone());
+        }
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&all) {
+            let _ = std::fs::write(file, json);
+        }
+    }
+}
+
 impl FeedbackApp {
     /// Adds a node from a preset in the middle of the view, fed by the selected node and
     /// wired into itself if the preset asks for feedback.
@@ -97,18 +170,28 @@ impl FeedbackApp {
         cx.notify();
     }
 
-    /// A section header in the panel, with "open folder" for the user library's kinds.
-    fn library_header(&self, label: &'static str, color: u32, folder: Option<Kind>, cx: &mut Context<Self>) -> impl IntoElement {
+    /// A section header in the panel: click it to open or close the section. The user
+    /// library's kinds also get "open folder" while open.
+    fn library_header(&self, label: &str, color: u32, folder: Option<Kind>, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.library_sections.is_open(label);
+        let key = label.to_string();
         div()
-            .px_3()
-            .pt_3()
+            .id(SharedString::from(format!("section-{label}")))
+            .mx_1()
+            .px_2()
+            .pt_2()
             .pb_1()
             .flex()
             .items_center()
+            .gap_1()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(colors::NODE)))
             .text_xs()
             .text_color(rgb(color))
-            .child(div().flex_1().child(label))
-            .children(folder.map(|kind| {
+            .child(div().w(px(10.)).text_color(rgb(colors::MUTED)).child(if open { "▾" } else { "▸" }))
+            .child(div().flex_1().child(label.to_uppercase()))
+            .children(folder.filter(|_| open).map(|kind| {
                 chip(format!("open-{}", kind.folder()), "open folder".into(), false)
                     .text_color(rgb(colors::MUTED))
                     .on_mouse_down(
@@ -119,6 +202,21 @@ impl FeedbackApp {
                         }),
                     )
             }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.library_sections.toggle(&key);
+                cx.notify();
+            }))
+    }
+
+    /// The names of every section in the panel, top to bottom.
+    fn library_section_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = FIXED_SECTIONS.iter().map(|s| s.to_string()).collect();
+        for p in &self.library {
+            if !names.contains(&p.category) {
+                names.push(p.category.clone());
+            }
+        }
+        names
     }
 
     /// Rename and delete chips for one of your items.
@@ -169,36 +267,51 @@ impl FeedbackApp {
                 categories.push(&p.category);
             }
         }
+        let open = |name: &str| self.library_sections.is_open(name);
+        let names = self.library_section_names();
+        let all_open = names.iter().all(|n| open(n));
+        let none_open = names.iter().all(|n| !open(n));
 
-        div()
-            .id("library")
-            .w(px(LIBRARY_W))
+        // The top bar stays put while the sections scroll under it.
+        let top = div()
             .flex_shrink_0()
-            .h_full()
-            .overflow_y_scroll()
-            .bg(rgb(colors::PANEL))
-            .border_r_1()
+            .px_3()
+            .pt_2()
+            .pb_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .border_b_1()
             .border_color(rgb(colors::BORDER))
+            .child(div().text_xs().text_color(rgb(colors::MUTED)).child("Click to add. The selected node feeds iChannel0."))
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(
+                        chip("library-expand".into(), "▾ expand all".into(), all_open).on_click(cx.listener(|this, _, _, cx| {
+                            let names = this.library_section_names();
+                            this.library_sections.set_all(&names, true);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        chip("library-collapse".into(), "▸ collapse all".into(), none_open).on_click(cx.listener(|this, _, _, cx| {
+                            let names = this.library_section_names();
+                            this.library_sections.set_all(&names, false);
+                            cx.notify();
+                        })),
+                    ),
+            );
+
+        let list = div()
+            .id("library")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .pb_4()
-            .child(
-                div()
-                    .px_3()
-                    .pt_2()
-                    .pb_1()
-                    .text_xs()
-                    .text_color(rgb(colors::MUTED))
-                    .child("Click to add. The selected node feeds iChannel0."),
-            )
-            .child(
-                div()
-                    .px_3()
-                    .pt_3()
-                    .pb_1()
-                    .text_xs()
-                    .text_color(rgb(MOD_COLOR))
-                    .child("MODULATORS"),
-            )
-            .children(MOD_DESCRIPTIONS.iter().enumerate().map(|(i, description)| {
+            .child(self.library_header("Modulators", MOD_COLOR, None, cx))
+            .children(MOD_DESCRIPTIONS.iter().enumerate().filter(|_| open("Modulators")).map(|(i, description)| {
                 div()
                     .id(("modulator", i))
                     .mx_1()
@@ -211,8 +324,8 @@ impl FeedbackApp {
                     .child(div().text_xs().text_color(rgb(colors::MUTED)).child(*description))
                     .on_click(cx.listener(move |this, _, _, cx| this.add_modulator(i, cx)))
             }))
-            .child(self.library_header("SCRIPTS", MOD_COLOR, Some(Kind::Script), cx))
-            .children(self.script_library.iter().enumerate().map(|(i, s)| {
+            .child(self.library_header("Scripts", MOD_COLOR, Some(Kind::Script), cx))
+            .children(self.script_library.iter().enumerate().filter(|_| open("Scripts")).map(|(i, s)| {
                 let item = (!s.builtin).then(|| LibraryItem { kind: Kind::Script, name: s.name.clone() });
                 div()
                     .id(("script-preset", i))
@@ -237,8 +350,8 @@ impl FeedbackApp {
                     .child(div().text_xs().text_color(rgb(colors::MUTED)).child(s.description.clone()))
                     .on_click(cx.listener(move |this, _, window, cx| this.add_script_preset(i, window, cx)))
             }))
-            .child(self.library_header("DEVICES", colors::PORT_OUT, Some(Kind::Device), cx))
-            .when(self.device_library.is_empty(), |d| {
+            .child(self.library_header("Devices", colors::PORT_OUT, Some(Kind::Device), cx))
+            .when(open("Devices") && self.device_library.is_empty(), |d| {
                 d.child(
                     div()
                         .px_3()
@@ -247,7 +360,7 @@ impl FeedbackApp {
                         .child("None saved yet: make one in TRACKS, then → library on its track."),
                 )
             })
-            .children(self.device_library.iter().enumerate().map(|(i, p)| {
+            .children(self.device_library.iter().enumerate().filter(|_| open("Devices")).map(|(i, p)| {
                 let preset = p.clone();
                 let item = LibraryItem { kind: Kind::Device, name: p.name.clone() };
                 let face = if p.controls.is_empty() {
@@ -277,16 +390,8 @@ impl FeedbackApp {
                     .child(div().text_xs().text_color(rgb(colors::MUTED)).child(face))
                     .on_click(cx.listener(move |this, _, _, cx| this.load_device(preset.clone(), cx)))
             }))
-            .child(
-                div()
-                    .px_3()
-                    .pt_3()
-                    .pb_1()
-                    .text_xs()
-                    .text_color(rgb(audio_nodes_ui::AUDIO_COLOR))
-                    .child("AUDIO"),
-            )
-            .children(crate::engine::NodeKind::ALL.iter().enumerate().map(|(i, kind)| {
+            .child(self.library_header("Audio Nodes", audio_nodes_ui::AUDIO_COLOR, None, cx))
+            .children(crate::engine::NodeKind::ALL.iter().enumerate().filter(|_| open("Audio Nodes")).map(|(i, kind)| {
                 let kind = *kind;
                 div()
                     .id(("audio-kind", i))
@@ -300,26 +405,11 @@ impl FeedbackApp {
                     .child(div().text_xs().text_color(rgb(colors::MUTED)).child(kind.description()))
                     .on_click(cx.listener(move |this, _, _, cx| this.add_audio_node(kind, cx)))
             }))
-            .child(
-                div()
-                    .id("vst3-header")
-                    .px_3()
-                    .pt_3()
-                    .pb_1()
-                    .text_xs()
-                    .cursor_pointer()
-                    .text_color(rgb(audio_nodes_ui::AUDIO_COLOR))
-                    .child(if self.plugin_catalog.is_empty() {
-                        "VST3 PLUGINS · scanning…".to_string()
-                    } else {
-                        format!("VST3 PLUGINS ({}) {}", self.plugin_catalog.len(), if self.show_plugins { "▾" } else { "▸" })
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_plugins = !this.show_plugins;
-                        cx.notify();
-                    })),
-            )
-            .when(self.show_plugins, |d| {
+            .child(self.library_header("VST3 Plugins", audio_nodes_ui::AUDIO_COLOR, None, cx))
+            .when(open("VST3 Plugins") && self.plugin_catalog.is_empty(), |d| {
+                d.child(div().px_3().text_xs().text_color(rgb(colors::MUTED)).child("scanning…"))
+            })
+            .when(open("VST3 Plugins"), |d| {
                 d.children(self.plugin_catalog.iter().enumerate().map(|(i, p)| {
                     let entry = p.clone();
                     div()
@@ -349,20 +439,12 @@ impl FeedbackApp {
             })
             .children(categories.into_iter().map(|category| {
                 div()
-                    .child(
-                        div()
-                            .px_3()
-                            .pt_3()
-                            .pb_1()
-                            .text_xs()
-                            .text_color(rgb(colors::ACCENT))
-                            .child(category.to_uppercase()),
-                    )
+                    .child(self.library_header(category, colors::ACCENT, None, cx))
                     .children(
                         self.library
                             .iter()
                             .enumerate()
-                            .filter(|(_, p)| p.category == category)
+                            .filter(|(_, p)| p.category == category && open(category))
                             .map(|(i, p)| {
                                 let feedback = p.self_input().is_some();
                                 div()
@@ -401,6 +483,47 @@ impl FeedbackApp {
                                     }))
                             }),
                     )
-            }))
+            }));
+
+        div()
+            .w(px(LIBRARY_W))
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(colors::PANEL))
+            .border_r_1()
+            .border_color(rgb(colors::BORDER))
+            .child(top)
+            .child(list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LibrarySections;
+
+    #[test]
+    fn sections_start_closed_and_are_remembered_per_project() {
+        let tmp = std::env::temp_dir().join(format!("feedback-sections-{}", std::process::id()));
+        let (a, b) = (tmp.join("a"), tmp.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let file = Some(tmp.join("library-sections.json"));
+
+        let mut sa = LibrarySections::load_from(file.clone(), &a);
+        assert!(!sa.is_open("Modulators"));
+        sa.toggle("Video");
+        let mut sb = LibrarySections::load_from(file.clone(), &b);
+        sb.set_all(&["Audio".into(), "Color".into()], true);
+
+        let sa = LibrarySections::load_from(file.clone(), &a);
+        assert!(sa.is_open("Video") && !sa.is_open("Audio"));
+        let mut sb = LibrarySections::load_from(file.clone(), &b);
+        assert!(sb.is_open("Audio") && sb.is_open("Color") && !sb.is_open("Video"));
+        sb.set_all(&[], false);
+        assert!(!LibrarySections::load_from(file.clone(), &b).is_open("Audio"));
+        assert!(LibrarySections::load_from(file, &a).is_open("Video"));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

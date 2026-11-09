@@ -1,0 +1,10 @@
+id = 58
+title = "Pictures: animated GIFs, drop onto a node, image sequences"
+phase = "13"
+priority = "low"
+why = """`image:` sources show a still (ADR-74):
+- An animated GIF or WebP shows only its first frame.
+- Dropping a file always adds a new node; it can't replace the source of an existing one.
+- A folder of numbered frames can't be played as a clip."""
+details = """Decode animations with `image::codecs::gif::GifDecoder::into_frames` and publish frames on their delays. When a drop lands on a node with a `// @video` line, rewrite that line instead of adding a node. Add `images:<folder>` (sorted, at a set fps) for image sequences."""
+status = "open"

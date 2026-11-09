@@ -16,7 +16,7 @@ flume = "0.12.0"
 font8x8 = "0.3"
 gpui-kit = { version = "0.8.1", features = ["tree-sitter-c"] }
 half = "2"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp"] }
 libloading = "0.8"
 midir = "0.11"
 nusb = "0.1"

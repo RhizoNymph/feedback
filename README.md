@@ -254,6 +254,12 @@ opened automatically and devices are picked up when plugged in.
 The new node is fed by the selected node, and feedback presets (marked ↻) are wired into
 themselves. Most presets keep their tweakables as `const`s at the top of the shader.
 
+Every section of the panel (Modulators, Scripts, Devices, Audio Nodes, VST3 Plugins and each
+shader category) starts closed: click its header to open it. **▾ expand all** and **▸ collapse
+all** stay at the top while you scroll. Which sections are open is remembered per project
+folder (in `%APPDATA%/feedback/library-sections.json`, not in the project, so it isn't undone
+and doesn't need saving).
+
 **→ Library** in the editor saves the current node to `<project>/library/<name>.glsl`, and it
 then shows up under *Project*. Two special comments are recognised: the first `//` line becomes
 the description, and `// @self N` wires a new node's output into its own `iChannelN`.
@@ -396,20 +402,26 @@ from every action appear in the status bar along the bottom of the window.
 
 Any shader can take a picture from outside: add one line and it gets `iVideo` (and
 `iVideoResolution`, zero until the first frame arrives). Library → **Video** has ready-made
-**Camera**, **Video File**, **NDI In** and **Spout In** nodes that fit the picture to the
+**Image**, **Camera**, **Video File**, **NDI In** and **Spout In** nodes that fit the picture to the
 frame (`FIT`, `MIRROR`, `ZOOM`), plus **Motion** (lights up what moved, and reports motion per
 side for probes), **Slit Scan** and **Chroma Key**.
 
 ```glsl
 // @video camera              the first camera (camera:1, or camera:<part of its name>)
 // @video file:clips/a.mp4    a video file, relative to the project, looping in real time
+// @video image:pics/a.png    a picture (PNG, JPEG, BMP, GIF, WebP), reloaded when the file changes
 // @video ndi:PC (OBS)        an NDI source on the network (ndi alone: the first found)
 // @video spout:TDSyphonSpoutOut   a Spout sender on this PC (spout alone: the active one)
 ```
 
 - Above the code of a video node, a row shows what it's getting (or why not), **source ▾**
-  lists the cameras, NDI sources and Spout senders found, and **file…** picks a video file.
-  Picking rewrites the line; Ctrl+S saves it with the shader.
+  lists the cameras, NDI sources and Spout senders found, and **file…** picks a video or
+  picture file. Picking rewrites the line; Ctrl+S saves it with the shader.
+- **Drop files on the graph** (from Explorer) to add an Image node per picture and a Video File
+  node per video, at the pointer and named after the file.
+- Pictures keep their transparency (the Image preset fits them inside the frame with
+  transparent bars) and work with `// @segment` like any video. Animated GIFs show their first
+  frame (FU-58).
 - Each source runs on its own thread and only hands over its newest frame, so a slow camera
   or network never slows rendering. Sources stop a few seconds after no node uses them.
 - Cameras and files use Windows' own decoders (H.264, HEVC, MJPEG...), so nothing else is

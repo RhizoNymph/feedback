@@ -9,6 +9,7 @@
 //! Sources, as written after `@video`:
 //! - `camera` (the first camera), `camera:1`, or `camera:<part of its name>`
 //! - `file:<path>`, relative to the project folder, looping in real time
+//! - `image:<path>`, a still picture (PNG, JPEG, BMP, GIF, WebP), reloaded when the file changes
 //! - `ndi:<source name>` (as NDI lists it, e.g. `MACHINE (OBS)`); `ndi` alone takes the first
 //! - `spout:<sender name>`; `spout` alone takes the active sender
 
@@ -29,6 +30,7 @@ mod spout;
 pub enum Spec {
     Camera(String),
     File(String),
+    Image(String),
     Ndi(String),
     Spout(String),
 }
@@ -47,6 +49,7 @@ impl Spec {
         Some(match kind.trim() {
             "camera" => Spec::Camera(arg),
             "file" => Spec::File(arg),
+            "image" => Spec::Image(arg),
             "ndi" => Spec::Ndi(arg),
             "spout" => Spec::Spout(arg),
             _ => return None,
@@ -62,6 +65,7 @@ impl Spec {
         match self {
             Spec::Camera(a) => ("camera", a),
             Spec::File(a) => ("file", a),
+            Spec::Image(a) => ("image", a),
             Spec::Ndi(a) => ("ndi", a),
             Spec::Spout(a) => ("spout", a),
         }
@@ -72,6 +76,9 @@ impl Spec {
         match (self, root) {
             (Spec::File(p), Some(root)) if !p.is_empty() && Path::new(p).is_relative() => {
                 Spec::File(root.join(p).to_string_lossy().into_owned())
+            }
+            (Spec::Image(p), Some(root)) if !p.is_empty() && Path::new(p).is_relative() => {
+                Spec::Image(root.join(p).to_string_lossy().into_owned())
             }
             _ => self.clone(),
         }
@@ -245,6 +252,7 @@ fn run(spec: &Spec, sink: &Sink) -> Result<(), String> {
             }
             mf::file(Path::new(path), sink)
         }
+        Spec::Image(path) => still(Path::new(path), sink),
         Spec::Ndi(name) => ndi_in::receive(name, sink),
         #[cfg(windows)]
         Spec::Spout(name) => spout::receive(name, sink),
@@ -274,6 +282,83 @@ pub fn available() -> Vec<(String, Spec)> {
 /// Video file extensions offered when choosing a file.
 pub const FILE_EXTENSIONS: &[&str] = &["mp4", "mov", "m4v", "avi", "wmv", "mkv", "webm"];
 
+/// Picture extensions, read as `image:` sources.
+pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "bmp", "gif", "webp"];
+
+/// The spec for a chosen or dropped file, by its extension: `file:` for videos, `image:` for
+/// pictures, stored relative to `root` when it's inside it. `None` for anything else.
+pub fn spec_for_file(path: &Path, root: &Path) -> Option<Spec> {
+    let ext = path.extension()?.to_string_lossy().to_lowercase();
+    let rel = relative_to(path, root).to_string_lossy().replace('\\', "/");
+    if FILE_EXTENSIONS.contains(&ext.as_str()) {
+        Some(Spec::File(rel))
+    } else if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
+        Some(Spec::Image(rel))
+    } else {
+        None
+    }
+}
+
+const MAX_STILL: u32 = 4096;
+
+/// Decodes a picture into a bottom-up BGRA frame.
+fn load_still(path: &Path, seq: u64) -> Result<Frame, String> {
+    let mut img = image::open(path).map_err(|e| format!("couldn't read {}: {e}", path.display()))?.to_rgba8();
+    // Keep it within what every GPU takes as a texture.
+    let (w, h) = img.dimensions();
+    if w.max(h) > MAX_STILL {
+        let k = MAX_STILL as f32 / w.max(h) as f32;
+        let (nw, nh) = (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1));
+        img = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
+    }
+    let (w, h) = img.dimensions();
+    let mut data = img.into_raw();
+    for px in data.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    Ok(Frame::from_top_down(w, h, &data, w as usize * 4, seq, true))
+}
+
+/// An `image:` source: publishes the picture, then again whenever the file changes (so
+/// editing it in another program shows up live). It also re-sends it once a second as a new
+/// frame, so whatever follows the stream (a `// @segment` pipeline and its status) stays live.
+fn still(path: &Path, sink: &Sink) -> Result<(), String> {
+    if path.as_os_str().is_empty() {
+        return Err("no picture chosen".into());
+    }
+    let modified = || std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let mut seen = None;
+    let mut picture: Option<Frame> = None;
+    let mut sent = Instant::now();
+    loop {
+        let now = modified();
+        if now.is_none() && seen.is_none() {
+            return Err(format!("{} not found", path.display()));
+        }
+        if now != seen {
+            // A program may still be writing it: keep the last picture and retry shortly.
+            match load_still(path, 0) {
+                Ok(frame) => {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    sink.status(Ok(format!("{name} {}×{}", frame.width, frame.height)));
+                    picture = Some(frame);
+                    seen = now;
+                    sent = Instant::now() - Duration::from_secs(2);
+                }
+                Err(e) if seen.is_none() => return Err(e),
+                Err(_) => {}
+            }
+        }
+        if let Some(p) = picture.as_ref().filter(|_| sent.elapsed() >= Duration::from_secs(1)) {
+            sink.publish(Frame { width: p.width, height: p.height, bgra: p.bgra.clone(), seq: sink.next_seq() });
+            sent = Instant::now();
+        }
+        if !sink.sleep(Duration::from_millis(250)) {
+            return Ok(());
+        }
+    }
+}
+
 /// `path` relative to `root` when it's inside it (so projects can move), else as is.
 pub fn relative_to(path: &Path, root: &Path) -> PathBuf {
     path.strip_prefix(root).map(Path::to_path_buf).unwrap_or_else(|_| path.to_path_buf())
@@ -282,6 +367,30 @@ pub fn relative_to(path: &Path, root: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_and_videos_get_their_own_specs() {
+        assert_eq!(Spec::parse("// @video image: pics/a.png"), Some(Spec::Image("pics/a.png".into())));
+        assert_eq!(Spec::Image("a.png".into()).text(), "image:a.png");
+        let root = Path::new("C:/proj");
+        assert_eq!(spec_for_file(Path::new("C:/proj/pics/A.JPG"), root), Some(Spec::Image("pics/A.JPG".into())));
+        assert_eq!(spec_for_file(Path::new("C:/proj/clip.mp4"), root), Some(Spec::File("clip.mp4".into())));
+        assert_eq!(spec_for_file(Path::new("C:/proj/notes.txt"), root), None);
+    }
+
+    #[test]
+    fn a_still_loads_bottom_up_bgra_with_its_alpha() {
+        let dir = std::env::temp_dir().join(format!("feedback-still-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("two.png");
+        // Top row red and opaque, bottom row blue and half transparent.
+        let img = image::RgbaImage::from_raw(1, 2, vec![255, 0, 0, 255, 0, 0, 255, 128]).unwrap();
+        img.save(&path).unwrap();
+        let f = load_still(&path, 7).unwrap();
+        assert_eq!((f.width, f.height, f.seq), (1, 2, 7));
+        assert_eq!(f.bgra, vec![255, 0, 0, 128, 0, 0, 255, 255]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn specs_parse_and_round_trip() {

@@ -3,10 +3,10 @@
 > **Status (2026-11-04): every phase, the Later list, Phase 8 (fractal music), Phase 9
 > (script modulators), Phase 10 (live tweaking) and Phase 11 (devices and tracks) are cleared.** Each phase's final code is on its own branch
 > (`phase-1-transport-modulation` to `phase-11-devices`), and `main` holds all of it. What's left:
-> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-20, each
+> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-23, each
 >   with a `done` field).
-> - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-48).
-> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-71, each with an
+> - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-58).
+> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-74, each with an
 >   `overruled` field).
 > - **Performance (2026-10-31):** on the RTX 3050 Ti laptop, the heavy benchmark (38 nodes at
 >   1080p plus a 9-node audio chain) holds 60.00 fps over 95 s with a 2560×1440 output window
@@ -461,6 +461,16 @@ Follow-ups: FU-44 to FU-48. To try: UA-20.
   set up by `segment/setup.ps1`.
 - Next: EdgeTAM per-frame tracking via TensorRT (FU-44), the remote pipeline (FU-45), click
   and scribble refinement (FU-46).
+
+### Pictures and the library panel
+
+Status (2026-11-08): **done** (branch `image-and-library`). Decision: ADR-74. Follow-up:
+FU-58. To try: UA-23.
+
+- ~~Image node~~: `// @video image:<path>`, Library → Video → Image, file… takes pictures,
+  files dropped on the graph become Image or Video File nodes.
+- ~~Collapsible library~~: sections start closed, sticky expand all / collapse all, open
+  sections remembered per project.
 
 ## Licensing
 

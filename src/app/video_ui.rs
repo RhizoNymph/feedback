@@ -61,24 +61,56 @@ impl FeedbackApp {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open video".into()),
+            prompt: Some("Open video or picture".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let _ = this.update_in(cx, |this, window, cx| {
-                let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-                if !video::FILE_EXTENSIONS.contains(&ext.as_str()) {
-                    this.status = Some(format!("{} doesn't look like a video ({})", path.display(), video::FILE_EXTENSIONS.join(", ")).into());
+            let _ = this.update_in(cx, |this, window, cx| match video::spec_for_file(&path, &this.project_dir) {
+                Some(spec) => this.set_video_source(id, spec, window, cx),
+                None => {
+                    this.status = Some(not_media(&path).into());
                     cx.notify();
-                    return;
                 }
-                // Inside the project, stored relative so the project can move.
-                let rel = video::relative_to(&path, &this.project_dir).to_string_lossy().replace('\\', "/");
-                this.set_video_source(id, Spec::File(rel), window, cx);
             });
         })
         .detach();
+    }
+
+    /// Files dropped on the graph: an Image node per picture and a Video File node per video,
+    /// placed at the pointer (stepping aside so several don't stack).
+    pub(super) fn drop_files(&mut self, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let b = self.graph_bounds.get();
+        let at = self.unscreen(window.mouse_position() - b.origin);
+        let mut added = Vec::new();
+        let mut skipped = Vec::new();
+        for path in paths {
+            let Some(spec) = video::spec_for_file(path, &self.project_dir) else {
+                skipped.push(path);
+                continue;
+            };
+            let preset = if matches!(spec, Spec::Image(_)) { "Image" } else { "Video File" };
+            let Some(p) = self.library.iter().find(|p| p.category == "Video" && p.name == preset).cloned() else { continue };
+            if added.is_empty() {
+                self.checkpoint();
+            }
+            let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| p.node_name());
+            let want = [at[0] - NODE_W / 2.0 + added.len() as f32 * 24.0, at[1] - HEADER_H / 2.0 + added.len() as f32 * 24.0];
+            let id = self.graph.add_node(&name, self.free_spot(want), &video::set_spec(&p.source, &spec));
+            added.push(id);
+        }
+        if let Some(&last) = added.last() {
+            self.selection = added.iter().copied().collect();
+            self.select(Some(last), window, cx);
+            self.push_scene();
+        }
+        self.status = match (added.len(), skipped.first()) {
+            (_, Some(path)) => Some(not_media(path).into()),
+            (0, None) => None,
+            (1, None) => Some("added the dropped file as a node".into()),
+            (n, None) => Some(format!("added {n} dropped files as nodes").into()),
+        };
+        cx.notify();
     }
 
     /// For nodes that also segment: the prompts and what the pipeline is finding.
@@ -201,4 +233,13 @@ impl FeedbackApp {
                 .into_any_element(),
         )
     }
+}
+
+fn not_media(path: &std::path::Path) -> String {
+    format!(
+        "{} isn't a video ({}) or a picture ({})",
+        path.display(),
+        video::FILE_EXTENSIONS.join(", "),
+        video::IMAGE_EXTENSIONS.join(", ")
+    )
 }
