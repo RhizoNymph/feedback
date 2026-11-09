@@ -344,8 +344,10 @@ impl FeedbackApp {
                     .child(chip(format!("tedit-{i}"), "edit".into(), colors::TEXT, self.timeline == Some(i)).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
-                            this.timeline = if this.timeline == Some(i) { None } else { Some(i) };
-                            cx.notify();
+                            // A collapsed timeline unfolds rather than closing.
+                            let shown = this.timeline == Some(i) && !this.layout.bottom;
+                            this.timeline = if shown { None } else { Some(i) };
+                            this.set_layout(|l| l.bottom = false, cx);
                         }),
                     ))
                     .child(chip(format!("tdel-{i}"), "×".into(), colors::MUTED, false).on_mouse_down(

@@ -75,6 +75,24 @@ impl FeedbackApp {
     pub(super) fn render_timeline(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let take_i = self.timeline?;
         let take = self.graph.perform.takes.get(take_i)?;
+        if self.layout.bottom {
+            // Folded to a strip (Ctrl+J), like the control bar.
+            return Some(
+                div()
+                    .h(px(super::layout::STRIP))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .bg(rgb(colors::PANEL))
+                    .border_t_1()
+                    .border_color(rgb(colors::BORDER))
+                    .child(
+                        super::layout::fold_toggle("timeline-expand", format!("▴ timeline · {}", take.name), "Show the timeline (Ctrl+J)".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.set_layout(|l| l.bottom = false, cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
         let span = self.timeline_span(take_i);
         let bpb = self.graph.tempo.beats_per_bar.max(1) as f64;
         let playing_this = self.perform.playing_take == Some(take_i);
@@ -177,6 +195,10 @@ impl FeedbackApp {
                                     }
                                     cx.notify();
                                 })),
+                        )
+                        .child(
+                            super::layout::fold_toggle("timeline-collapse", "▾ hide", "Collapse the timeline (Ctrl+J)".into())
+                                .on_click(cx.listener(|this, _, _, cx| this.set_layout(|l| l.bottom = true, cx))),
                         )
                         .child(Button::new("timeline-close").xsmall().ghost().label("×").on_click(cx.listener(|this, _, _, cx| {
                             this.timeline = None;

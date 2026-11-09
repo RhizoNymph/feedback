@@ -42,7 +42,8 @@ fn main() {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().expect("current dir"));
 
-    gpui_kit::application().run(move |cx| {
+    // The asset source supplies the component icons (the panes' maximize and restore buttons).
+    gpui_kit::application().with_assets(gpui_kit::assets::Assets::new("")).run(move |cx| {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         app::bind_keys(cx);

@@ -474,6 +474,16 @@ FU-58. To try: UA-23.
 - ~~Collapsible library~~: sections start closed, sticky expand all / collapse all, open
   sections remembered per project.
 
+### Pane layout
+
+Status (2026-11-08): **done** (branch `pane-layout`). Decision: ADR-73. Follow-ups: FU-55 to
+FU-57. To try: UA-22.
+
+- ~~Collapsing~~: the left sidebar (library, MIDI, PERFORM), the editor and the timeline fold
+  to slim strips like the control bar, remembered in the settings file.
+- ~~Maximizing~~: the graph, viewer pane and editor each have a maximize / restore icon.
+- ~~Shortcuts~~: Ctrl+B, Ctrl+Alt+B, Ctrl+J, Ctrl+K Ctrl+M (or Ctrl+Shift+M).
+
 ## Licensing
 
 The app will be distributed free. Including Link means it must be released under the GPL with

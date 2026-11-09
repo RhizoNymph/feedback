@@ -52,12 +52,7 @@ impl FeedbackApp {
             outputs.len(),
             if outputs.len() == 1 { "" } else { "s" }
         );
-        div()
-            .w(px(self.editor_width))
-            .flex_shrink_0()
-            .h_full()
-            .flex()
-            .child(self.resize_handle(Panel::Editor, cx))
+        self.panel_frame(Panel::Editor, cx)
             .child(
                 div()
                     .flex_1()
@@ -68,7 +63,9 @@ impl FeedbackApp {
                     .bg(rgb(colors::PANEL))
                     .child(
                         div()
-                            .h(px(36.))
+                            .min_h(px(36.))
+                            .flex_wrap()
+                            .py_1()
                             .px_2()
                             .gap_2()
                             .flex()
@@ -77,6 +74,7 @@ impl FeedbackApp {
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w(px(140.))
                                     .flex()
                                     .flex_col()
                                     .child(div().text_sm().child(format!("{} · script", m.name)))
@@ -104,6 +102,8 @@ impl FeedbackApp {
                                     .label("Restart")
                                     .on_click(cx.listener(move |this, _, _, cx| this.restart_script(id, cx))),
                             )
+                            .child(self.maximize_button(PaneKind::Editor, cx))
+                            .when(self.maximized_pane().is_none(), |d| d.child(self.editor_collapse_button(cx)))
                             .child(
                                 Button::new("close-script-editor")
                                     .small()

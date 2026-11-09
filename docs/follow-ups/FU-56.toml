@@ -1,0 +1,7 @@
+id = 56
+title = "Show the active pane, and move between panes from the keyboard"
+phase = "12"
+priority = "low"
+why = """Ctrl+K Ctrl+M maximizes the pane last clicked in (ADR-73), but nothing shows which one that is, and the only way to change it is the mouse."""
+details = """Give the active pane a subtle accent (e.g. its maximize icon or a 1 px top line in the accent colour), and add VS Code's Ctrl+1/2/3 style focus shortcuts (graph, viewer, editor), checking they don't clash with the editor's bindings."""
+status = "open"
