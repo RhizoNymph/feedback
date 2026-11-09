@@ -1,0 +1,7 @@
+id = 52
+title = "Pick up project files changed on disk (by Claude or an outside editor)"
+phase = "12"
+priority = "medium"
+why = """feedback reads shaders, scripts and the project file when a project opens and doesn't watch them. With Claude working in the project folder (ADR-72), its edits land on disk but the running graph keeps the old code until the project is reopened, and saving from feedback would overwrite them."""
+details = """Watch the project folder (ReadDirectoryChangesW, or the notify crate) on a background thread. When a node's .glsl or a script changes on disk and the node has no unsaved edits, reload its source (it recompiles live as edits do, and goes on the undo history); if it has unsaved edits, show a 'changed on disk: reload / keep mine' row in the editor. A changed project file could offer to reload the whole graph."""
+status = "open"

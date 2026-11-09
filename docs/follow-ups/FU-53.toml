@@ -1,0 +1,7 @@
+id = 53
+title = "Claude pane: keep the session when the pane is hidden, and more than one"
+phase = "12"
+priority = "low"
+why = """Closing the Claude pane ends the session (ADR-72), which is the safe default but loses the conversation's on-screen state; there's one session at a time, and it doesn't come back after restarting feedback."""
+details = """Add a hide (keep running) next to close, remembering the session while the pane is out of the layout. Offer 'continue' on reopen (`claude --continue` resumes the last conversation in the folder). Several sessions could be tabs in the pane."""
+status = "open"

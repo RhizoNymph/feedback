@@ -1,0 +1,7 @@
+id = 50
+title = "Claude pane: select and copy with the mouse"
+phase = "12"
+priority = "medium"
+why = """The terminal pane has no selection (ADR-72): text can be copied only through the program (Claude's own copy goes to the clipboard through OSC 52), not by dragging over it."""
+details = """Use alacritty_terminal's `Selection` (simple, word on double-click, line on triple-click), draw it in the snapshot, and copy with Ctrl+Shift+C or on mouse up; Ctrl+C keeps going to the program. Shift-drag should select even when the program has turned mouse reporting on."""
+status = "open"

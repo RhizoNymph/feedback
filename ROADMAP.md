@@ -484,6 +484,17 @@ FU-57. To try: UA-22.
 - ~~Maximizing~~: the graph, viewer pane and editor each have a maximize / restore icon.
 - ~~Shortcuts~~: Ctrl+B, Ctrl+Alt+B, Ctrl+J, Ctrl+K Ctrl+M (or Ctrl+Shift+M).
 
+### Claude pane
+
+Status (2026-11-08): **done** (branch `claude-pane`). Decision: ADR-72. Follow-ups: FU-50 to
+FU-54. To try: UA-21.
+
+- ~~Terminal pane~~: the toolbar's Claude button runs the `claude` CLI on a ConPTY in the
+  project folder, emulated by alacritty_terminal on its own thread and painted as a grid;
+  keys reach it before the app's shortcuts while it has focus; a job object ends everything it
+  started when the pane or the app closes.
+- Next: pick up files it changes on disk (FU-52), mouse selection (FU-50).
+
 ## Licensing
 
 The app will be distributed free. Including Link means it must be released under the GPL with

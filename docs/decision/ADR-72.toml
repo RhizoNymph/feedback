@@ -1,0 +1,22 @@
+id = 72
+title = "Claude pane: the `claude` CLI on a ConPTY, emulated by alacritty_terminal and painted as a grid"
+status = "accepted"
+date = "2026-11-08"
+phase = "12"
+context = """We wanted an interactive Claude Code session inside the main view, working in the open project's folder, so shaders, scripts and the project file can be changed by talking to it while the instrument runs. The `claude` CLI is a full-screen terminal program: it needs a real pseudo terminal and a terminal emulator, plus all the keys (Ctrl, arrows, Esc, Shift+Tab, paste) and resizing. Neither gpui-kit nor anything else in our dependencies ships a terminal element."""
+decision = """A **Claude** toolbar button opens a pane to the right of the graph (next to the node pane, with its own resize handle and a × that closes it). It starts `claude` with the project folder as its working directory; closing the pane, pressing the button again, or quitting feedback ends it.
+
+One crate, alacritty_terminal 0.26 (what Zed's terminal uses), provides both halves: its `tty` module creates the ConPTY and child process, and its event loop runs the PTY on its own thread, parsing output into the grid under a short lock. The UI thread never blocks on the child: each frame it locks the grid long enough to copy the visible rows into runs (background spans and text runs per style), then paints them with gpui's text system using a forced per-glyph width so fallback glyphs (box drawing, ●, ⎿) stay on the grid. Wide characters are painted on their own. The panel's size sets the PTY's columns and rows at layout, so the program starts at the right size and gets a resize whenever the pane changes.
+
+Keys go through a gpui keystroke interceptor while the terminal has focus, so they reach the program before the app's keybindings (Ctrl+S, Ctrl+Z, Esc and others go to Claude, not to feedback); clicking anywhere else gives the keys back. Keys are encoded as xterm does (modifier parameters, application cursor mode, Shift+Tab as CSI Z, Shift+Enter as ESC CR for a new line). Ctrl+V pastes clipboard text (bracketed when the program asks); with no text on the clipboard it passes Ctrl+V on so the program can read an image itself. Answers to the program's queries (cursor position, device attributes, the background colour it uses to choose a theme) come from the emulator and our palette. OSC 52 copies reach the clipboard; the title the program sets shows in the pane header.
+
+On Windows, the child is put in a job object with kill-on-close. Dropping the pane terminates the job (the whole tree, including shells and tools Claude started), and if feedback dies in any way the kernel closes the job handle and does the same. The pseudo console closing ends the console-attached processes too, as a second line. If `claude` isn't an exe on PATH (an npm install has `claude.cmd`), it's started through `cmd /c`."""
+alternatives = [
+  "portable-pty for the PTY plus vt100 for the emulation: two crates instead of one, and vt100 doesn't answer terminal queries (device attributes, cursor position, colour queries), which full-screen programs rely on.",
+  "Our own ConPTY wrapper through the windows crate: alacritty_terminal already handles the pipe draining and the close-order deadlock ConPTY is known for.",
+  "Opening Claude in an external terminal window (Windows Terminal): simplest, but not in the main view, and the project folder and lifetime wouldn't follow the app.",
+  "Making the existing node pane switchable between a node's picture and Claude: fewer panels, but the node pane is in use while working on a shader, which is exactly when Claude is useful next to it.",
+]
+consequences = """One more dependency (alacritty_terminal, Apache-2.0, compatible with GPL-3). The grid is copied and re-shaped every frame the window draws; at about 50×120 cells that's well under a millisecond, and the PTY work stays off the UI thread. No mouse selection, mouse reporting or clickable links yet (FU-50, FU-51); typed text comes from the key events, so IME composition and dead keys don't work (FU-51). feedback doesn't watch the project folder, so files Claude edits are picked up when the project is reopened (FU-52). One session at a time, and it ends when the pane closes (FU-53). The job object is Windows-only; elsewhere the child gets the PTY hangup when the pane closes (FU-54)."""
+overruled = false
+overrule_notes = ""

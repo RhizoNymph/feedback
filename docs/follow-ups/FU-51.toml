@@ -1,0 +1,7 @@
+id = 51
+title = "Claude pane: IME and dead keys, mouse reporting, clickable links"
+phase = "12"
+priority = "low"
+why = """Typed text comes from each key event's character (ADR-72). That covers layouts and AltGr, but not IME composition (Japanese, Chinese, Korean), dead-key accents (´ then e) or the emoji panel. Mouse clicks aren't reported to the program (the wheel scrolls the scrollback, or sends arrows in full-screen programs), and OSC 8 links and file paths in the output aren't clickable."""
+details = """Give the terminal element a gpui `InputHandler` (as the code editor has) so committed text arrives through `replace_text_in_range`, and show the composition at the cursor; keep the key encoder for named keys and Ctrl/Alt. When the program enables mouse modes (TermMode::MOUSE_MODE, SGR_MOUSE), send SGR mouse reports. Ctrl-click a cell's hyperlink to open it; Ctrl-click a path under the project to open that file in the node or script editor."""
+status = "open"
