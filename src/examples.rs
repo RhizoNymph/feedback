@@ -966,6 +966,8 @@ const EDITOR: &str = include_str!("../examples/tape-loop/scripts/editor.glsl");
 const VJ: &str = include_str!("../examples/remote-mix/scripts/vj.glsl");
 const BEAMS: &str = include_str!("../examples/spotlight/shaders/beams1.glsl");
 const ECHO: &str = include_str!("../examples/spotlight/shaders/echo1.glsl");
+const WASH: &str = include_str!("../examples/silver-ramp/shaders/wash1.glsl");
+const SILVER_COMP: &str = include_str!("../examples/silver-ramp/shaders/comp1.glsl");
 
 /// A built-in library preset's source.
 fn preset(name: &str) -> String {
@@ -1235,6 +1237,54 @@ pub fn spotlight() -> Graph {
     g
 }
 
+/// A picture source line for the silver-ramp example (relative to the project).
+const SILVER_PICTURE: &str = "// @video image:media/apollo11.jpg";
+
+/// A Segment Mask on the silver-ramp picture with `prompts`, filling the frame like the Image node.
+fn picture_mask(prompts: &str) -> String {
+    let s = preset("Segment Mask");
+    assert!(s.contains("// @video camera
+// @segment person
+"));
+    s.replace("// @video camera
+// @segment person
+", &format!("{SILVER_PICTURE}
+// @segment {prompts}
+"))
+}
+
+/// Silver ramp: a picture with its people blacked out and everything else washed with a white,
+/// silver and blue ramp (turn it with `angle`) that glitters where it's silver and glows where
+/// it's blue, in step with the colour. A second, optional mask (faces and hands) brings the
+/// original picture back, over the black too; set `keep` to 0 or clear its prompts to drop it.
+pub fn silver_ramp() -> Graph {
+    let mut g = Graph { resolution: [1280, 1006], ..Default::default() };
+    let image = preset("Image");
+    assert!(image.contains("// @video image:
+") && image.contains("const float FIT = 2.0;"));
+    // Fill the frame, like the masks, so they line up at any output size.
+    let image = image.replace("// @video image:
+", &format!("{SILVER_PICTURE}
+")).replace("const float FIT = 2.0;", "const float FIT = 1.0;");
+    let pic = g.add_node("pic", [40.0, 60.0], &image);
+    let people = g.add_node("people", [40.0, 300.0], &picture_mask("person"));
+    let keep = g.add_node("keep", [40.0, 540.0], &picture_mask("face; hand"));
+    let wash = g.add_node("wash", [320.0, 60.0], WASH);
+    g.connect(pic, wash, 0);
+    let comp = g.add_node("comp", [600.0, 60.0], SILVER_COMP);
+    g.connect(wash, comp, 0);
+    g.connect(pic, comp, 1);
+    g.connect(people, comp, 2);
+    g.connect(keep, comp, 3);
+    param(&mut g, ControlKind::Knob, "angle", [0.0, 0.0], [-180.0, 180.0], Scope::Nodes(vec![wash]));
+    param(&mut g, ControlKind::Knob, "amount", [0.65, 0.0], [0.0, 1.0], Scope::Nodes(vec![wash]));
+    param(&mut g, ControlKind::Knob, "glitter", [0.6, 0.0], [0.0, 2.0], Scope::Nodes(vec![wash]));
+    param(&mut g, ControlKind::Knob, "glow", [0.6, 0.0], [0.0, 2.0], Scope::Nodes(vec![wash]));
+    param(&mut g, ControlKind::Knob, "black", [1.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![comp]));
+    param(&mut g, ControlKind::Knob, "keep", [1.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![comp]));
+    g
+}
+
 /// A script's outputs over time at 120 BPM: (beat, outputs) every `step` beats.
 fn script_outputs(source: &str, beats: f64, step: f64) -> Vec<(f64, Vec<f32>)> {
     let code = std::sync::Arc::new(crate::script::compile(source).unwrap());
@@ -1404,6 +1454,31 @@ fn write_video_examples() {
 #[ignore]
 fn write_spotlight() {
     spotlight().save(&examples_dir().join("spotlight")).unwrap();
+}
+
+#[test]
+#[ignore]
+fn write_silver_ramp() {
+    silver_ramp().save(&examples_dir().join("silver-ramp")).unwrap();
+}
+
+#[test]
+fn silver_ramp_blacks_out_people_and_keeps_faces_and_hands() {
+    let g = silver_ramp();
+    compiles(&g);
+    let node = |name: &str| g.nodes.iter().find(|n| n.name == format!("{name}1")).unwrap();
+    let picture = crate::video::Spec::Image("media/apollo11.jpg".into());
+    for (name, prompts) in [("people", vec!["person"]), ("keep", vec!["face", "hand"])] {
+        let src = &node(name).source;
+        assert_eq!(crate::segment::Spec::parse(src).unwrap().prompts, prompts);
+        assert_eq!(crate::video::Spec::parse(src), Some(picture.clone()));
+    }
+    assert_eq!(crate::video::Spec::parse(&node("pic").source), Some(picture));
+    // The composite takes the wash, the picture, the people and the faces and hands.
+    let ids = |n: &str| Some(node(n).id);
+    assert_eq!(node("comp").inputs, [ids("wash"), ids("pic"), ids("people"), ids("keep")]);
+    assert_eq!(node("wash").inputs[0], ids("pic"));
+    assert!(examples_dir().join("silver-ramp/media/apollo11.jpg").exists());
 }
 
 #[test]

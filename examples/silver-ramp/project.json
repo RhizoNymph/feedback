@@ -1,0 +1,236 @@
+{
+  "nodes": [
+    {
+      "id": 0,
+      "name": "pic1",
+      "pos": [
+        40.0,
+        60.0
+      ],
+      "inputs": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\pic1.glsl"
+    },
+    {
+      "id": 1,
+      "name": "people1",
+      "pos": [
+        40.0,
+        300.0
+      ],
+      "inputs": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\people1.glsl"
+    },
+    {
+      "id": 2,
+      "name": "keep1",
+      "pos": [
+        40.0,
+        540.0
+      ],
+      "inputs": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\keep1.glsl"
+    },
+    {
+      "id": 3,
+      "name": "wash1",
+      "pos": [
+        320.0,
+        60.0
+      ],
+      "inputs": [
+        0,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\wash1.glsl"
+    },
+    {
+      "id": 4,
+      "name": "comp1",
+      "pos": [
+        600.0,
+        60.0
+      ],
+      "inputs": [
+        3,
+        0,
+        1,
+        2
+      ],
+      "shader": "shaders\\comp1.glsl"
+    }
+  ],
+  "next_id": 5,
+  "resolution": [
+    1280,
+    1006
+  ],
+  "params": [
+    {
+      "id": 0,
+      "name": "angle",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": -180.0,
+      "max": 180.0,
+      "scope": {
+        "Nodes": [
+          3
+        ]
+      },
+      "mods": []
+    },
+    {
+      "id": 1,
+      "name": "amount",
+      "kind": "Knob",
+      "value": [
+        0.65,
+        0.0
+      ],
+      "default": [
+        0.65,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          3
+        ]
+      },
+      "mods": []
+    },
+    {
+      "id": 2,
+      "name": "glitter",
+      "kind": "Knob",
+      "value": [
+        0.6,
+        0.0
+      ],
+      "default": [
+        0.6,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 2.0,
+      "scope": {
+        "Nodes": [
+          3
+        ]
+      },
+      "mods": []
+    },
+    {
+      "id": 3,
+      "name": "glow",
+      "kind": "Knob",
+      "value": [
+        0.6,
+        0.0
+      ],
+      "default": [
+        0.6,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 2.0,
+      "scope": {
+        "Nodes": [
+          3
+        ]
+      },
+      "mods": []
+    },
+    {
+      "id": 4,
+      "name": "black",
+      "kind": "Knob",
+      "value": [
+        1.0,
+        0.0
+      ],
+      "default": [
+        1.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          4
+        ]
+      },
+      "mods": []
+    },
+    {
+      "id": 5,
+      "name": "keep",
+      "kind": "Knob",
+      "value": [
+        1.0,
+        0.0
+      ],
+      "default": [
+        1.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          4
+        ]
+      },
+      "mods": []
+    }
+  ],
+  "next_param_id": 6,
+  "modulators": [],
+  "tempo": {
+    "bpm": 120.0,
+    "beats_per_bar": 4
+  },
+  "link": false,
+  "audio_nodes": [],
+  "perform": {
+    "takes": [],
+    "scenes": [],
+    "quantize": "Bar",
+    "arrangement": {
+      "slots": []
+    },
+    "cues": {}
+  },
+  "midi": {
+    "mappings": [],
+    "next_id": 0,
+    "clock_out": [],
+    "disabled_inputs": []
+  },
+  "snapshots": []
+}
