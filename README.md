@@ -254,6 +254,10 @@ opened automatically and devices are picked up when plugged in.
 The new node is fed by the selected node, and feedback presets (marked ↻) are wired into
 themselves. Most presets keep their tweakables as `const`s at the top of the shader.
 
+For colour, **Color → HSV Adjust** shifts hue, saturation and value; **Color → Color Ramp**
+maps brightness (or a channel, or hue) through four colour stops; **Generate → Gradient Ramp**
+draws a linear, radial, angular or diamond gradient through four stops.
+
 Every section of the panel (Modulators, Scripts, Devices, Audio Nodes, VST3 Plugins and each
 shader category) starts closed: click its header to open it. **▾ expand all** and **▸ collapse
 all** stay at the top while you scroll. Which sections are open is remembered per project

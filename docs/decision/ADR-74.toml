@@ -17,7 +17,15 @@ decision = """**Pictures.**
 **Library sections.**
 - Every section is collapsible: Modulators, Scripts, Devices, Audio Nodes (renamed from Audio, which clashed with the shader category of the same name), VST3 Plugins and each shader category. All start closed.
 - The hint line and **▾ expand all / ▸ collapse all** sit in a bar above the scrolling list, so they stay put.
-- The open sections are saved per project folder (canonical path) in `%APPDATA%/feedback/library-sections.json` as soon as they change. They are not in project.json, so opening a section doesn't mark the project as changed, isn't undone by Ctrl+Z, and doesn't wait for Ctrl+S."""
+- The open sections are saved per project folder (canonical path) in `%APPDATA%/feedback/library-sections.json` as soon as they change. They are not in project.json, so opening a section doesn't mark the project as changed, isn't undone by Ctrl+Z, and doesn't wait for Ctrl+S.
+
+**Export.** Offline video/PNG export renders pictures like live (same per-node update), checked by a GPU test. Shadertoy export tells you to put a Texture with the picture on iChannel2; ISF gets a `videoImage` input as for video.
+
+**Colour operators.**
+- **Color → HSV Adjust** is now a plain adjustment: hue offset (HUE), optional cycling (HUE_SPEED, 0 by default; it used to spin at 0.1 turns/s), saturation, value and gamma. It keeps the input's alpha.
+- **Color → Color Ramp** maps brightness (or R, G, B, alpha or hue) through four colour stops with positions, hard, linear or smooth between them. OFFSET, CYCLE and REPEAT slide or wrap it, and MIX blends it with the original.
+- **Generate → Gradient Ramp** is a four-stop gradient that is linear, radial, angular or diamond, with angle, centre, scale, repeat or mirror, and optional sliding.
+- Stops are `const`s (four, editable live in the code) rather than a gradient widget, like every other preset."""
 alternatives = """- **A separate `// @image` directive and `iImage` texture.** This would need another binding, upload path and export mapping for something `iVideo` already carries. It was rejected; the cost is that the uniform is called iVideo even for a still.
 - **Storing the open sections in project.json.** That would tie a view preference to saving and undo, and touch every example project. It was rejected; the cost is that the memory doesn't travel with a copied or moved project folder.
 - **Real sticky headers inside the scroll view.** gpui has no `position: sticky`, so the bar is a separate element above the scroll view."""

@@ -891,6 +891,65 @@ void mainImage(out vec4 c, in vec2 p) {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A node with `// @video image:` shows the picture upright, with its alpha, and an
+    /// exported still includes it.
+    #[test]
+    fn a_picture_reaches_the_shader_and_the_export() {
+        let root = std::env::temp_dir().join(format!("feedback-image-node-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("pics")).unwrap();
+        // Top half red, bottom half blue at half alpha.
+        let (w, h) = (64u32, 32u32);
+        let img = image::RgbaImage::from_fn(w, h, |_, y| if y < h / 2 { image::Rgba([255, 0, 0, 255]) } else { image::Rgba([0, 0, 255, 128]) });
+        img.save(root.join("pics/p.png")).unwrap();
+        let mut graph = Graph { resolution: [320, 180], ..Default::default() };
+        let node = graph.add_node(
+            "picture",
+            [0.0, 0.0],
+            "// @video image:pics/p.png
+void mainImage(out vec4 c, in vec2 p) {
+    vec4 v = texture(iVideo, p / iResolution.xy);
+    c = iVideoResolution.x > 0.0 ? vec4(v.rgb, 1.0) + vec4(0.0, v.a < 0.75 ? 1.0 : 0.0, 0.0, 0.0) : vec4(0.0, 1.0, 1.0, 1.0);
+}
+",
+        );
+        let mut scene = starter_scene(&graph);
+        scene.project_dir = Some(root.as_path().into());
+        let handle = spawn(scene);
+        let started = std::time::Instant::now();
+        let status = loop {
+            let frame = handle.frames.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            match frame.video_status.get(&node) {
+                Some(Ok(s)) if s.contains('×') => break s.clone(),
+                Some(Err(e)) => panic!("{e}"),
+                _ => {}
+            }
+            assert!(started.elapsed().as_secs() < 10, "no picture");
+        };
+        assert!(status.contains("p.png 64×32"), "{status}");
+        for _ in 0..5 {
+            handle.frames.recv().unwrap();
+        }
+        let frames = handle.frames.clone();
+        std::thread::spawn(move || while frames.recv().is_ok() {});
+        let still = root.join("still.png");
+        handle.commands.send(Command::Still { node, path: still.clone() }).unwrap();
+        loop {
+            if let ExportEvent::Done(r) = handle.events.recv_timeout(std::time::Duration::from_secs(60)).unwrap() {
+                r.expect("still failed");
+                break;
+            }
+        }
+        let img = image::open(&still).unwrap().to_rgba8();
+        let (iw, ih) = img.dimensions();
+        let top = img.get_pixel(iw / 2, ih / 8).0;
+        let bottom = img.get_pixel(iw / 2, ih * 7 / 8).0;
+        // Red and opaque on top; blue with its half alpha (shown as green added) below.
+        assert!(top[0] > 200 && top[1] < 60 && top[2] < 60, "top should be red: {top:?}");
+        assert!(bottom[2] > 100 && bottom[1] > 200 && bottom[0] < 60, "bottom should be blue, half transparent: {bottom:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Probes on the real GPU: a shader's `mainOutputs` and its image's brightness are read
     /// back live, and in export a probe modulating another node's control changes that node's
     /// frames from the second frame on (measured after each frame, used by the next).

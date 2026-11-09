@@ -37,7 +37,11 @@ pub fn shadertoy(name: &str, source: &str, params: &[&Param], bpm: f64, beats_pe
         out.push_str("// iMask: put a mask (e.g. a Buffer) on iChannel3; r is coverage.\n#define iMask iChannel3\n");
     }
     if source.contains("iVideo") {
-        out.push_str("// iVideo: put a Shadertoy Webcam or Video input on iChannel2.\n#define iVideo iChannel2\n#define iVideoResolution iChannelResolution[2].xy\n");
+        let what = match crate::video::Spec::parse(source) {
+            Some(crate::video::Spec::Image(path)) => format!("a Texture input with your picture ({path})"),
+            _ => "a Webcam or Video input".to_string(),
+        };
+        out.push_str(&format!("// iVideo: put {what} on iChannel2.\n#define iVideo iChannel2\n#define iVideoResolution iChannelResolution[2].xy\n"));
     }
     out.push('\n');
     out.push_str(source);

@@ -462,13 +462,15 @@ Follow-ups: FU-44 to FU-48. To try: UA-20.
 - Next: EdgeTAM per-frame tracking via TensorRT (FU-44), the remote pipeline (FU-45), click
   and scribble refinement (FU-46).
 
-### Pictures and the library panel
+### Pictures, colour ramps and the library panel
 
 Status (2026-11-08): **done** (branch `image-and-library`). Decision: ADR-74. Follow-up:
 FU-58. To try: UA-23.
 
 - ~~Image node~~: `// @video image:<path>`, Library → Video → Image, file… takes pictures,
   files dropped on the graph become Image or Video File nodes.
+- ~~Colour~~: HSV Adjust reworked (still by default, keeps alpha); Color Ramp and Gradient
+  Ramp with four colour stops.
 - ~~Collapsible library~~: sections start closed, sticky expand all / collapse all, open
   sections remembered per project.
 

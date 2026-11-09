@@ -466,6 +466,56 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     fragColor = vec4(mix(COLOR_A, COLOR_B, clamp(t, 0.0, 1.0)), 1.0);
 }
 "#),
+    ("Generate", "Gradient Ramp", r#"// A gradient through four colour stops: linear, radial, angular or diamond.
+const vec3 COLOR0 = vec3(0.05, 0.10, 0.35);  const float POS0 = 0.0;
+const vec3 COLOR1 = vec3(0.20, 0.60, 0.85);  const float POS1 = 0.4;
+const vec3 COLOR2 = vec3(0.95, 0.80, 0.45);  const float POS2 = 0.75;
+const vec3 COLOR3 = vec3(0.95, 0.35, 0.20);  const float POS3 = 1.0;
+const float SHAPE = 0.0;    // 0 linear, 1 radial, 2 angular (around the centre), 3 diamond
+const float ANGLE = 0.0;    // degrees: the direction (linear) or where the seam starts (angular)
+const vec2 CENTER = vec2(0.5, 0.5);
+const float SCALE = 1.0;    // below 1 the ramp ends sooner
+const float BLEND = 1.0;    // between stops: 0 hard steps, 1 linear, 2 smooth
+const float REPEAT = 0.0;   // 0 holds the end colours, 1 repeats the ramp, 2 mirrors it back and forth
+const float SPEED = 0.0;    // ramps per second, sliding the stops along
+vec3 between(vec3 a, vec3 b, float p0, float p1, float t) {
+    float f = clamp((t - p0) / max(p1 - p0, 1e-5), 0.0, 1.0);
+    if (BLEND < 0.5) f = step(1.0, f);
+    else if (BLEND > 1.5) f = smoothstep(0.0, 1.0, f);
+    return mix(a, b, f);
+}
+vec3 ramp(float t) {
+    if (t <= POS0) return COLOR0;
+    if (t < POS1) return between(COLOR0, COLOR1, POS0, POS1, t);
+    if (t < POS2) return between(COLOR1, COLOR2, POS1, POS2, t);
+    if (t < POS3) return between(COLOR2, COLOR3, POS2, POS3, t);
+    return COLOR3;
+}
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    float aspect = iResolution.x / iResolution.y;
+    vec2 p = fragCoord / iResolution.xy - CENTER;
+    p.x *= aspect;
+    float a = radians(ANGLE);
+    vec2 dir = vec2(cos(a), sin(a));
+    float t;
+    if (SHAPE < 0.5) {
+        // 0 on one edge of the frame, 1 on the opposite edge, along dir.
+        float reach = 0.5 * (abs(dir.x) * aspect + abs(dir.y));
+        t = dot(p, dir) / (2.0 * reach) + 0.5;
+    } else if (SHAPE < 1.5) {
+        t = length(p) / (0.5 * length(vec2(aspect, 1.0)));
+    } else if (SHAPE < 2.5) {
+        t = fract(atan(p.y, p.x) / 6.2831853 - ANGLE / 360.0);
+    } else {
+        t = (abs(p.x) + abs(p.y)) / (0.5 * (aspect + 1.0));
+    }
+    t = t / SCALE + iTime * SPEED;
+    if (REPEAT > 1.5) t = 1.0 - abs(fract(t * 0.5) * 2.0 - 1.0);
+    else if (REPEAT > 0.5) t = fract(t);
+    else t = clamp(t, 0.0, 1.0);
+    fragColor = vec4(ramp(t), 1.0);
+}
+"#),
     ("Generate", "Noise FBM", r#"// Fractal value noise, drifting. Good as a displacement or mask source.
 const float SCALE = 4.0;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -769,10 +819,12 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     ("Segment", "Segment Mask", concat!("// A mask of everything matching the prompts in a camera: white where found. Wire it into a\n// Composite's mask input (Mask, Masked Blend). Change the prompts on the @segment line.\n// @video camera\n// @segment person\n", segment_body!("0.0"))),
     ("Segment", "Segment Cutout", concat!("// Only the parts of a camera matching the prompts, on black (alpha is the mask).\n// @video camera\n// @segment person\n", segment_body!("1.0"))),
     ("Segment", "Segment Preview", concat!("// Each instance matching the prompts tinted and outlined, to see what the model finds.\n// @video camera\n// @segment person; cup\n", segment_body!("2.0"))),
-    ("Color", "HSV Adjust", r#"// Shift hue, scale saturation and brightness of iChannel0.
-const float HUE_SHIFT = 0.1;   // turns per second
-const float SATURATION = 1.2;
-const float BRIGHTNESS = 1.0;
+    ("Color", "HSV Adjust", r#"// Hue, saturation and value of iChannel0. Leaves alpha alone; 0/1/1 changes nothing.
+const float HUE = 0.0;         // hue offset in turns (0.5 swaps to the opposite colours)
+const float HUE_SPEED = 0.0;   // turns per second, to cycle the hue
+const float SATURATION = 1.0;  // 0 grey, 1 as is, above 1 more vivid
+const float VALUE = 1.0;       // brightness multiplier
+const float GAMMA = 1.0;       // above 1 lifts the darks, below 1 deepens them
 vec3 rgb2hsv(vec3 c) {
     vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
     vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
@@ -785,11 +837,12 @@ vec3 hsv2rgb(vec3 c) {
     return c.z * mix(vec3(1.0), clamp(p - 1.0, 0.0, 1.0), c.y);
 }
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {
-    vec3 hsv = rgb2hsv(texture(iChannel0, fragCoord / iResolution.xy).rgb);
-    hsv.x = fract(hsv.x + iTime * HUE_SHIFT);
+    vec4 src = texture(iChannel0, fragCoord / iResolution.xy);
+    vec3 hsv = rgb2hsv(max(src.rgb, 0.0));
+    hsv.x = fract(hsv.x + HUE + iTime * HUE_SPEED);
     hsv.y = clamp(hsv.y * SATURATION, 0.0, 1.0);
-    hsv.z *= BRIGHTNESS;
-    fragColor = vec4(hsv2rgb(hsv), 1.0);
+    hsv.z = pow(hsv.z, 1.0 / GAMMA) * VALUE;
+    fragColor = vec4(hsv2rgb(hsv), src.a);
 }
 "#),
     ("Color", "Levels", r#"// Black/white point, gamma and contrast for iChannel0.
@@ -827,6 +880,51 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     vec3 c = texture(iChannel0, fragCoord / iResolution.xy).rgb;
     float l = dot(c, vec3(0.299, 0.587, 0.114));
     fragColor = vec4(A + B * cos(6.2831 * (C * l + D)), 1.0);
+}
+"#),
+    ("Color", "Color Ramp", r#"// Maps iChannel0 through four colour stops: dark goes to COLOR0, bright to COLOR3.
+// Move the POS values (0..1, in order) to squeeze or stretch each band. Keeps alpha.
+const vec3 COLOR0 = vec3(0.02, 0.01, 0.08);  const float POS0 = 0.0;
+const vec3 COLOR1 = vec3(0.45, 0.05, 0.45);  const float POS1 = 0.35;
+const vec3 COLOR2 = vec3(1.00, 0.45, 0.10);  const float POS2 = 0.7;
+const vec3 COLOR3 = vec3(1.00, 0.95, 0.75);  const float POS3 = 1.0;
+const float INPUT = 0.0;    // what drives it: 0 brightness, 1 red, 2 green, 3 blue, 4 alpha, 5 hue
+const float BLEND = 1.0;    // between stops: 0 hard steps, 1 linear, 2 smooth
+const float OFFSET = 0.0;   // slides the input along the ramp
+const float CYCLE = 0.0;    // ramps per second; with REPEAT the bands flow
+const float REPEAT = 0.0;   // 1 wraps around instead of holding the end colours
+const float MIX = 1.0;      // 0 the original, 1 fully mapped
+float hue(vec3 c) {
+    vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+    vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+    vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+    float d = q.x - min(q.w, q.y);
+    return abs(q.z + (q.w - q.y) / (6.0 * d + 1e-10));
+}
+vec3 between(vec3 a, vec3 b, float p0, float p1, float t) {
+    float f = clamp((t - p0) / max(p1 - p0, 1e-5), 0.0, 1.0);
+    if (BLEND < 0.5) f = step(1.0, f);
+    else if (BLEND > 1.5) f = smoothstep(0.0, 1.0, f);
+    return mix(a, b, f);
+}
+vec3 ramp(float t) {
+    if (t <= POS0) return COLOR0;
+    if (t < POS1) return between(COLOR0, COLOR1, POS0, POS1, t);
+    if (t < POS2) return between(COLOR1, COLOR2, POS1, POS2, t);
+    if (t < POS3) return between(COLOR2, COLOR3, POS2, POS3, t);
+    return COLOR3;
+}
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec4 src = texture(iChannel0, fragCoord / iResolution.xy);
+    float t = dot(src.rgb, vec3(0.299, 0.587, 0.114));
+    if (INPUT > 0.5 && INPUT < 1.5) t = src.r;
+    if (INPUT > 1.5 && INPUT < 2.5) t = src.g;
+    if (INPUT > 2.5 && INPUT < 3.5) t = src.b;
+    if (INPUT > 3.5 && INPUT < 4.5) t = src.a;
+    if (INPUT > 4.5) t = hue(max(src.rgb, 0.0));
+    t += OFFSET + iTime * CYCLE;
+    t = REPEAT > 0.5 ? fract(t) : clamp(t, 0.0, 1.0);
+    fragColor = vec4(mix(src.rgb, ramp(t), MIX), src.a);
 }
 "#),
     ("Color", "Threshold", r#"// Hard black/white threshold on iChannel0's brightness.
