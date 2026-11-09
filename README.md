@@ -241,6 +241,20 @@ Ctrl over it) and it becomes a knob, ready for modulators:
 - Any other number becomes a knob named after what it's assigned to (`col_k`), or `k`.
 - The range is 0 to about twice the value; change it on the control card.
 
+**Arranging controls (ADR-77):**
+- **Moving:** drag a card by its name to move it within the bar, into a group, or onto a node
+  in control mode.
+- **Groups:** shift-click cards to pick them, then **group (n)** in the toolbar. A group is a
+  rounded box in its colour with a legend bar across the top. Its cards wrap inside it and it
+  stays together in the bar. Click its dot for another colour, double-click its name to rename
+  it, and × ungroups. Drop a card on a group to add it, or on bare bar space to take it out.
+- **Control mode:** ⊞ in a node's header turns its body into a panel of controls. Drag cards
+  onto it to move them off the bar, and drag them back onto the bar to return them. The ⊞
+  shows how many it holds while the node shows its picture. Deleting the node sends its
+  controls back to the bar.
+- **Node size:** drag a shader node's bottom-right corner to make it wider or narrower (the
+  preview keeps the project's aspect ratio). Double-click the corner for the usual size.
+
 **XY pads from two knobs:** Shift-click two knob or slider names in the bar, then **make XY
 pad** in the toolbar. The first becomes x, the second y. Modulation, MIDI mappings and script
 knobs move over, and shaders are rewritten to read `pad.x` / `pad.y` (or `mix(min, max,

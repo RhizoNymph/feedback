@@ -14,6 +14,19 @@ pub(super) const CARD_H: f32 = 128.0;
 const GAP: f32 = 8.0;
 /// Rows the bar grows to before it scrolls.
 const MAX_ROWS: usize = 2;
+/// A group's legend bar, and the padding inside its border.
+const LEGEND_H: f32 = 20.0;
+const GROUP_PAD: f32 = 6.0;
+/// Padding inside a node's control panel.
+const PANEL_PAD: f32 = 8.0;
+/// Group colours, picked in turn and cycled by clicking a group's dot.
+pub(super) const GROUP_COLORS: [u32; 8] = [0x4f8cff, 0xe0a030, 0x3fbf7f, 0xd0508a, 0x9a6cff, 0x40c0c8, 0xe06040, 0xb0b8c8];
+
+/// What the control bar shows, in order: single cards and groups of them.
+enum BarItem<'a> {
+    Card(&'a Param),
+    Group(&'a crate::graph::ControlGroup, Vec<&'a Param>),
+}
 const WIDGET_H: f32 = 56.0;
 /// Pixels of vertical drag for a knob's full range.
 const KNOB_TRAVEL: f32 = 200.0;
@@ -179,21 +192,320 @@ impl FeedbackApp {
         cx.notify();
     }
 
-    /// Shift-click on a card's name: picks it (for combining into an XY pad).
+    /// Shift-click on a card's name: picks it (to group the picked ones, or combine two into
+    /// an XY pad).
     fn pick_control(&mut self, id: ParamId, cx: &mut Context<Self>) {
         if let Some(i) = self.bar_selection.iter().position(|p| *p == id) {
             self.bar_selection.remove(i);
         } else {
             self.bar_selection.push(id);
-            if self.bar_selection.len() > 2 {
-                self.bar_selection.remove(0);
-            }
         }
         self.status = Some(match self.bar_selection.len() {
-            1 => "shift-click another knob or slider, then \"make XY pad\"".into(),
-            2 => "\"make XY pad\" in the toolbar combines them (first is x)".into(),
-            _ => "".into(),
+            0 => "".into(),
+            1 => "shift-click more controls, then \"group\" in the toolbar (or two knobs: \"make XY pad\")".into(),
+            2 => "\"group\" keeps them together; \"make XY pad\" combines them (first is x)".into(),
+            n => format!("\"group ({n})\" in the toolbar keeps them together").into(),
         });
+        cx.notify();
+    }
+
+    /// The picked controls become a group.
+    pub(super) fn group_picked(&mut self, cx: &mut Context<Self>) {
+        if self.bar_selection.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        let picked = std::mem::take(&mut self.bar_selection);
+        self.graph.group_params(&picked);
+        self.status = Some("grouped: double-click the name to rename it, click the dot for another colour".into());
+        cx.notify();
+    }
+
+    /// Where a dragged control card lands: before the card under the pointer (in its group,
+    /// or its node's panel), at the end of the group or the node panel under it, or at the end
+    /// of the bar.
+    pub(super) fn drop_card(&mut self, param: ParamId, cx: &mut Context<Self>) {
+        // Let go over itself: nothing moves.
+        if self.hover_param == Some(param) {
+            return;
+        }
+        let onto = self.hover_param;
+        let onto_home = onto.and_then(|p| self.graph.param(p)).and_then(|p| p.home);
+        self.checkpoint();
+        match (onto, onto_home, self.hover_group, self.hover_panel, self.hover_bar) {
+            (Some(_), Some(node), ..) => self.graph.home_param(param, node),
+            (Some(before), None, ..) => self.graph.move_param(param, Some(before), None),
+            (None, _, Some(group), ..) => self.graph.move_param(param, None, Some(group)),
+            (None, _, None, Some(node), _) => self.graph.home_param(param, node),
+            (None, _, None, None, true) => self.graph.move_param(param, None, None),
+            _ => return,
+        }
+        self.bar_selection.retain(|p| *p != param);
+        self.push_scene();
+        cx.notify();
+    }
+
+    /// The name of the card being dragged, following the pointer.
+    pub(super) fn render_card_ghost(&self) -> Option<AnyElement> {
+        let Some(Drag::Card { param, start, mouse }) = self.drag else { return None };
+        if f32::from((mouse.x - start.x).abs() + (mouse.y - start.y).abs()) <= 6.0 {
+            return None;
+        }
+        let name = self.graph.param(param)?.name.clone();
+        let hint = match (self.hover_param.filter(|p| *p != param), self.hover_group, self.hover_panel, self.hover_bar) {
+            (Some(_), ..) => "here",
+            (None, Some(_), ..) => "into the group",
+            (None, None, Some(_), _) => "into the node",
+            (None, None, None, true) => "to the bar",
+            _ => "drop on the bar, a group or a node in control mode",
+        };
+        Some(
+            div()
+                .absolute()
+                .left(mouse.x + px(10.))
+                .top(mouse.y + px(10.))
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(rgb(colors::NODE))
+                .border_1()
+                .border_color(rgb(colors::ACCENT))
+                .text_xs()
+                .font_family("Consolas")
+                .child(format!("{name} → {hint}"))
+                .into_any_element(),
+        )
+    }
+
+    /// A node's control panel (control mode): the cards moved into it, wrapping to its width.
+    pub(super) fn render_node_panel(&self, node: NodeId, width: f32, height: f32, cx: &mut Context<Self>) -> AnyElement {
+        let cards: Vec<&Param> = self.graph.params.iter().filter(|p| p.home == Some(node)).collect();
+        div()
+            .w(px(width))
+            .h(px(height))
+            .overflow_hidden()
+            .flex()
+            .flex_wrap()
+            .content_start()
+            .gap(px(GAP))
+            .p(px(PANEL_PAD))
+            .bg(rgb(colors::PANEL))
+            .when(cards.is_empty(), |d| {
+                d.items_center().child(
+                    div()
+                        .w_full()
+                        .text_xs()
+                        .text_color(rgb(colors::MUTED))
+                        .child("Drag control cards here from the bar (by their name). Drag one back onto the bar to return it."),
+                )
+            })
+            .children(cards.into_iter().map(|p| self.render_param_card(p, cx)))
+            .into_any_element()
+    }
+
+    /// The height a node's control panel needs at `width` screen pixels.
+    pub(super) fn panel_height(&self, node: NodeId, width: f32) -> f32 {
+        let n = self.graph.params.iter().filter(|p| p.home == Some(node)).count();
+        if n == 0 {
+            return 72.0;
+        }
+        let per_row = (((width - 2.0 * PANEL_PAD + GAP) / (CARD_W + GAP)).floor() as usize).max(1);
+        let rows = n.div_ceil(per_row);
+        2.0 * PANEL_PAD + rows as f32 * CARD_H + (rows - 1) as f32 * GAP
+    }
+
+    /// The bar's cards and groups in order; a group sits where its first member would.
+    fn bar_items(&self) -> Vec<BarItem<'_>> {
+        let params = self.bar_params();
+        let mut items = Vec::new();
+        let mut seen = Vec::new();
+        for p in &params {
+            match self.graph.group_of(p.id) {
+                Some(g) if !seen.contains(&g.id) => {
+                    seen.push(g.id);
+                    let members = g.members.iter().filter_map(|m| params.iter().find(|p| p.id == *m).copied()).collect();
+                    items.push(BarItem::Group(g, members));
+                }
+                Some(_) => {}
+                None => items.push(BarItem::Card(p)),
+            }
+        }
+        items
+    }
+
+    fn card_width(&self, p: &Param) -> f32 {
+        if self.param_edit.as_ref().is_some_and(|e| e.id == p.id) { CARD_EDIT_W } else { CARD_W }
+    }
+
+    /// A group's box size in the bar: as wide as its cards in one row, up to the bar's width,
+    /// wrapping inside.
+    fn group_size(&self, members: &[&Param], avail: f32) -> (f32, f32) {
+        let inner = avail - 2.0 * GROUP_PAD - 4.0;
+        let (mut rows, mut x, mut widest) = (1usize, 0.0f32, 0.0f32);
+        for p in members {
+            let w = self.card_width(p);
+            if x > 0.0 && x + GAP + w > inner {
+                rows += 1;
+                x = w;
+            } else {
+                x += if x > 0.0 { GAP } else { 0.0 } + w;
+            }
+            widest = widest.max(x);
+        }
+        let w = (widest.max(CARD_W) + 2.0 * GROUP_PAD + 4.0).min(avail);
+        (w, LEGEND_H + 2.0 * GROUP_PAD + 4.0 + rows as f32 * CARD_H + (rows - 1) as f32 * GAP)
+    }
+
+    /// The width the bar's items wrap in.
+    fn bar_avail(&self) -> f32 {
+        self.window_width.get() - 2.0 * GAP - 24.0
+    }
+
+    /// The heights of the rows the bar's items wrap onto.
+    fn bar_row_heights(&self) -> Vec<f32> {
+        let avail = self.bar_avail();
+        let mut sizes = vec![(super::audio_ui::AUDIO_CARD_W, CARD_H)];
+        for item in self.bar_items() {
+            sizes.push(match item {
+                BarItem::Card(p) => (self.card_width(p), CARD_H),
+                BarItem::Group(_, members) => self.group_size(&members, avail),
+            });
+        }
+        let mut rows = vec![0.0f32];
+        let mut x = 0.0;
+        for (w, h) in sizes {
+            if x > 0.0 && x + GAP + w > avail {
+                rows.push(h);
+                x = w;
+            } else {
+                x += if x > 0.0 { GAP } else { 0.0 } + w;
+                let last = rows.last_mut().unwrap();
+                *last = last.max(h);
+            }
+        }
+        rows
+    }
+
+    fn render_group(&self, g: &crate::graph::ControlGroup, members: Vec<&Param>, cx: &mut Context<Self>) -> AnyElement {
+        let gid = g.id;
+        let color = GROUP_COLORS[g.color % GROUP_COLORS.len()];
+        let (w, _) = self.group_size(&members, self.bar_avail());
+        let card_over = matches!(self.drag, Some(Drag::Card { .. })) && self.hover_group == Some(gid) && self.hover_param.is_none();
+        let renaming = self.group_rename.as_ref().filter(|(id, ..)| *id == gid).map(|(_, input, _)| input.clone());
+        let legend = div()
+            .h(px(LEGEND_H))
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .bg(rgba((color << 8) | 0x40))
+            .child(
+                div()
+                    .id(SharedString::from(format!("gdot-{gid}")))
+                    .size(px(10.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(rgb(color))
+                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Another colour").build(window, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.checkpoint();
+                            if let Some(g) = this.graph.groups.iter_mut().find(|g| g.id == gid) {
+                                g.color = (g.color + 1) % GROUP_COLORS.len();
+                            }
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(match renaming {
+                Some(input) => div().flex_1().child(Input::new(&input).xsmall()).into_any_element(),
+                None => div()
+                    .id(SharedString::from(format!("gname-{gid}")))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(rgb(colors::TEXT))
+                    .child(g.name.clone())
+                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Double-click to rename").build(window, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            if ev.click_count >= 2 {
+                                cx.stop_propagation();
+                                this.begin_group_rename(gid, window, cx);
+                            }
+                        }),
+                    )
+                    .into_any_element(),
+            })
+            .child(div().text_xs().text_color(rgb(colors::MUTED)).child(format!("{}", members.len())))
+            .child(
+                icon_button(SharedString::from(format!("gdel-{gid}")), "×")
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("Ungroup (the controls stay in the bar)").build(window, cx)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.checkpoint();
+                            this.graph.groups.retain(|g| g.id != gid);
+                            cx.notify();
+                        }),
+                    ),
+            );
+        div()
+            .id(SharedString::from(format!("group-{gid}")))
+            .w(px(w))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .rounded_lg()
+            .overflow_hidden()
+            .border_2()
+            .border_color(rgb(if card_over { colors::TEXT } else { color }))
+            .bg(rgba((color << 8) | 0x10))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let next = if *hovered { Some(gid) } else { None };
+                if (*hovered || this.hover_group == Some(gid)) && this.hover_group != next {
+                    this.hover_group = next;
+                    cx.notify();
+                }
+            }))
+            .child(legend)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .content_start()
+                    .gap(px(GAP))
+                    .p(px(GROUP_PAD))
+                    .children(members.into_iter().map(|p| self.render_param_card(p, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn begin_group_rename(&mut self, gid: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.graph.groups.iter().find(|g| g.id == gid).map(|g| g.name.clone()) else { return };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        let sub = cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                let new = input.read(cx).value().trim().to_string();
+                if !new.is_empty() {
+                    this.checkpoint();
+                    if let Some(g) = this.graph.groups.iter_mut().find(|g| g.id == gid) {
+                        g.name = new;
+                    }
+                }
+                this.group_rename = None;
+                cx.notify();
+            }
+        });
+        input.update(cx, |i, cx| i.focus(window, cx));
+        self.group_rename = Some((gid, input, sub));
         cx.notify();
     }
 
@@ -360,19 +672,7 @@ impl FeedbackApp {
 
     /// Rows the cards wrap onto at the current width, and how many of them are shown.
     pub(super) fn bar_rows(&self) -> (usize, usize) {
-        let avail = self.window_width.get() - 2.0 * GAP;
-        let widths = std::iter::once(super::audio_ui::AUDIO_CARD_W).chain(self.bar_params().into_iter().map(|p| {
-            if self.param_edit.as_ref().is_some_and(|e| e.id == p.id) { CARD_EDIT_W } else { CARD_W }
-        }));
-        let (mut rows, mut x) = (1, 0.0);
-        for w in widths {
-            if x > 0.0 && x + GAP + w > avail {
-                rows += 1;
-                x = w;
-            } else {
-                x += if x > 0.0 { GAP } else { 0.0 } + w;
-            }
-        }
+        let rows = self.bar_row_heights().len();
         (rows, rows.min(if self.bar_expanded { MAX_ROWS } else { 1 }))
     }
 
@@ -401,10 +701,19 @@ impl FeedbackApp {
         }
         // Cards wrap; the bar grows to two rows and scrolls vertically past that.
         let (_, rows) = self.bar_rows();
+        let heights = self.bar_row_heights();
+        let shown: f32 = heights.iter().take(rows).sum::<f32>() + GAP * (rows - 1) as f32;
+        let card_over_bar = matches!(self.drag, Some(Drag::Card { .. })) && self.hover_bar && self.hover_param.is_none() && self.hover_group.is_none();
         let bar = div()
             .id("controls")
             .track_scroll(&self.bar_scroll)
-            .h(px(CARD_H * rows as f32 + GAP * (rows - 1) as f32 + 2.0 * GAP))
+            .h(px(shown + 2.0 * GAP))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if this.hover_bar != *hovered {
+                    this.hover_bar = *hovered;
+                    cx.notify();
+                }
+            }))
             .flex_shrink_0()
             .flex()
             .flex_wrap()
@@ -414,7 +723,7 @@ impl FeedbackApp {
             .pr(px(24.))
             .py_2()
             .overflow_y_scroll()
-            .bg(rgb(colors::PANEL))
+            .bg(rgb(if card_over_bar { 0x1d2433 } else { colors::PANEL }))
             .border_b_1()
             .border_color(rgb(colors::BORDER))
             .child(self.render_audio_card(cx))
@@ -430,7 +739,10 @@ impl FeedbackApp {
                                 it between just those."),
                 )
             })
-            .children(self.bar_params().into_iter().map(|p| self.render_param_card(p, cx)));
+            .children(self.bar_items().into_iter().map(|item| match item {
+                BarItem::Card(p) => self.render_param_card(p, cx).into_any_element(),
+                BarItem::Group(g, members) => self.render_group(g, members, cx),
+            }));
         div()
             .relative()
             .flex_shrink_0()
@@ -450,7 +762,8 @@ impl FeedbackApp {
         let encoders = self.bank_encoders(id);
         let touched = self.push_touch.is_some_and(|s| encoders.contains(&(s + 1)));
         let picked = self.bar_selection.contains(&id);
-        let border = if learning {
+        let card_target = matches!(self.drag, Some(Drag::Card { param, .. }) if param != id) && hovered;
+        let border = if learning || card_target {
             colors::PORT_OUT
         } else if picked {
             colors::TEXT
@@ -490,15 +803,21 @@ impl FeedbackApp {
                     .when(picked, |d| d.text_color(rgb(colors::ACCENT)))
                     .child(p.name.clone())
                     .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("Shift-click two knobs to combine them into an XY pad")
+                        gpui_kit::component::tooltip::Tooltip::new(
+                            "Drag by the name to move it: within the bar, into a group, or onto a node in control mode. Shift-click to pick it for grouping (or two knobs for an XY pad)",
+                        )
                             .build(window, cx)
                     })
+                    .cursor_grab()
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
                             if ev.modifiers.shift {
-                                cx.stop_propagation();
                                 this.pick_control(id, cx);
+                            } else {
+                                // Dragging a card by its name moves it (see `drop_card`).
+                                this.drag = Some(Drag::Card { param: id, start: ev.position, mouse: ev.position });
                             }
                         }),
                     ),

@@ -1,0 +1,16 @@
+id = 26
+title = "Try moving controls into nodes, grouping them, and resizing nodes"
+phase = "13"
+blocking = false
+why = """I checked the drawing in the app with a project set up by hand: two groups, a node in control mode holding two knobs, and a widened node, at 60 fps. The model behind the drags has a test. The drags and clicks themselves couldn't be driven, because Windows wouldn't give my test window focus while you were using the PC."""
+steps = [
+  "Click ⊞ on a node's header: its body should become an empty panel saying to drag controls there.",
+  "Drag a knob card by its name from the bar onto that node: it should leave the bar and work from the node. Drag it back onto bare bar space: it returns to the end of the bar.",
+  "Shift-click three cards, then group (3) in the toolbar: they should sit together in a coloured box with a legend. Click its dot, double-click its name, drag another card onto it, and drag one out onto the bar.",
+  "Drag a node's bottom-right corner: the node and its preview should grow, staying sharp; double-click the corner to reset.",
+  "Ctrl+Z after each of these should undo it, and Save then reopening should keep them.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

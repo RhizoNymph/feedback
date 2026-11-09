@@ -1,0 +1,51 @@
+id = 77
+title = "Shader nodes resize by their width; control mode turns a node into a panel of controls moved off the bar; the bar holds coloured groups"
+status = "accepted"
+date = "2026-11-09"
+phase = "13"
+context = """The control bar was filling up. The user asked for three things:
+- Resizable nodes.
+- A mode switch on a node that turns it into a place to put controls, moved down from the top bar, to clear space there.
+- Groups in the top bar: controls that stay next to each other but arrange within their own sub-grid, inside colour-coded rounded borders with a legend bar across the top."""
+decision = """**Resizing.**
+- A shader node has an optional `width` (graph units, 140 to 1200). Its preview keeps the project's aspect ratio, so the width sets the height too.
+- A grip in the bottom-right corner drags it, and double-clicking the grip resets it.
+- Previews render at the widest node's width (capped at 1200), so an enlarged node stays sharp.
+- Everything that placed shader nodes by `NODE_W` now asks the node: port positions, wires, the on-screen test and the corner.
+
+**Control mode.**
+- `Node::controls` (the ⊞ in the header) swaps the node's preview for a panel. The panel shows the controls whose `Param::home` is that node, as ordinary cards (knobs, sliders, text boxes; edit, delete, MIDI all work) wrapping to the node's width.
+- The node is as tall as the panel needs. The panel is laid out in screen pixels, so it doesn't shrink with the graph's zoom; ports and wires follow its height.
+- A node in control mode isn't previewed. It's still rendered when something downstream needs its picture.
+- A control with a home isn't in the bar. Deleting the node sends it back.
+- The ⊞ shows the number of controls it holds while the node shows its picture.
+
+**Moving cards.**
+- Dragging a card by its name (it shows a grab cursor) moves it. Where it lands:
+  - before the card under the pointer, joining that card's group or node panel
+  - at the end of the group under it
+  - into the control-mode node under it
+  - at the end of the bar, out of any group
+- A label follows the pointer saying where it will land, and the target card, group or node lights up.
+- The drop is decided at the window-level mouse-up from hover state, like modulation wires. Letting go over the card itself does nothing.
+- The order lives in `Graph::params`, so it's saved and undoable.
+
+**Groups.**
+- `Graph::groups` is a list of `ControlGroup { id, name, color, members }`.
+- Shift-click now picks any number of cards. **group (n)** appears in the toolbar beside **make XY pad**, which still needs exactly two.
+- A group sits in the bar where its first member would. It's a box with a 2 px border in its colour (eight colours, the next unused one by default), a legend bar tinted in the colour with a dot, the name and a count, and ×. Its cards wrap inside the box.
+- The box is as wide as its cards in one row, up to the bar's width.
+- Clicking the dot cycles the colour, double-clicking the name renames it, and × ungroups (the controls stay).
+- A group emptied by deletes or moves goes away.
+- The bar's height now comes from the real row heights, since a group is taller than a card.
+
+Checked in the app with a project set up this way: two groups, a node in control mode holding two knobs, and a widened node. It drew as intended at 60.00 fps. A model test covers grouping, reordering, moving into a node and the clean-ups."""
+alternatives = """- **Free resizing in both directions.** The preview has the project's aspect ratio, so a free height would letterbox it. The panel's height follows its controls instead.
+- **Control mode keeping the preview above the panel.** It makes tall nodes, and the point was to make room. The node's picture is a click away (⊞), and BG/PANE show it bigger anyway.
+- **Scaling the panel's cards with the graph's zoom.** gpui has no transform for a subtree, and every card would need its sizes multiplied. Instead they stay readable at any zoom and the node gets taller.
+- **Groups as a separate row or a sidebar.** They'd break the single wrapping bar; inline boxes keep the bar one flow."""
+consequences = """- Modulator and audio nodes keep their fixed width (FU-62).
+- At low zoom a control-mode node is one card wide and tall.
+- Dragging cards (between the bar, groups and nodes) couldn't be driven in my checks, because Windows didn't give the test window focus while the machine was in use. The pieces are tested separately (UA-26)."""
+overruled = false
+overrule_notes = ""

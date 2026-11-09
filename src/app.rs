@@ -79,6 +79,9 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 const NODE_W: f32 = 208.0;
+/// How narrow and wide a shader node can be made.
+const MIN_NODE_W: f32 = 140.0;
+const MAX_NODE_W: f32 = 1200.0;
 const HEADER_H: f32 = 26.0;
 const PORT: f32 = 12.0;
 const EDITOR_W: f32 = 520.0;
@@ -144,6 +147,11 @@ enum Drag {
     Keyframe { take: usize, param: ParamId, index: usize },
     /// A number in the code editor (the state is in `tweak`).
     Tweak,
+    /// A shader node's resize corner (its width, in graph units).
+    NodeSize { id: NodeId, start_x: Pixels, start_w: f32 },
+    /// A control card being moved: to another place in the bar, into a group or into a
+    /// node's control panel. Window coordinates.
+    Card { param: ParamId, start: Point<Pixels>, mouse: Point<Pixels> },
 }
 
 pub struct FeedbackApp {
@@ -185,6 +193,12 @@ pub struct FeedbackApp {
     tweak: Option<tweak_ui::Tweak>,
     tweak_hover: Option<Bounds<Pixels>>,
     hover_mod: Option<NodeId>,
+    /// What a dragged control card would land in: a group, a node's control panel, the bar.
+    hover_group: Option<u64>,
+    hover_panel: Option<NodeId>,
+    hover_bar: bool,
+    /// A group's name being edited in its legend.
+    group_rename: Option<(u64, Entity<InputState>, Subscription)>,
     graph_view: GraphView,
     /// Periodic fps and timing log, when `FEEDBACK_STATS` is set.
     stats: Option<Stats>,
@@ -232,7 +246,7 @@ pub struct FeedbackApp {
     /// The page of eight controls bank encoders (Push) drive, and the encoder being touched.
     push_page: usize,
     push_touch: Option<usize>,
-    /// Controls shift-clicked in the bar (to combine two into an XY pad).
+    /// Controls shift-clicked in the bar (to group them, or combine two into an XY pad).
     bar_selection: Vec<ParamId>,
     /// The TRACKS view replaces the graph.
     tracks_view: bool,
@@ -383,6 +397,10 @@ impl FeedbackApp {
             tweak: None,
             tweak_hover: None,
             hover_mod: None,
+            hover_group: None,
+            hover_panel: None,
+            hover_bar: false,
+            group_rename: None,
             graph_view: GraphView::All,
             stats: std::env::var_os("FEEDBACK_STATS").map(|_| Stats::new()),
             selected: None,
@@ -563,7 +581,6 @@ impl FeedbackApp {
         let size = self.graph_bounds.get().size;
         let (w, h) = (f32::from(size.width), f32::from(size.height));
         let z = self.zoom;
-        let node_h = (HEADER_H + self.preview_height()) * z;
         let (px_, py_) = (f32::from(self.pan.x), f32::from(self.pan.y));
         let mut visible: HashSet<NodeId> = self
             .graph
@@ -575,7 +592,10 @@ impl FeedbackApp {
                 }
                 let p = n.pos_in(self.graph_view);
                 let (x, y) = (p[0] * z + px_, p[1] * z + py_);
-                x < w && x + NODE_W * z > 0.0 && y < h && y + node_h > 0.0
+                let node_h = (HEADER_H + self.node_body_h(n)) * z;
+                // A node in control mode shows no preview (its picture can still be needed
+                // downstream, which `upstream` takes care of).
+                !n.controls && x < w && x + self.node_w(n) * z > 0.0 && y < h && y + node_h > 0.0
             })
             .map(|n| n.id)
             .collect();
@@ -641,7 +661,8 @@ impl FeedbackApp {
                 .collect(),
             order: self.graph.render_order(),
             resolution: self.graph.resolution,
-            preview_width: (NODE_W * scale) as u32,
+            // As wide as the widest node, so a node made bigger stays sharp.
+            preview_width: (self.graph.nodes.iter().map(|n| self.node_w(n)).fold(NODE_W, f32::max).min(MAX_NODE_W) * scale) as u32,
             preview_nodes: Some(self.visible_previews()),
             views,
             transport: TransportState {
@@ -843,17 +864,29 @@ impl FeedbackApp {
         cx.notify();
     }
 
-    fn preview_height(&self) -> f32 {
-        let [w, h] = self.graph.resolution;
-        NODE_W * h as f32 / w as f32
+    /// A shader node's width in graph units.
+    fn node_w(&self, node: &crate::graph::Node) -> f32 {
+        node.width.unwrap_or(NODE_W)
+    }
+
+    /// The height of a shader node's body (below its header) in graph units: its preview at
+    /// the project's aspect ratio, or in control mode its panel of controls (laid out in
+    /// screen pixels, so it's divided by the zoom).
+    fn node_body_h(&self, node: &crate::graph::Node) -> f32 {
+        let w = self.node_w(node);
+        if node.controls {
+            return self.panel_height(node.id, w * self.zoom) / self.zoom;
+        }
+        let [rw, rh] = self.graph.resolution;
+        w * rh as f32 / rw as f32
     }
 
     /// Port centre in graph-local coordinates.
     fn port_pos(&self, id: NodeId, port: Option<usize>) -> Option<Point<Pixels>> {
         let node = self.graph.node(id)?;
-        let ph = self.preview_height();
+        let ph = self.node_body_h(node);
         let (x, y) = match port {
-            None => (NODE_W, HEADER_H + ph / 2.0),
+            None => (self.node_w(node), HEADER_H + ph / 2.0),
             Some(i) => (0.0, HEADER_H + ph * (i + 1) as f32 / (node.port_count() + 1) as f32),
         };
         let p = node.pos_in(self.graph_view);
@@ -885,6 +918,15 @@ impl FeedbackApp {
                     node.set_pos_in(self.graph_view, pos);
                 }
             }
+            Some(Drag::NodeSize { id, start_x, start_w }) => {
+                let w = (*start_w + f32::from(position.x - *start_x) / zoom).clamp(MIN_NODE_W, MAX_NODE_W);
+                let id = *id;
+                if let Some(node) = self.graph.node_mut(id) {
+                    node.width = (w != NODE_W).then_some(w);
+                }
+                self.push_scene();
+            }
+            Some(Drag::Card { mouse, .. }) => *mouse = position,
             Some(Drag::Wire { mouse, .. }) => *mouse = local,
             Some(Drag::Resize { panel, start_x, start_w }) => {
                 let widths = [
@@ -979,6 +1021,13 @@ impl FeedbackApp {
                     p.value = [0.0, 0.0];
                 }
                 self.push_scene();
+                cx.notify();
+            }
+            Some(Drag::Card { param, start, mouse }) => {
+                let moved = f32::from((mouse.x - start.x).abs() + (mouse.y - start.y).abs()) > 6.0;
+                if moved {
+                    self.drop_card(param, cx);
+                }
                 cx.notify();
             }
             Some(Drag::Mouse { .. }) => {
@@ -1115,6 +1164,15 @@ impl FeedbackApp {
                         this.add_control(kind, window, cx)
                     }))
             }))
+            .when(!self.bar_selection.is_empty(), |d| {
+                d.child(
+                    Button::new("make-group")
+                        .small()
+                        .label(format!("group ({})", self.bar_selection.len()))
+                        .tooltip("Keep the shift-clicked controls together in a coloured, labelled box in the bar")
+                        .on_click(cx.listener(|this, _, _, cx| this.group_picked(cx))),
+                )
+            })
             .when(self.bar_selection.len() == 2, |d| {
                 d.child(
                     Button::new("make-xy")
@@ -1172,14 +1230,19 @@ impl FeedbackApp {
 
     fn render_node(&self, id: NodeId, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let node = self.graph.node(id).unwrap();
-        let ph = self.preview_height();
+        let ph = self.node_body_h(node);
+        let nw = self.node_w(node);
+        let control_mode = node.controls;
+        let card_over = matches!(self.drag, Some(Drag::Card { .. })) && self.hover_panel == Some(id);
         let selected = self.selection.contains(&id) || self.selected == Some(id);
         let error = self.errors.contains_key(&id);
         let in_hovered_scope = self
             .hover_param
             .and_then(|p| self.graph.param(p))
             .is_some_and(|p| p.applies_to(id));
-        let border = if error {
+        let border = if card_over {
+            colors::ACCENT
+        } else if error {
             colors::ERROR
         } else if in_hovered_scope {
             colors::SCOPE
@@ -1194,6 +1257,16 @@ impl FeedbackApp {
         let zp = move |v: f32| px(v * z);
         let ports = node.port_count();
         let inputs = node.inputs;
+
+        let preview = if control_mode {
+            self.render_node_panel(id, nw * z, ph * z, cx)
+        } else {
+            match self.previews.get(&id) {
+                Some(image) => img(image.clone()).w(zp(nw)).h(zp(ph)).into_any_element(),
+                None => div().w(zp(nw)).h(zp(ph)).bg(rgb(0x000000)).into_any_element(),
+            }
+        };
+        let hosted = self.graph.params.iter().filter(|p| p.home == Some(id)).count();
 
         let toggle = |label: &'static str, on: bool, tooltip_slot: ViewSlot| {
             div()
@@ -1238,16 +1311,13 @@ impl FeedbackApp {
                 })
         };
 
-        let preview = match self.previews.get(&id) {
-            Some(image) => img(image.clone()).w(zp(NODE_W)).h(zp(ph)).into_any_element(),
-            None => div().w(zp(NODE_W)).h(zp(ph)).bg(rgb(0x000000)).into_any_element(),
-        };
 
         div()
+            .id(SharedString::from(format!("node-{id}")))
             .absolute()
             .left(pos.x)
             .top(pos.y)
-            .w(zp(NODE_W))
+            .w(zp(nw))
             .child(
                 div()
                     .rounded_md()
@@ -1281,6 +1351,36 @@ impl FeedbackApp {
                                                 this.drag = None;
                                                 this.begin_rename(id, window, cx);
                                             }
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("ctrl-{id}")))
+                                    .px_1()
+                                    .rounded_sm()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .text_color(rgb(if control_mode { colors::ACCENT } else { colors::MUTED }))
+                                    .bg(rgb(if control_mode { 0x22344d } else { colors::NODE }))
+                                    .hover(|s| s.text_color(rgb(colors::TEXT)))
+                                    .child(if hosted > 0 && !control_mode { format!("⊞{hosted}") } else { "⊞".to_string() })
+                                    .tooltip(|window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            "Control mode: show this node's controls instead of its picture. Drag cards from the control bar onto it to move them here",
+                                        )
+                                        .build(window, cx)
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.checkpoint();
+                                            if let Some(n) = this.graph.node_mut(id) {
+                                                n.controls = !n.controls;
+                                            }
+                                            this.push_scene();
+                                            cx.notify();
                                         }),
                                     ),
                             )
@@ -1327,7 +1427,7 @@ impl FeedbackApp {
             // Output on the right edge.
             .child(
                 port_dot(colors::PORT_OUT, true)
-                    .left(zp(NODE_W) - px(PORT / 2.0))
+                    .left(zp(nw) - px(PORT / 2.0))
                     .top(zp(HEADER_H + ph / 2.0) - px(PORT / 2.0))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1366,6 +1466,58 @@ impl FeedbackApp {
                     this.drag = Some(Drag::Node { id, grab: local - node_pos });
                 }),
             )
+            // The resize corner: drag to make the node wider or narrower (double-click: back to
+            // the usual size).
+            .child(
+                div()
+                    .id(SharedString::from(format!("size-{id}")))
+                    .absolute()
+                    .left(zp(nw) - px(12.))
+                    .top(zp(HEADER_H + ph) - px(12.))
+                    .size(px(12.))
+                    .cursor(CursorStyle::ResizeUpLeftDownRight)
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            |b, (), window, _| {
+                                // Two short diagonal strokes, like a window's grip.
+                                for k in [4.0f32, 8.0] {
+                                    let mut path = PathBuilder::stroke(px(1.5));
+                                    path.move_to(point(b.origin.x + px(11.0 - k), b.origin.y + px(11.0)));
+                                    path.line_to(point(b.origin.x + px(11.0), b.origin.y + px(11.0 - k)));
+                                    if let Ok(path) = path.build() {
+                                        window.paint_path(path, rgb(colors::MUTED));
+                                    }
+                                }
+                            },
+                        )
+                        .size_full(),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.checkpoint();
+                            if ev.click_count >= 2 {
+                                if let Some(n) = this.graph.node_mut(id) {
+                                    n.width = None;
+                                }
+                                this.push_scene();
+                            } else {
+                                let start_w = this.graph.node(id).map_or(NODE_W, |n| this.node_w(n));
+                                this.drag = Some(Drag::NodeSize { id, start_x: ev.position.x, start_w });
+                            }
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let next = if *hovered && this.graph.node(id).is_some_and(|n| n.controls) { Some(id) } else { None };
+                if (*hovered || this.hover_panel == Some(id)) && this.hover_panel != next {
+                    this.hover_panel = next;
+                    cx.notify();
+                }
+            }))
     }
 
     fn render_graph(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1781,6 +1933,7 @@ impl Render for FeedbackApp {
             .children(self.render_timeline(cx))
             .child(self.render_status_bar())
             .children(self.render_mod_wire())
+            .children(self.render_card_ghost())
             .children(self.render_export_overlay(cx))
             .children(self.render_audio_settings(cx))
             .children(self.render_rename(cx));

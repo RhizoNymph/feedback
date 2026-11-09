@@ -38,6 +38,14 @@ pub struct Node {
     /// Unsaved edits since the shader file was last written.
     #[serde(skip)]
     pub dirty: bool,
+    /// Its width in the graph, when it has been resized (the preview keeps the project's
+    /// aspect ratio).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
+    /// Control mode: the node shows the controls moved into it (`Param::home`) instead of its
+    /// preview.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub controls: bool,
 }
 
 /// A filtered view of the graph. Each keeps its own node layout.
@@ -204,6 +212,20 @@ pub struct Param {
     /// A text control's text.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
+    /// The node whose control panel it has been moved into, off the control bar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<NodeId>,
+}
+
+/// Controls kept together in the control bar inside a coloured, labelled border.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct ControlGroup {
+    pub id: u64,
+    pub name: String,
+    /// Index into the group palette (`GROUP_COLORS` in the app).
+    pub color: usize,
+    /// In the order they're shown.
+    pub members: Vec<ParamId>,
 }
 
 /// A control driving a script's knob (`uniform float`): the knob follows the control's
@@ -401,6 +423,9 @@ pub struct Graph {
     /// The generated nodes that blend the tracks' pictures, in chain order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mix: Vec<NodeId>,
+    /// Groups of controls in the control bar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<ControlGroup>,
 }
 
 impl Graph {
@@ -426,6 +451,8 @@ impl Graph {
             source: Arc::new(source.to_string()),
             rev: 1,
             dirty: true,
+            width: None,
+            controls: false,
         });
         id
     }
@@ -480,6 +507,7 @@ impl Graph {
             audio: Vec::new(),
             scripts: Vec::new(),
             text: String::new(),
+            home: None,
         });
         self.migrate_audio_param(id);
         id
@@ -747,6 +775,7 @@ impl Graph {
 
     pub fn remove_param(&mut self, id: ParamId) {
         self.params.retain(|p| p.id != id);
+        self.ungroup_param(id);
         self.prune_devices();
         self.prune_midi();
         for m in &mut self.modulators {
@@ -814,6 +843,76 @@ impl Graph {
         }
         self.node_mut(node)?.set_source(rewritten);
         Some(id)
+    }
+
+    /// The group a control is in.
+    pub fn group_of(&self, param: ParamId) -> Option<&ControlGroup> {
+        self.groups.iter().find(|g| g.members.contains(&param))
+    }
+
+    /// Takes a control out of its group; a group left empty goes.
+    pub fn ungroup_param(&mut self, param: ParamId) {
+        for g in &mut self.groups {
+            g.members.retain(|m| *m != param);
+        }
+        self.groups.retain(|g| !g.members.is_empty());
+    }
+
+    /// Makes a group of `members` (taking them out of any others), named "group N" with the
+    /// next colour. Returns its id.
+    pub fn group_params(&mut self, members: &[ParamId]) -> u64 {
+        for m in members {
+            self.ungroup_param(*m);
+        }
+        let id = self.groups.iter().map(|g| g.id + 1).max().unwrap_or(1);
+        let name = (1..).map(|i| format!("group {i}")).find(|n| self.groups.iter().all(|g| &g.name != n)).unwrap();
+        let color = (0..).find(|c| self.groups.iter().all(|g| g.color != *c)).unwrap();
+        // In the bar's order, not the order they were picked.
+        let mut members: Vec<ParamId> = self.params.iter().map(|p| p.id).filter(|p| members.contains(p)).collect();
+        members.dedup();
+        self.groups.push(ControlGroup { id, name, color, members });
+        id
+    }
+
+    /// Moves control `param` to sit just before `before` (in the bar's order, and into
+    /// `before`'s group, or out of any group if `before` has none), or to the end of group
+    /// `into` when `before` is None, or out of any group to the end of the bar when both are
+    /// None. It comes back to the bar from a node panel either way.
+    pub fn move_param(&mut self, param: ParamId, before: Option<ParamId>, into: Option<u64>) {
+        if before == Some(param) {
+            return;
+        }
+        let Some(at) = self.params.iter().position(|p| p.id == param) else { return };
+        self.ungroup_param(param);
+        let mut moved = self.params.remove(at);
+        moved.home = None;
+        match before.and_then(|b| self.params.iter().position(|p| p.id == b)) {
+            Some(i) => {
+                self.params.insert(i, moved);
+                let b = before.unwrap();
+                if let Some(g) = self.groups.iter_mut().find(|g| g.members.contains(&b)) {
+                    let j = g.members.iter().position(|m| *m == b).unwrap();
+                    g.members.insert(j, param);
+                }
+            }
+            None => {
+                self.params.push(moved);
+                if let Some(g) = into.and_then(|id| self.groups.iter_mut().find(|g| g.id == id)) {
+                    g.members.push(param);
+                }
+            }
+        }
+    }
+
+    /// Moves control `param` into node `node`'s control panel (out of the bar and any group).
+    pub fn home_param(&mut self, param: ParamId, node: NodeId) {
+        if self.node(node).is_none() {
+            return;
+        }
+        self.ungroup_param(param);
+        if let Some(p) = self.param_mut(param) {
+            p.home = Some(node);
+        }
     }
 
     /// The text control called `name`.
@@ -940,6 +1039,10 @@ impl Graph {
         for p in &mut self.params {
             if let Scope::Nodes(ids) = &mut p.scope {
                 ids.retain(|n| *n != id);
+            }
+            // Controls in its panel go back to the bar.
+            if p.home == Some(id) {
+                p.home = None;
             }
         }
         self.nodes.retain(|n| n.id != id);
@@ -1104,6 +1207,38 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controls_group_reorder_and_move_into_nodes() {
+        let mut g = Graph::default();
+        let n = g.add_node("n", [0.0, 0.0], "");
+        let [a, b, c, d] = [0; 4].map(|_| g.add_param(ControlKind::Knob, Scope::All));
+        // Grouped in bar order, whatever order they were picked in.
+        let grp = g.group_params(&[c, a]);
+        assert_eq!(g.groups[0].members, vec![a, c]);
+        assert_eq!(g.groups[0].name, "group 1");
+        // Dropped before a grouped control: joins that group there.
+        g.move_param(d, Some(c), None);
+        assert_eq!(g.groups[0].members, vec![a, d, c]);
+        assert_eq!(g.params.iter().map(|p| p.id).collect::<Vec<_>>(), vec![a, b, d, c]);
+        // Dropped on the bar: out of the group, to the end.
+        g.move_param(a, None, None);
+        assert_eq!(g.groups[0].members, vec![d, c]);
+        assert_eq!(g.params.last().unwrap().id, a);
+        // Dropped on the group: its end.
+        g.move_param(b, None, Some(grp));
+        assert_eq!(g.groups[0].members, vec![d, c, b]);
+        // Into a node's panel: out of the group; deleting the node sends it back.
+        g.home_param(c, n);
+        assert_eq!(g.param(c).unwrap().home, Some(n));
+        assert_eq!(g.groups[0].members, vec![d, b]);
+        g.remove_node(n);
+        assert_eq!(g.param(c).unwrap().home, None);
+        // A group emptied by deletes goes.
+        g.remove_param(d);
+        g.remove_param(b);
+        assert!(g.groups.is_empty());
+    }
 
     fn knob(g: &mut Graph, name: &str, value: f32, range: [f32; 2], scope: Scope) -> ParamId {
         let id = g.add_param(ControlKind::Knob, scope);

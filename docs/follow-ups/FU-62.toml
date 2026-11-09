@@ -1,0 +1,13 @@
+id = 62
+title = "Node controls: resize modulator and audio nodes; scale panels with zoom; groups on Push pages"
+phase = "13"
+priority = "low"
+why = """ADR-77 left some gaps:
+- Only shader nodes resize.
+- A control-mode panel's cards keep their size at any zoom.
+- Groups don't carry over to the Push encoder pages, which still page through the bar's order."""
+details = """Ideas:
+- **Other nodes:** modulator and audio nodes could take the same `width` and corner.
+- **Zoom:** smaller card variants for panels below 70% zoom.
+- **Push:** a group could be a Push page (eight encoders), with its name on the display."""
+status = "open"

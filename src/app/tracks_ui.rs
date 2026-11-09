@@ -89,9 +89,13 @@ impl FeedbackApp {
     /// The controls in the bar: the focused track's face, or all of them.
     pub(super) fn bar_params(&self) -> Vec<&crate::graph::Param> {
         match self.focus_track.and_then(|d| self.graph.device(d)) {
-            Some(d) => d.controls.iter().filter_map(|id| self.graph.param(*id)).collect(),
-            None => self.graph.params.iter().collect(),
+            Some(d) => d.controls.iter().filter_map(|id| self.graph.param(*id)).collect::<Vec<_>>(),
+            None => self.graph.params.iter().collect::<Vec<_>>(),
         }
+        .into_iter()
+        // Controls moved into a node's panel are shown there instead.
+        .filter(|p| p.home.is_none())
+        .collect()
     }
 
     /// Writes a device to the library (`<library>/devices/<name>/`), plugin states included.
