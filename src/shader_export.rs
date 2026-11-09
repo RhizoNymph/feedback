@@ -94,6 +94,8 @@ pub fn isf(name: &str, description: &str, source: &str, params: &[&Param], bpm: 
                 num(p.value[0]),
                 num(p.value[1])
             )),
+            // Not a uniform (and not passed here).
+            ControlKind::Text => {}
         }
     }
     let header = format!(

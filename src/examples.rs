@@ -1191,39 +1191,53 @@ pub fn remote_mix() -> Graph {
 }
 
 /// A Segment preset, mirrored, showing `view` (0 mask, 3 the video in step with it).
-fn mirrored_segment(view: &str) -> String {
+/// A Segment Mask (segmenting what's wired into iChannel0) showing `view`, looking for the
+/// text control `text` (VIEW 0 mask, 3 the picture in step with the mask).
+fn wired_segment(view: &str, text: &str) -> String {
     let s = preset("Segment Mask");
-    assert!(s.contains("const float MIRROR = 0.0;") && s.contains("const float VIEW = 0.0;"));
-    s.replace("const float MIRROR = 0.0;", "const float MIRROR = 1.0;").replace("const float VIEW = 0.0;", &format!("const float VIEW = {view};"))
+    assert!(s.contains("const float VIEW = 0.0;") && s.contains("// @segment {prompt}\n") && crate::video::Spec::parse(&s).is_none());
+    s.replace("const float VIEW = 0.0;", &format!("const float VIEW = {view};")).replace("// @segment {prompt}\n", &format!("// @segment {{{text}}}\n"))
+}
+
+/// A text control called `name` holding `text`.
+fn text_control(g: &mut Graph, name: &str, text: &str) -> crate::graph::ParamId {
+    let id = param(g, ControlKind::Text, name, [0.0, 0.0], [0.0, 1.0], Scope::All);
+    g.param_mut(id).unwrap().text = text.into();
+    id
 }
 
 /// Spotlight: you, cut out of the camera by segmentation, in front of a stage you control by
 /// standing in it. Two lamps swing their beams to wherever you are and open up the closer you
 /// come (probes on the mask's centre and coverage), and every move leaves a glowing echo of
-/// your outline behind you. The mask goes to a Masked Blend, which puts the camera only where
-/// you are and the stage everywhere else.
+/// your outline behind you. The mirrored camera is wired into two segmenting nodes looking for
+/// the text control `who` (they share one pipeline): `mask`, and `cam`, the camera in step with
+/// the mask. A Masked Blend puts the camera only where you are and the stage everywhere else.
 pub fn spotlight() -> Graph {
     let mut g = Graph { resolution: [1280, 720], ..Default::default() };
     g.tempo.bpm = 96.0;
-    let mask = g.add_node("mask", [40.0, 60.0], &mirrored_segment("0.0"));
-    let cam = g.add_node("cam", [40.0, 300.0], &mirrored_segment("3.0"));
-    let beams = g.add_node("beams", [320.0, 60.0], BEAMS);
-    let echo = g.add_node("echo", [320.0, 300.0], ECHO);
+    let camera = g.add_node("camera", [40.0, 300.0], &mirrored_camera());
+    let mask = g.add_node("mask", [320.0, 60.0], &wired_segment("0.0", "who"));
+    let cam = g.add_node("cam", [320.0, 300.0], &wired_segment("3.0", "who"));
+    g.connect(camera, mask, 0);
+    g.connect(camera, cam, 0);
+    let beams = g.add_node("beams", [600.0, 60.0], BEAMS);
+    let echo = g.add_node("echo", [600.0, 300.0], ECHO);
     g.connect(mask, echo, 0);
     g.connect(echo, echo, 1);
-    let back = g.add_node("back", [600.0, 60.0], &preset("Blend Modes"));
+    let back = g.add_node("back", [880.0, 60.0], &preset("Blend Modes"));
     g.connect(beams, back, 0);
     g.connect(echo, back, 1);
-    let comp = g.add_node("comp", [880.0, 60.0], &preset("Masked Blend"));
+    let comp = g.add_node("comp", [1160.0, 60.0], &preset("Masked Blend"));
     g.connect(back, comp, 0);
     g.connect(cam, comp, 1);
     g.connect(mask, comp, 2);
 
+    text_control(&mut g, "who", "person");
     let aim = param(&mut g, ControlKind::Knob, "aim", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![beams]));
     let size = param(&mut g, ControlKind::Knob, "size", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![beams]));
     param(&mut g, ControlKind::Knob, "echo", [0.93, 0.0], [0.6, 0.99], Scope::Nodes(vec![echo]));
     // The mask's outputs: amount, x, y, top.
-    for (output, name, target, depth, pos) in [(1u8, "where", aim, 1.0, [320.0, 540.0]), (0, "how much", size, 2.5, [600.0, 540.0])] {
+    for (output, name, target, depth, pos) in [(1u8, "where", aim, 1.0, [600.0, 540.0]), (0, "how much", size, 2.5, [880.0, 540.0])] {
         let id = g.add_modulator(ModKind::new(7), pos);
         let m = g.modulator_mut(id).unwrap();
         m.name = name.into();
@@ -1237,38 +1251,28 @@ pub fn spotlight() -> Graph {
     g
 }
 
-/// A picture source line for the silver-ramp example (relative to the project).
-const SILVER_PICTURE: &str = "// @video image:media/apollo11.jpg";
-
-/// A Segment Mask on the silver-ramp picture with `prompts`, filling the frame like the Image node.
-fn picture_mask(prompts: &str) -> String {
-    let s = preset("Segment Mask");
-    assert!(s.contains("// @video camera
-// @segment person
-"));
-    s.replace("// @video camera
-// @segment person
-", &format!("{SILVER_PICTURE}
-// @segment {prompts}
-"))
-}
+/// The silver-ramp example's picture (relative to the project).
+const SILVER_PICTURE: &str = "media/apollo11.jpg";
 
 /// Silver ramp: a picture with its people blacked out and everything else washed with a white,
 /// silver and blue ramp (turn it with `angle`) that glitters where it's silver and glows where
-/// it's blue, in step with the colour. A second, optional mask (faces and hands) brings the
-/// original picture back, over the black too; set `keep` to 0 or clear its prompts to drop it.
+/// it's blue, in step with the colour. The picture is wired into two segmenting nodes: `people`
+/// looks for the text control `who` (blacked out) and `keep` for `spare` (faces and hands),
+/// which brings the original picture back, over the black too; set `keep` to 0 or empty
+/// `spare` to drop it.
 pub fn silver_ramp() -> Graph {
     let mut g = Graph { resolution: [1280, 1006], ..Default::default() };
     let image = preset("Image");
-    assert!(image.contains("// @video image:
-") && image.contains("const float FIT = 2.0;"));
+    assert!(image.contains("// @video image:\n") && image.contains("const float FIT = 2.0;"));
     // Fill the frame, like the masks, so they line up at any output size.
-    let image = image.replace("// @video image:
-", &format!("{SILVER_PICTURE}
-")).replace("const float FIT = 2.0;", "const float FIT = 1.0;");
+    let image = image.replace("// @video image:\n", &format!("// @video image:{SILVER_PICTURE}\n")).replace("const float FIT = 2.0;", "const float FIT = 1.0;");
     let pic = g.add_node("pic", [40.0, 60.0], &image);
-    let people = g.add_node("people", [40.0, 300.0], &picture_mask("person"));
-    let keep = g.add_node("keep", [40.0, 540.0], &picture_mask("face; hand"));
+    let people = g.add_node("people", [320.0, 300.0], &wired_segment("0.0", "who"));
+    let keep = g.add_node("keep", [320.0, 540.0], &wired_segment("0.0", "spare"));
+    g.connect(pic, people, 0);
+    g.connect(pic, keep, 0);
+    text_control(&mut g, "who", "person");
+    text_control(&mut g, "spare", "face; hand");
     let wash = g.add_node("wash", [320.0, 60.0], WASH);
     g.connect(pic, wash, 0);
     let comp = g.add_node("comp", [600.0, 60.0], SILVER_COMP);
@@ -1459,7 +1463,9 @@ fn write_spotlight() {
 #[test]
 #[ignore]
 fn write_silver_ramp() {
-    silver_ramp().save(&examples_dir().join("silver-ramp")).unwrap();
+    // FEEDBACK_EXAMPLE_OUT writes it somewhere else (to try it without touching the example).
+    let dir = std::env::var_os("FEEDBACK_EXAMPLE_OUT").map_or_else(|| examples_dir().join("silver-ramp"), PathBuf::from);
+    silver_ramp().save(&dir).unwrap();
 }
 
 #[test]
@@ -1468,10 +1474,13 @@ fn silver_ramp_blacks_out_people_and_keeps_faces_and_hands() {
     compiles(&g);
     let node = |name: &str| g.nodes.iter().find(|n| n.name == format!("{name}1")).unwrap();
     let picture = crate::video::Spec::Image("media/apollo11.jpg".into());
+    let texts = |name: &str| g.text_param(name).map(|p| p.text.as_str());
     for (name, prompts) in [("people", vec!["person"]), ("keep", vec!["face", "hand"])] {
         let src = &node(name).source;
-        assert_eq!(crate::segment::Spec::parse(src).unwrap().prompts, prompts);
-        assert_eq!(crate::video::Spec::parse(src), Some(picture.clone()));
+        // Wired, with prompts from a text control.
+        assert_eq!(crate::video::Spec::parse(src), None);
+        assert_eq!(crate::segment::Spec::parse(src).unwrap().resolve(texts).unwrap().prompts, prompts);
+        assert_eq!(node(name).inputs[0], Some(node("pic").id));
     }
     assert_eq!(crate::video::Spec::parse(&node("pic").source), Some(picture));
     // The composite takes the wash, the picture, the people and the faces and hands.
@@ -1486,11 +1495,20 @@ fn spotlight_segments_the_camera_into_a_masked_blend() {
     let g = spotlight();
     compiles(&g);
     let node = |name: &str| g.nodes.iter().find(|n| n.name == format!("{name}1")).unwrap();
+    let texts = |name: &str| g.text_param(name).map(|p| p.text.as_str());
+    let camera = node("camera");
+    assert_eq!(crate::video::Spec::parse(&camera.source), Some(crate::video::Spec::Camera(String::new())));
+    let mut specs = Vec::new();
     for name in ["mask", "cam"] {
-        let src = &node(name).source;
-        assert_eq!(crate::segment::Spec::parse(src).unwrap().prompts, vec!["person"]);
-        assert_eq!(crate::video::Spec::parse(src), Some(crate::video::Spec::Camera(String::new())));
+        let n = node(name);
+        assert_eq!(crate::video::Spec::parse(&n.source), None);
+        assert_eq!(n.inputs[0], Some(camera.id));
+        let spec = crate::segment::Spec::parse(&n.source).unwrap();
+        assert_eq!(spec.resolve(texts).unwrap().prompts, vec!["person"]);
+        specs.push(spec);
     }
+    // The same source and prompts, so they share one pipeline.
+    assert_eq!(specs[0], specs[1]);
     // The composite takes the stage, the camera and the mask, in that order.
     let comp = node("comp");
     let ids = |n: &str| Some(node(n).id);

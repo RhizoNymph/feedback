@@ -106,16 +106,20 @@ pub enum ControlKind {
     XyPad,
     /// Follows the level of a frequency band of the audio input.
     Audio,
+    /// A line of text (`Param::text`), not a GLSL uniform: what a `// @segment {name}` line
+    /// looks for, for instance.
+    Text,
 }
 
 impl ControlKind {
-    pub const ALL: [ControlKind; 6] = [
+    pub const ALL: [ControlKind; 7] = [
         ControlKind::Slider,
         ControlKind::Knob,
         ControlKind::Toggle,
         ControlKind::Button,
         ControlKind::XyPad,
         ControlKind::Audio,
+        ControlKind::Text,
     ];
 
     pub fn label(self) -> &'static str {
@@ -126,7 +130,13 @@ impl ControlKind {
             ControlKind::Button => "Button",
             ControlKind::XyPad => "XY pad",
             ControlKind::Audio => "Audio band",
+            ControlKind::Text => "Text",
         }
+    }
+
+    /// Whether shaders see it as a uniform (text controls are read by name elsewhere).
+    pub fn is_uniform(self) -> bool {
+        self != ControlKind::Text
     }
 
     pub fn glsl_type(self) -> ParamType {
@@ -191,6 +201,9 @@ pub struct Param {
     /// Script knobs this control drives.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<ScriptBinding>,
+    /// A text control's text.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
 }
 
 /// A control driving a script's knob (`uniform float`): the knob follows the control's
@@ -440,6 +453,7 @@ impl Graph {
             ControlKind::Button => "button",
             ControlKind::XyPad => "xy",
             ControlKind::Audio => band.unwrap().0,
+            ControlKind::Text => "text",
         };
         // Band names read best bare ("bass"); generic controls are numbered from the start.
         let bare = band.is_some().then(|| base.to_string());
@@ -450,7 +464,7 @@ impl Graph {
             .unwrap();
         let value = match kind {
             ControlKind::Slider | ControlKind::Knob | ControlKind::XyPad => [0.5, 0.5],
-            ControlKind::Toggle | ControlKind::Button | ControlKind::Audio => [0.0, 0.0],
+            ControlKind::Toggle | ControlKind::Button | ControlKind::Audio | ControlKind::Text => [0.0, 0.0],
         };
         self.params.push(Param {
             id,
@@ -465,6 +479,7 @@ impl Graph {
             mods: Vec::new(),
             audio: Vec::new(),
             scripts: Vec::new(),
+            text: String::new(),
         });
         self.migrate_audio_param(id);
         id
@@ -768,9 +783,42 @@ impl Graph {
         };
     }
 
-    /// Params visible to a node, in declaration order.
+    /// Uniforms visible to a node, in declaration order (text controls aren't uniforms).
     pub fn params_for(&self, node: NodeId) -> impl Iterator<Item = &Param> {
-        self.params.iter().filter(move |p| p.applies_to(node))
+        self.params.iter().filter(move |p| p.kind.is_uniform() && p.applies_to(node))
+    }
+
+    /// For a node whose `// @segment` line looks for `{prompt}` (the Segment presets): makes it
+    /// its own text control (`prompt`, or `prompt2`... if taken) holding `text`, and points
+    /// the line at it.
+    pub fn add_prompt_control(&mut self, node: NodeId, text: &str) -> Option<ParamId> {
+        let source = self.node(node)?.source.to_string();
+        if !crate::segment::Spec::parse(&source)?.refers_to("prompt") {
+            return None;
+        }
+        let name = std::iter::once("prompt".to_string())
+            .chain((2..).map(|i| format!("prompt{i}")))
+            .find(|n| self.params.iter().all(|p| &p.name != n))
+            .unwrap();
+        let id = self.add_param(ControlKind::Text, Scope::Nodes(vec![node]));
+        let p = self.param_mut(id).unwrap();
+        p.name = name.clone();
+        p.text = text.to_string();
+        let mut rewritten: String = source
+            .lines()
+            .map(|l| if l.trim().starts_with("// @segment") { l.replace("{prompt}", &format!("{{{name}}}")) } else { l.to_string() })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if source.ends_with('\n') {
+            rewritten.push('\n');
+        }
+        self.node_mut(node)?.set_source(rewritten);
+        Some(id)
+    }
+
+    /// The text control called `name`.
+    pub fn text_param(&self, name: &str) -> Option<&Param> {
+        self.params.iter().find(|p| p.kind == ControlKind::Text && p.name == name)
     }
 
     pub fn modulator(&self, id: NodeId) -> Option<&Modulator> {

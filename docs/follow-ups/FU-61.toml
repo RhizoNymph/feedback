@@ -1,0 +1,12 @@
+id = 61
+title = "Wired segmentation in export; text controls on MIDI, snapshots and the timeline"
+phase = "13"
+priority = "low"
+why = """ADR-76 left some gaps:
+- **Export:** offline export doesn't read back the picture wired into a segmenting node, so the mask in an export is whatever the live session last had.
+- **Text controls:** they're left out of MIDI learn, Push pages, snapshots and the timeline, which all assume a number."""
+details = """Ideas:
+- **Export:** read the input back synchronously each exported frame and wait for its mask; export already waits per frame, so a slower export is fine.
+- **Snapshots and scenes:** store a text control's text alongside the values.
+- **MIDI:** a pad could cycle through a list of texts (`person | face | hand`)."""
+status = "open"

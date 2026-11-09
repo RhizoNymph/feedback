@@ -80,6 +80,8 @@ in its scope can read by name, e.g. `uniform float speed` or `uniform vec2 drift
   - **Toggle** (`float`): 0 or 1.
   - **Button** (`float`): 1 only while held.
   - **XY pad** (`vec2`).
+  - **Text:** a line of text, not a uniform. A `// @segment {name}` line looks for what it
+    says (see Segmentation). Type into it and press Enter (or click away) to apply.
 - **Scope:** a new control is shared with all nodes. If you ctrl-click several nodes first, it
   is shared with just those. The purple chip on the card shows the scope. Click it to switch
   between "all" and the current selection. Hovering a card outlines the nodes it reaches. In the
@@ -481,19 +483,22 @@ side for probes), **Slit Scan** and **Chroma Key**.
 
 ## Segmentation
 
-A video node can also find things in its picture by name. Add a `// @segment` line under
-the `// @video` line and the node gets `iMask`, a mask of every instance of those prompts,
-in step with `iVideo` (the node shows the frame each mask was made from):
+A node with a `// @segment` line finds things by name in the picture wired into its
+iChannel0 (a camera, a video file, an Image node, any other node) and gets `iMask`, a mask of
+every instance of those prompts. `iVideo` is the frame each mask was made from, so the two
+stay in step. A node with a `// @video` line as well segments that source directly instead.
 
 ```glsl
-// @video camera
-// @segment person; red cup      prompts separated by ; or ,
+// @segment {who}                a text control's text: type the prompts into the control bar
+// @segment person; red cup      or prompts written out, separated by ; or ,
+// @segment {who}; red cup       or both
 // iMask.r  coverage, 0..1 with soft edges
 // iMask.g  which instance: int(g * 255.0 + 0.5), 1.., stable while it's tracked
 // iMask.b  which prompt:   int(b * 255.0 + 0.5), 1.. in the order written
 ```
 
-- Library → **Segment**:
+- Library → **Segment** (fed by the selected node, like other presets, and each with its own
+  text control, `prompt`, `prompt2`... holding "person"):
   - **Segment Mask** is white where something was found; wire it into a composite's mask
     input.
   - **Segment Cutout** keeps only the found parts.
@@ -515,7 +520,11 @@ in step with `iVideo` (the node shows the frame each mask was made from):
   found on the whole frame and around each person, so they work at webcam distance and
   across a room, and mix with other prompts (`face; hand; person`). Faces in profile aren't
   found (ADR-75).
-- **Changing prompts:** editing the line restarts the pipeline (a few seconds).
+- **Changing prompts:** typing into the text control (or editing the line) switches the
+  running pipeline to the new prompts in about half a second; only a new picture or a first
+  run starts one (a few seconds). Nodes with the same picture and prompts share a pipeline.
+- **Cost:** a wired picture is read back from the GPU only when the pipeline is ready for
+  another, and a picture that holds still goes to it once a second (ADR-76).
 - **Coming later:** remote pipelines that ship the work to a GPU server, and click
   refinement (ADR-71, FU-44 to FU-48).
 - **Example:** `spotlight` cuts you out of the camera and puts you in front of two lamps that

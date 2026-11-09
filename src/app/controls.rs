@@ -137,6 +137,8 @@ impl FeedbackApp {
                 }
                 // Converted to a slider on creation; never seen here.
                 ControlKind::Audio => None,
+                // Typed into, not dragged.
+                ControlKind::Text => None,
             };
             let switched_on = matches!(p.kind, ControlKind::Button | ControlKind::Toggle) && p.value[0] > 0.5;
             if switched_on {
@@ -310,6 +312,48 @@ impl FeedbackApp {
             }
         }
         self.graph.param_mut(param).unwrap().name = new;
+        self.push_scene();
+        cx.notify();
+    }
+
+    /// Makes a text box for every text control that lacks one (and drops those of deleted
+    /// controls), and shows text changed elsewhere (undo, a loaded project) in boxes not
+    /// being typed in. The text applies on Enter or when the box loses focus.
+    pub(super) fn sync_text_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let texts: Vec<(ParamId, String)> =
+            self.graph.params.iter().filter(|p| p.kind == ControlKind::Text).map(|p| (p.id, p.text.clone())).collect();
+        self.text_inputs.retain(|id, _| texts.iter().any(|(t, _)| t == id));
+        for (id, text) in texts {
+            match self.text_inputs.get(&id) {
+                Some((input, _)) => {
+                    let focused = input.read(cx).focus_handle(cx).is_focused(window);
+                    if !focused && input.read(cx).value() != text.as_str() {
+                        input.update(cx, |i, cx| i.set_value(text, window, cx));
+                    }
+                }
+                None => {
+                    let input = cx.new(|cx| InputState::new(window, cx).placeholder("person; red car").default_value(text));
+                    let sub = cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, _, cx| {
+                        if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                            let new = input.read(cx).value().trim().to_string();
+                            this.set_text(id, new, cx);
+                        }
+                    });
+                    self.text_inputs.insert(id, (input, sub));
+                }
+            }
+        }
+    }
+
+    /// Sets a text control's text (undoable).
+    pub(super) fn set_text(&mut self, id: ParamId, text: String, cx: &mut Context<Self>) {
+        if self.graph.param(id).is_none_or(|p| p.text == text) {
+            return;
+        }
+        self.checkpoint();
+        if let Some(p) = self.graph.param_mut(id) {
+            p.text = text;
+        }
         self.push_scene();
         cx.notify();
     }
@@ -498,7 +542,7 @@ impl FeedbackApp {
                 div()
                     .text_xs()
                     .text_color(rgb(colors::MUTED))
-                    .child(p.kind.glsl_type().glsl()),
+                    .child(if p.kind.is_uniform() { p.kind.glsl_type().glsl() } else { "text" }),
             )
             .child(icon_button(SharedString::from(format!("edit-{id}")), "✎").on_mouse_down(
                 MouseButton::Left,
@@ -534,11 +578,31 @@ impl FeedbackApp {
             None => self.render_widget(p, cx).into_any_element(),
         };
 
+        let used_by = (p.kind == ControlKind::Text).then(|| {
+            let n = self.graph.nodes.iter().filter(|n| crate::segment::Spec::parse(&n.source).is_some_and(|s| s.refers_to(&p.name))).count();
+            match n {
+                0 => format!("use as {{{}}}", p.name),
+                1 => "1 NODE".to_string(),
+                n => format!("{n} NODES"),
+            }
+        });
         let footer = div()
             .flex()
             .items_center()
             .h(px(18.))
-            .child(
+            .children(used_by.clone().map(|label| {
+                div()
+                    .id(SharedString::from(format!("used-{id}")))
+                    .flex_1()
+                    .text_xs()
+                    .text_color(rgb(colors::SCOPE))
+                    .child(label)
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("Write {name} in a // @segment line to look for this text")
+                            .build(window, cx)
+                    })
+            }))
+            .when(used_by.is_none(), |d| d.child(
                 div()
                     .flex_1()
                     .font_family("Consolas")
@@ -567,7 +631,7 @@ impl FeedbackApp {
                             this.toggle_scope(id, cx);
                         }),
                     ),
-            );
+            ));
 
         div()
             .id(SharedString::from(format!("param-{id}")))
@@ -619,7 +683,7 @@ impl FeedbackApp {
         self.modulated.get(&p.name).copied()
     }
 
-    fn render_widget(&self, p: &Param, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_widget(&self, p: &Param, cx: &mut Context<Self>) -> AnyElement {
         let id = p.id;
         let bounds_map = self.control_bounds.clone();
         let track = move |bounds: Bounds<Pixels>| {
@@ -639,6 +703,17 @@ impl FeedbackApp {
             this.press_control(id, ev, cx);
         });
 
+        if p.kind == ControlKind::Text {
+            return div()
+                .h(px(WIDGET_H))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap_1()
+                .children(self.text_inputs.get(&id).map(|(input, _)| Input::new(input).xsmall()))
+                .child(div().text_xs().text_color(rgb(colors::MUTED)).child("Enter applies"))
+                .into_any_element();
+        }
         let widget = match p.kind {
             // Audio band controls are sliders driven by a band modulator.
             ControlKind::Slider | ControlKind::Audio => {
@@ -764,6 +839,7 @@ impl FeedbackApp {
                     .child(if down { "HELD" } else { "PRESS" })
                     .into_any_element()
             }
+            ControlKind::Text => unreachable!("drawn above"),
         };
 
         div()
@@ -772,6 +848,7 @@ impl FeedbackApp {
             .items_center()
             .justify_center()
             .child(div().w_full().flex().justify_center().on_mouse_down(MouseButton::Left, press).child(widget))
+            .into_any_element()
     }
 
     /// Checklist of every control, ticked where it reaches this node.
@@ -791,7 +868,7 @@ impl FeedbackApp {
                 d.child(div().text_xs().text_color(rgb(colors::MUTED)).child("none — add a control"))
             })
             // Controls driving a script's knobs belong to the script.
-            .children(self.graph.params.iter().filter(|p| p.scripts.is_empty() || p.applies_to(node)).map(|p| {
+            .children(self.graph.params.iter().filter(|p| p.kind.is_uniform() && (p.scripts.is_empty() || p.applies_to(node))).map(|p| {
                 let (pid, on) = (p.id, p.applies_to(node));
                 div()
                     .id(SharedString::from(format!("use-{pid}")))
@@ -858,6 +935,7 @@ fn fmt_value(p: &Param, value: [f32; 2]) -> String {
         ControlKind::Button => if value[0] > 0.5 { "1" } else { "0" }.into(),
         ControlKind::XyPad => format!("{:.2}, {:.2}", value[0], value[1]),
         ControlKind::Slider | ControlKind::Knob | ControlKind::Audio => format!("{:.3}", value[0]),
+        ControlKind::Text => String::new(),
     }
 }
 

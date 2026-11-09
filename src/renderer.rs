@@ -193,7 +193,7 @@ struct NodeGpu {
     video_spec: Option<crate::video::Spec>,
     /// The last uploaded `iVideo` frame: texture, size and the source's frame number.
     video: Option<(wgpu::Texture, wgpu::TextureView, [u32; 2], u64)>,
-    /// From the source's `// @segment` line (only used with a `// @video` line).
+    /// From the source's `// @segment` line, before `{name}` prompts are filled in.
     segment_spec: Option<crate::segment::Spec>,
     /// The last uploaded `iMask`, like `video`.
     mask: Option<(wgpu::Texture, wgpu::TextureView, [u32; 2], u64)>,
@@ -231,6 +231,13 @@ struct Readback {
     bpp: u32,
 }
 
+/// When a segmenting node's wired-in picture was last read back and sent (see `segment_last`).
+struct SegmentRead {
+    print: u64,
+    sent: std::time::Instant,
+    next_read: std::time::Instant,
+}
+
 /// The previous frame's readbacks. Frames are pipelined: the GPU renders frame N while the
 /// CPU copies out frame N-1.
 struct InFlight {
@@ -238,6 +245,8 @@ struct InFlight {
     previews: Vec<(NodeId, Readback)>,
     views: Vec<(ViewSlot, Readback)>,
     measured: Measured,
+    /// Pictures wired into segmenting nodes, by segmenting node.
+    segments: Vec<(NodeId, Readback)>,
 }
 
 /// Readbacks for probes: measured images and shader outputs, by node.
@@ -294,6 +303,16 @@ struct Renderer {
     /// Segmentations feeding `iMask`.
     segment: std::cell::RefCell<crate::segment::Hub>,
     segment_status: std::cell::RefCell<HashMap<NodeId, Result<String, String>>>,
+    /// Segmenting nodes whose wired-in picture their pipeline is ready for: (node, input).
+    segment_wanted: std::cell::RefCell<Vec<(NodeId, NodeId)>>,
+    /// Where those pictures are shrunk and read back, by segmenting node.
+    segment_targets: HashMap<NodeId, Target>,
+    /// The newest read-back picture per segmenting node, waiting to go to its pipeline.
+    segment_frames: std::cell::RefCell<HashMap<NodeId, Arc<crate::video::Frame>>>,
+    segment_seq: u64,
+    /// Per segmenting node: a fingerprint of the last picture sent, when it was sent, and
+    /// the earliest time to read back again (later while the picture holds still).
+    segment_last: std::cell::RefCell<HashMap<NodeId, SegmentRead>>,
     previews: HashMap<NodeId, Target>,
     views: HashMap<ViewSlot, Target>,
     in_flight: Option<InFlight>,
@@ -487,6 +506,11 @@ impl Renderer {
             video_status: Default::default(),
             segment: Default::default(),
             segment_status: Default::default(),
+            segment_wanted: Default::default(),
+            segment_targets: HashMap::new(),
+            segment_frames: Default::default(),
+            segment_seq: 0,
+            segment_last: Default::default(),
             previews: HashMap::new(),
             views: HashMap::new(),
             in_flight: None,
@@ -816,10 +840,11 @@ impl Renderer {
         // 1. Node passes. An input that has already rendered this frame is read fresh;
         //    anything else (a back-edge or self-loop) reads the producer's previous frame.
         let mut rendered: HashSet<NodeId> = HashSet::new();
+        self.segment_wanted.borrow_mut().clear();
         for id in scene.order.iter().filter(|id| descs.contains_key(id) && cook.contains(id)) {
             let desc = descs[id];
             if let Some(node) = nodes.get_mut(id) {
-                self.update_video(*id, node);
+                self.update_video(*id, node, desc.inputs[0], &scene.params);
             }
             let Some(node) = nodes.get(id) else { continue };
             let Some(pipeline) = &node.pipeline else { continue };
@@ -954,17 +979,48 @@ impl Renderer {
 
     /// Uploads the newest frame from a node's `// @video` source, if it has a new one. With a
     /// `// @segment` line too, the frame goes to the segmentation and the node shows the
-    /// frame its newest mask was made from, so `iVideo` and `iMask` stay in step.
-    fn update_video(&self, id: NodeId, node: &mut NodeGpu) {
-        let Some(spec) = &node.video_spec else { return };
-        let (frame, status) = self.video.borrow_mut().latest(spec);
-        if let Some(status) = status {
-            self.video_status.borrow_mut().insert(id, status);
+    /// frame its newest mask was made from, so `iVideo` and `iMask` stay in step. A node with
+    /// a `// @segment` line and no `// @video` line segments what's wired into iChannel0
+    /// (`input0`), read back from the GPU whenever its pipeline is ready for another frame.
+    fn update_video(&self, id: NodeId, node: &mut NodeGpu, input0: Option<NodeId>, params: &[crate::graph::Param]) {
+        let segment = node.segment_spec.as_ref().and_then(|s| {
+            s.resolve(|name| params.iter().find(|p| p.kind == crate::graph::ControlKind::Text && p.name == name).map(|p| p.text.as_str()))
+        });
+        let (source, frame) = match (&node.video_spec, input0) {
+            (Some(spec), _) => {
+                let (frame, status) = self.video.borrow_mut().latest(spec);
+                if let Some(status) = status {
+                    self.video_status.borrow_mut().insert(id, status);
+                }
+                (crate::segment::Source::Video(spec.clone()), frame)
+            }
+            (None, Some(input)) if node.segment_spec.is_some() => {
+                (crate::segment::Source::Input(input), self.segment_frames.borrow_mut().remove(&id))
+            }
+            (None, _) => {
+                if node.segment_spec.is_some() {
+                    node.mask = None;
+                    self.segment_status.borrow_mut().insert(id, Err("wire a picture into iChannel0 (or add a // @video line)".into()));
+                }
+                return;
+            }
+        };
+        let mut show = if node.video_spec.is_some() { frame.clone() } else { None };
+        if node.segment_spec.is_some() && segment.is_none() {
+            node.mask = None;
+            self.segment_status.borrow_mut().insert(id, Err("no prompts: type some into its text control".into()));
         }
-        let mut show = frame.clone();
-        if let Some(segment) = &node.segment_spec {
-            let key = crate::segment::Key { video: spec.clone(), spec: segment.clone(), kind: crate::segment::Kind::current() };
-            let (aligned, status) = self.segment.borrow_mut().update(&key, frame.as_ref());
+        if let Some(segment) = segment {
+            let key = crate::segment::Key { source: source.clone(), spec: segment, kind: crate::segment::Kind::current() };
+            let mut hub = self.segment.borrow_mut();
+            let (aligned, status) = hub.update(id, &key, frame.as_ref());
+            if let crate::segment::Source::Input(input) = source {
+                let due = self.segment_last.borrow().get(&id).is_none_or(|r| std::time::Instant::now() >= r.next_read);
+                if due && hub.wants_frame(&key) {
+                    self.segment_wanted.borrow_mut().push((id, input));
+                }
+            }
+            drop(hub);
             let failed = matches!(status, Some(Err(_)));
             if let Some(status) = status {
                 self.segment_status.borrow_mut().insert(id, status);
@@ -1043,6 +1099,19 @@ impl Renderer {
             views.push((*slot, target.readback()));
         }
 
+        // Pictures wired into segmenting nodes, shrunk to what the pipeline works at.
+        let wanted_segments = std::mem::take(&mut *self.segment_wanted.borrow_mut());
+        self.segment_targets.retain(|id, _| wanted_segments.iter().any(|(n, _)| n == id) || self.nodes.contains_key(id));
+        let mut segments = Vec::new();
+        for (id, input) in wanted_segments {
+            let Some(source) = self.nodes.get(&input) else { continue };
+            let size = fit(res, [crate::segment::FRAME_WIDTH, crate::segment::FRAME_WIDTH], false);
+            let target = ensure_target(&self.device, self.segment_targets.entry(id), size);
+            target.flip();
+            blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, &source.textures[source.current], target, None);
+            segments.push((id, target.readback()));
+        }
+
         let mut nodes = std::mem::take(&mut self.nodes);
         let mut probe_targets = std::mem::take(&mut self.probe_targets);
         let measured = self.encode_measurements(&mut nodes, scene, &rendered, &mut probe_targets, &mut encoder, true);
@@ -1056,13 +1125,13 @@ impl Renderer {
         if let Some(p) = &mut self.profiler {
             p.collect(&self.device);
         }
-        for r in previews.iter().map(|(_, r)| r).chain(views.iter().map(|(_, r)| r)).chain(measured.all()) {
+        for r in previews.iter().map(|(_, r)| r).chain(views.iter().map(|(_, r)| r)).chain(measured.all()).chain(segments.iter().map(|(_, r)| r)) {
             r.buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         }
 
         // 3. Read back the previous frame. The GPU works through this frame meanwhile, so it
         //    never idles waiting for the copy-out.
-        let previous = self.in_flight.replace(InFlight { submission, previews, views, measured });
+        let previous = self.in_flight.replace(InFlight { submission, previews, views, measured, segments });
         let (preview_images, view_images) = match previous {
             Some(done) => {
                 let _ = self.device.poll(wgpu::PollType::Wait {
@@ -1071,6 +1140,33 @@ impl Renderer {
                 });
                 let (images, outputs) = done.measured.read();
                 self.probes.ingest(&scene.modulators, &images, &outputs);
+                for (id, r) in &done.segments {
+                    // A picture that hasn't changed isn't copied out (reading mapped memory
+                    // is slow) and goes to the pipeline only once a second, to keep its mask
+                    // and status fresh; it's looked at again in a quarter of a second.
+                    let now = std::time::Instant::now();
+                    let print = r.fingerprint();
+                    let mut last = self.segment_last.borrow_mut();
+                    let read = last.entry(*id).or_insert(SegmentRead { print: !print, sent: now, next_read: now });
+                    if read.print == print && read.sent.elapsed() < std::time::Duration::from_secs(1) {
+                        r.buffer.unmap();
+                        read.next_read = now + std::time::Duration::from_millis(250);
+                        continue;
+                    }
+                    *read = SegmentRead { print, sent: now, next_read: now };
+                    drop(last);
+                    // Read back top row first; frames are stored bottom row first.
+                    let [w, h] = r.size;
+                    let top_down = r.bytes();
+                    let row = w as usize * 4;
+                    let mut bgra = Vec::with_capacity(top_down.len());
+                    for line in top_down.chunks_exact(row).rev() {
+                        bgra.extend_from_slice(line);
+                    }
+                    self.segment_seq += 1;
+                    let frame = crate::video::Frame { width: w, height: h, bgra, seq: self.segment_seq };
+                    self.segment_frames.borrow_mut().insert(*id, Arc::new(frame));
+                }
                 (
                     done.previews.into_iter().map(|(id, r)| (id, r.image())).collect(),
                     done.views.into_iter().map(|(slot, r)| (slot, r.image())).collect(),
@@ -1322,6 +1418,18 @@ impl Readback {
         let [w, h] = self.size;
         let buffer = image::RgbaImage::from_raw(w, h, self.bytes()).expect("buffer size matches");
         Arc::new(RenderImage::new(smallvec![image::Frame::new(buffer)]))
+    }
+
+    /// A cheap fingerprint of the mapped buffer (a few thousand bytes spread over it), to
+    /// notice a picture that hasn't changed without copying it all out. Leaves it mapped.
+    fn fingerprint(&self) -> u64 {
+        let mapped = self.buffer.slice(..).get_mapped_range().expect("buffer was mapped");
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        // A prime stride, so it doesn't line up with rows or pixels.
+        for b in mapped.iter().step_by(509) {
+            h = (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+        h
     }
 
     /// Tightly packed BGRA rows of the mapped buffer, top row first; unmaps it.

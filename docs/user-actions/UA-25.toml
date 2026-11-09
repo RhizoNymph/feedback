@@ -1,0 +1,15 @@
+id = 25
+title = "Try wiring pictures into Segment nodes and typing prompts into text controls"
+phase = "13"
+blocking = false
+why = """I checked a wired copy of silver-ramp in the app: both masks were right and it held 60 fps. I checked switching prompts with the real worker in a test (person to bus in 0.55 s). Typing into the text box in the app couldn't be checked, because Windows wouldn't give my test window focus while you were using another one."""
+steps = [
+  "Select a Camera (or Image) node, then Library → Segment → Segment Mask: it should be wired from the selected node and come with a text control `prompt` holding \"person\".",
+  "Type `cup` into the `prompt` card and press Enter: the mask should switch in about half a second, without the row going back to \"loading\".",
+  "Open the `spotlight` example: the camera feeds `mask` and `cam`, and the `who` card sets what they look for.",
+  "Your edited `examples/silver-ramp` (your photo, prompt `face`) was left as it is. The wired version is in the builder; to get it, keep a copy of your edits and run `cargo test --release -- --ignored --exact examples::write_silver_ramp`.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

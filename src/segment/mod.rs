@@ -1,6 +1,11 @@
-//! Segmentation: a node whose shader has a `// @video <source>` line and a
-//! `// @segment person; red car` line gets `iMask`, a mask of every instance of those
-//! prompts in its video, kept in step with `iVideo` (ADR-71).
+//! Segmentation: a node whose shader has a `// @segment person; red car` line gets `iMask`,
+//! a mask of every instance of those prompts in its picture (ADR-71). The picture is its
+//! `// @video <source>` if it has that line, and otherwise whatever is wired into iChannel0
+//! (ADR-76). Either way `iVideo` is the frame the newest mask was made from, so the two stay
+//! in step.
+//!
+//! A prompt written `{name}` is the text of the text control called `name`, so prompts can
+//! be typed into the control bar: `// @segment {who}` or `// @segment {who}; red car`.
 //!
 //! `iMask` channels (bottom row first, like `iVideo`, so the same uv samples both):
 //! - `r`: coverage, 0..1 with soft edges, of all instances together
@@ -50,6 +55,29 @@ impl Spec {
     pub fn text(&self) -> String {
         self.prompts.join("; ")
     }
+
+    /// Whether a prompt is `{name}`.
+    pub fn refers_to(&self, name: &str) -> bool {
+        self.prompts.iter().any(|p| text_ref(p) == Some(name))
+    }
+
+    /// The prompts with every `{name}` replaced by the prompts in that text control's text
+    /// (`text_of(name)`; one that's missing or empty adds nothing). None if nothing is left.
+    pub fn resolve<'a>(&self, text_of: impl Fn(&str) -> Option<&'a str>) -> Option<Spec> {
+        let mut prompts = Vec::new();
+        for p in &self.prompts {
+            match text_ref(p) {
+                Some(name) => prompts.extend(text_of(name).and_then(Spec::from_text).map(|s| s.prompts).unwrap_or_default()),
+                None => prompts.push(p.clone()),
+            }
+        }
+        (!prompts.is_empty()).then_some(Spec { prompts })
+    }
+}
+
+/// `name` for a prompt written `{name}`.
+fn text_ref(prompt: &str) -> Option<&str> {
+    prompt.strip_prefix('{')?.strip_suffix('}').map(str::trim)
 }
 
 /// One tracked instance in a mask.
@@ -119,6 +147,15 @@ struct Input {
     frame: Option<Arc<Frame>>,
     /// Frames handed to the pipeline lately, to pair masks with.
     recent: VecDeque<Arc<Frame>>,
+    /// The newest frame's `seq` the pipeline has taken.
+    taken: u64,
+    /// The `seq` of the frame handed over before the newest one, and when the newest came.
+    previous: u64,
+    handed_at: Option<Instant>,
+    /// New prompts for a running pipeline, until it picks them up.
+    prompts: Option<Spec>,
+    /// Masks of frames up to this `seq` were made with old prompts and are dropped.
+    stale_through: u64,
 }
 
 #[derive(Default)]
@@ -126,6 +163,10 @@ struct Output {
     latest: Option<Aligned>,
     status: Option<Result<String, String>>,
 }
+
+/// Pictures wired into a segmenting node are shrunk to at most this wide (and high) before
+/// they're read back; the models work at 480 to 640 pixels.
+pub const FRAME_WIDTH: u32 = 960;
 
 /// How many frames a pipeline may be behind before its mask can't be paired with its frame.
 const RECENT: usize = 12;
@@ -142,6 +183,7 @@ impl Io {
         let mut input = lock.lock().unwrap();
         loop {
             if let Some(f) = input.frame.as_ref().filter(|f| f.seq > after).cloned() {
+                input.taken = f.seq;
                 if input.recent.len() == RECENT {
                     input.recent.pop_front();
                 }
@@ -156,9 +198,24 @@ impl Io {
         }
     }
 
+    /// Prompts the pipeline should switch to, if they've changed since it last asked. Masks
+    /// of the frames it was given before (`last_sent` and earlier) are dropped from then on,
+    /// since they were made with the old prompts.
+    pub fn new_prompts(&self, last_sent: u64) -> Option<Spec> {
+        let mut input = self.input.0.lock().unwrap();
+        let new = input.prompts.take()?;
+        input.stale_through = last_sent;
+        Some(new)
+    }
+
     /// Publishes a mask, paired with the frame it was made from if that's still around.
     pub fn publish(&self, mask: Mask) {
-        let video = self.input.0.lock().unwrap().recent.iter().find(|f| f.seq == mask.seq).cloned();
+        let input = self.input.0.lock().unwrap();
+        if mask.seq <= input.stale_through {
+            return;
+        }
+        let video = input.recent.iter().find(|f| f.seq == mask.seq).cloned();
+        drop(input);
         self.output.lock().unwrap().latest = Some(Aligned { mask: Arc::new(mask), video, at: Instant::now() });
     }
 
@@ -197,10 +254,19 @@ impl Drop for Session {
 /// video, since a pipeline takes a while to load its models.
 const LINGER: Duration = Duration::from_secs(10);
 
+/// Where a segmentation's frames come from.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Source {
+    /// A `// @video` source.
+    Video(video::Spec),
+    /// The node wired into the segmenting node's iChannel0, read back from the GPU.
+    Input(crate::graph::NodeId),
+}
+
 /// Identifies a running segmentation.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Key {
-    pub video: video::Spec,
+    pub source: Source,
     pub spec: Spec,
     pub kind: Kind,
 }
@@ -209,18 +275,36 @@ pub struct Key {
 #[derive(Default)]
 pub struct Hub {
     sessions: HashMap<Key, Session>,
+    /// Which segmentation each node asked for last.
+    asked: HashMap<crate::graph::NodeId, Key>,
 }
 
 impl Hub {
-    /// Hands `frame` (the newest from the node's video source) to the segmentation for `key`,
-    /// starting it if needed, and returns its newest mask and status line.
-    pub fn update(&mut self, key: &Key, frame: Option<&Arc<Frame>>) -> (Option<Aligned>, Option<Result<String, String>>) {
+    /// Hands `frame` (the newest from the node's picture) to the segmentation for `key`,
+    /// starting it if needed, and returns its newest mask and status line. A node whose
+    /// prompts changed takes its old segmentation along (switching its prompts, which is
+    /// much quicker than starting another) when no other node is using it.
+    pub fn update(&mut self, node: crate::graph::NodeId, key: &Key, frame: Option<&Arc<Frame>>) -> (Option<Aligned>, Option<Result<String, String>>) {
+        if let Some(old) = self.asked.insert(node, key.clone()).filter(|old| old != key) {
+            let shared = self.asked.iter().any(|(n, k)| *n != node && *k == old);
+            let same_pipeline = old.source == key.source && old.kind == key.kind;
+            if !shared && same_pipeline && !self.sessions.contains_key(key) {
+                if let Some(session) = self.sessions.remove(&old) {
+                    session.input.0.lock().unwrap().prompts = Some(key.spec.clone());
+                    session.input.1.notify_all();
+                    session.output.lock().unwrap().latest = None;
+                    self.sessions.insert(key.clone(), session);
+                }
+            }
+        }
         let session = self.sessions.entry(key.clone()).or_insert_with(|| start(key.clone()));
         session.last_wanted = Instant::now();
         if let Some(f) = frame {
             let (lock, cvar) = &*session.input;
             let mut input = lock.lock().unwrap();
             if input.frame.as_ref().is_none_or(|old| old.seq != f.seq) {
+                input.previous = input.frame.as_ref().map_or(0, |old| old.seq);
+                input.handed_at = Some(Instant::now());
                 input.frame = Some(f.clone());
                 cvar.notify_all();
             }
@@ -229,16 +313,41 @@ impl Hub {
         (output.latest.clone(), output.status.clone())
     }
 
+    /// Whether the segmentation for `key` is ready for another frame, so one is worth reading
+    /// back from the GPU: it has taken the newest and finished the one before (two in flight,
+    /// so the worker never waits), or it has been a second (a frame it skipped).
+    pub fn wants_frame(&self, key: &Key) -> bool {
+        self.sessions.get(key).is_none_or(|s| {
+            let input = s.input.0.lock().unwrap();
+            let Some(f) = &input.frame else { return true };
+            let done = s.output.lock().unwrap().latest.as_ref().map_or(0, |a| a.mask.seq);
+            let stale = input.handed_at.is_none_or(|t| t.elapsed() > Duration::from_secs(1));
+            stale || (input.taken >= f.seq && done >= input.previous)
+        })
+    }
+
     /// Stops segmentations nobody has asked for lately.
     pub fn tidy(&mut self) {
         self.sessions.retain(|_, s| s.last_wanted.elapsed() < LINGER);
+        let sessions = &self.sessions;
+        self.asked.retain(|_, k| sessions.contains_key(k));
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by tests that only check the hub's bookkeeping, so no worker is started.
+    static NO_PIPELINES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn start(key: Key) -> Session {
     let input: Arc<(Mutex<Input>, Condvar)> = Default::default();
     let output: Arc<Mutex<Output>> = Default::default();
     let stop = Arc::new(AtomicBool::new(false));
+    #[cfg(test)]
+    if NO_PIPELINES.get() {
+        return Session { input, output, stop, last_wanted: Instant::now() };
+    }
     let io = Io { input: input.clone(), output: output.clone(), stop: stop.clone() };
     let name = format!("segment {} ({})", key.spec.text(), key.kind.name());
     let spawned = std::thread::Builder::new().name(name).spawn(move || {
@@ -330,6 +439,32 @@ mod tests {
         prompt_of[1] = 2;
         let rgba = pack(1, 2, &[200, 0], &[1, 0], &prompt_of);
         assert_eq!(rgba, vec![0, 0, 0, 255, 200, 1, 2, 255]);
+    }
+
+    #[test]
+    fn text_controls_fill_in_prompts() {
+        let spec = Spec::parse("// @segment {who}; red car").unwrap();
+        assert!(spec.refers_to("who") && !spec.refers_to("car"));
+        let texts = |name: &str| (name == "who").then_some("person, dog");
+        assert_eq!(spec.resolve(texts).unwrap().prompts, vec!["person", "dog", "red car"]);
+        // A missing or empty text adds nothing; nothing at all is no segmentation.
+        assert_eq!(Spec::parse("// @segment {nobody}").unwrap().resolve(texts), None);
+        assert_eq!(Spec::parse("// @segment { who }").unwrap().resolve(texts).unwrap().prompts, vec!["person", "dog"]);
+    }
+
+    #[test]
+    fn a_node_takes_its_pipeline_along_when_its_prompts_change() {
+        NO_PIPELINES.set(true);
+        let mut hub = Hub::default();
+        let key = |p: &str| Key { source: Source::Input(9), spec: Spec { prompts: vec![p.into()] }, kind: Kind::Local };
+        hub.update(1, &key("cat"), None);
+        hub.update(1, &key("dog"), None);
+        assert_eq!(hub.sessions.len(), 1);
+        assert_eq!(hub.sessions[&key("dog")].input.0.lock().unwrap().prompts.as_ref().unwrap().prompts, vec!["dog"]);
+        // Shared with another node: the old one keeps running and the node gets its own.
+        hub.update(2, &key("dog"), None);
+        hub.update(1, &key("cow"), None);
+        assert_eq!(hub.sessions.len(), 2);
     }
 
     #[test]

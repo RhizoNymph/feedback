@@ -104,8 +104,17 @@ pub struct ScriptPreset {
     pub builtin: bool,
 }
 
-/// The body shared by the Segment presets: a camera fitted to the frame like
-/// `video_source_body`, with its `iMask` shown three ways (`VIEW`), and outputs for probes.
+/// The `// @segment` line of the Segment presets and how to change it. `{prompt}` is a text
+/// control; adding the preset makes one for the node (`Graph::add_prompt_control`).
+macro_rules! segment_head {
+    () => {
+        "// The prompts are the text control named on the @segment line (`;` between several): type\n// into it in the control bar. Add a // @video line to segment a source directly instead.\n// @segment {prompt}\n"
+    };
+}
+
+/// The body shared by the Segment presets: the segmented picture (`iVideo`, the frame the
+/// newest mask was made from) fitted to the frame like `video_source_body`, with its `iMask`
+/// shown three ways (`VIEW`), and outputs for probes.
 macro_rules! segment_body {
     ($view:literal) => {
         concat!("const float VIEW = ", $view, r#";   // 0 mask (white where found), 1 cutout (video only there), 2 preview (instances tinted), 3 the video as is, in step with the mask
@@ -816,9 +825,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 "#),
     // ---------------------------------------------------------------- Color
     // ---------------------------------------------------------------- Segment
-    ("Segment", "Segment Mask", concat!("// A mask of everything matching the prompts in a camera: white where found. Wire it into a\n// Composite's mask input (Mask, Masked Blend). Change the prompts on the @segment line.\n// @video camera\n// @segment person\n", segment_body!("0.0"))),
-    ("Segment", "Segment Cutout", concat!("// Only the parts of a camera matching the prompts, on black (alpha is the mask).\n// @video camera\n// @segment person\n", segment_body!("1.0"))),
-    ("Segment", "Segment Preview", concat!("// Each instance matching the prompts tinted and outlined, to see what the model finds.\n// @video camera\n// @segment person; cup\n", segment_body!("2.0"))),
+    ("Segment", "Segment Mask", concat!("// A mask of everything matching the prompts in the picture wired into iChannel0: white where\n// found. Wire the mask into a Composite's mask input (Mask, Masked Blend).\n", segment_head!(), segment_body!("0.0"))),
+    ("Segment", "Segment Cutout", concat!("// Only the parts of the picture wired into iChannel0 that match the prompts, on black (alpha\n// is the mask).\n", segment_head!(), segment_body!("1.0"))),
+    ("Segment", "Segment Preview", concat!("// Each instance matching the prompts in the picture wired into iChannel0, tinted and outlined,\n// to see what the model finds.\n", segment_head!(), segment_body!("2.0"))),
     ("Color", "HSV Adjust", r#"// Hue, saturation and value of iChannel0. Leaves alpha alone; 0/1/1 changes nothing.
 const float HUE = 0.0;         // hue offset in turns (0.5 swaps to the opposite colours)
 const float HUE_SPEED = 0.0;   // turns per second, to cycle the hue

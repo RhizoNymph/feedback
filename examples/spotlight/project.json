@@ -2,22 +2,7 @@
   "nodes": [
     {
       "id": 0,
-      "name": "mask1",
-      "pos": [
-        40.0,
-        60.0
-      ],
-      "inputs": [
-        null,
-        null,
-        null,
-        null
-      ],
-      "shader": "shaders\\mask1.glsl"
-    },
-    {
-      "id": 1,
-      "name": "cam1",
+      "name": "camera1",
       "pos": [
         40.0,
         300.0
@@ -28,13 +13,43 @@
         null,
         null
       ],
-      "shader": "shaders\\cam1.glsl"
+      "shader": "shaders\\camera1.glsl"
+    },
+    {
+      "id": 1,
+      "name": "mask1",
+      "pos": [
+        320.0,
+        60.0
+      ],
+      "inputs": [
+        0,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\mask1.glsl"
     },
     {
       "id": 2,
-      "name": "beams1",
+      "name": "cam1",
       "pos": [
         320.0,
+        300.0
+      ],
+      "inputs": [
+        0,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\cam1.glsl"
+    },
+    {
+      "id": 3,
+      "name": "beams1",
+      "pos": [
+        600.0,
         60.0
       ],
       "inputs": [
@@ -46,52 +61,52 @@
       "shader": "shaders\\beams1.glsl"
     },
     {
-      "id": 3,
+      "id": 4,
       "name": "echo1",
       "pos": [
-        320.0,
+        600.0,
         300.0
       ],
       "inputs": [
-        0,
-        3,
+        1,
+        4,
         null,
         null
       ],
       "shader": "shaders\\echo1.glsl"
     },
     {
-      "id": 4,
+      "id": 5,
       "name": "back1",
       "pos": [
-        600.0,
+        880.0,
         60.0
       ],
       "inputs": [
-        2,
         3,
+        4,
         null,
         null
       ],
       "shader": "shaders\\back1.glsl"
     },
     {
-      "id": 5,
+      "id": 6,
       "name": "comp1",
       "pos": [
-        880.0,
+        1160.0,
         60.0
       ],
       "inputs": [
-        4,
+        5,
+        2,
         1,
-        0,
         null
       ],
       "shader": "shaders\\comp1.glsl"
     }
   ],
-  "next_id": 8,
+  "next_id": 9,
   "resolution": [
     1280,
     720
@@ -99,6 +114,24 @@
   "params": [
     {
       "id": 0,
+      "name": "who",
+      "kind": "Text",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": "All",
+      "mods": [],
+      "text": "person"
+    },
+    {
+      "id": 1,
       "name": "aim",
       "kind": "Knob",
       "value": [
@@ -113,19 +146,19 @@
       "max": 1.0,
       "scope": {
         "Nodes": [
-          2
+          3
         ]
       },
       "mods": [
         {
-          "source": 6,
+          "source": 7,
           "depth": 1.0,
           "axis": 0
         }
       ]
     },
     {
-      "id": 1,
+      "id": 2,
       "name": "size",
       "kind": "Knob",
       "value": [
@@ -140,19 +173,19 @@
       "max": 1.0,
       "scope": {
         "Nodes": [
-          2
+          3
         ]
       },
       "mods": [
         {
-          "source": 7,
+          "source": 8,
           "depth": 2.5,
           "axis": 0
         }
       ]
     },
     {
-      "id": 2,
+      "id": 3,
       "name": "echo",
       "kind": "Knob",
       "value": [
@@ -167,24 +200,24 @@
       "max": 0.99,
       "scope": {
         "Nodes": [
-          3
+          4
         ]
       },
       "mods": []
     }
   ],
-  "next_param_id": 3,
+  "next_param_id": 4,
   "modulators": [
     {
-      "id": 6,
+      "id": 7,
       "name": "where",
       "pos": [
-        320.0,
+        600.0,
         540.0
       ],
       "kind": {
         "Probe": {
-          "node": 0,
+          "node": 1,
           "feature": {
             "Output": 1
           },
@@ -199,15 +232,15 @@
       "mods": []
     },
     {
-      "id": 7,
+      "id": 8,
       "name": "how much",
       "pos": [
-        600.0,
+        880.0,
         540.0
       ],
       "kind": {
         "Probe": {
-          "node": 0,
+          "node": 1,
           "feature": {
             "Output": 0
           },

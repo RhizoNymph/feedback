@@ -128,16 +128,52 @@ impl FeedbackApp {
                 .gap_1()
                 .text_xs()
                 .child(div().text_color(rgb(colors::MUTED)).child("segment:"))
-                .child(div().font_family("Consolas").child(spec.text()))
+                .child(div().font_family("Consolas").child(self.segment_prompts_label(&spec)))
                 .child(div().text_color(rgb(colors::MUTED)).child(format!("({})", crate::segment::Kind::current().name())))
                 .child(div().flex_1().min_w_0().truncate().text_color(rgb(if failed { colors::ERROR } else { colors::MUTED })).child(text))
                 .into_any_element(),
         )
     }
 
+    /// The prompts as written, with what each `{name}` stands for: `{who} = person; cup`.
+    fn segment_prompts_label(&self, spec: &crate::segment::Spec) -> String {
+        spec.prompts
+            .iter()
+            .map(|p| {
+                let name = p.trim_start_matches('{').trim_end_matches('}').trim();
+                match self.graph.text_param(name).filter(|_| p.starts_with('{')) {
+                    Some(t) if t.text.trim().is_empty() => format!("{p} (empty)"),
+                    Some(t) => format!("{p} = {}", t.text.trim()),
+                    None if p.starts_with('{') => format!("{p} (no text control called {name})"),
+                    None => p.clone(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
     pub(super) fn render_video_row(&self, id: NodeId, cx: &mut Context<Self>) -> Option<AnyElement> {
         let node = self.graph.node(id)?;
-        let spec = Spec::parse(&node.source)?;
+        let Some(spec) = Spec::parse(&node.source) else {
+            // Segmenting whatever is wired into iChannel0.
+            let line = self.render_segment_line(id, &node.source)?;
+            return Some(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(rgb(colors::BORDER))
+                    .child(line)
+                    .child(div().w_full().text_xs().text_color(rgb(colors::MUTED)).child(if node.inputs[0].is_some() {
+                        "picture: what's wired into iChannel0"
+                    } else {
+                        "picture: wire one into iChannel0"
+                    }))
+                    .into_any_element(),
+            );
+        };
         let (text, failed) = match self.video.status.get(&id) {
             Some(Ok(s)) => (s.clone(), false),
             Some(Err(e)) => (e.clone(), true),

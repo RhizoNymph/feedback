@@ -1,0 +1,44 @@
+id = 76
+title = "Segmentation takes its picture from iChannel0 and its prompts from Text controls, and switches prompts without restarting"
+status = "accepted"
+date = "2026-11-09"
+phase = "13"
+context = """Segmenting nodes took their picture from their own `// @video` line and their prompts from the `// @segment` line. The user wanted the picture set by wiring, like every other node input, and the prompts set from a text control in the control bar. The control bar only had numeric controls, and any prompt change restarted the pipeline: a new Python worker loading its models, which takes about 6.5 s."""
+decision = """**Text controls.**
+- `ControlKind::Text`, under Add control → Text, holds a string (`Param::text`, saved in project.json).
+- It isn't a GLSL uniform, since GLSL has no strings: `params_for` and the editor's uniform checklist leave it out.
+- Its card has a text box. The text applies on Enter or when the box loses focus, because applying on every keystroke would send half-typed prompts like "pe".
+- The card's footer counts the nodes that use it, and renaming it rewrites `{old}` to `{new}` in their sources like any control rename.
+
+**Prompts.** A prompt written `{name}` is replaced by the prompts in the Text control called `name` (`;` or `,` between several). It can be mixed with written prompts: `{who}; red car`. It's resolved every frame from the scene's controls, so editing the text takes effect at once.
+
+**Wired pictures.**
+- A node with a `// @segment` line and no `// @video` line segments what's wired into iChannel0.
+- When its pipeline is ready for another frame (it has taken the newest and finished the one before, or a second has passed), the input node's current texture is shrunk to at most 960 px and read back with the frame's other readbacks, one frame late.
+- That read-back picture is the pipeline's next frame. The node's `iVideo` is the frame its newest mask was made from, as for `// @video` sources.
+- **Still pictures:** a fingerprint (every 509th byte of the mapped buffer) spots a picture that hasn't changed. It isn't copied out, it goes to the pipeline only once a second, and the next look is 250 ms later.
+- The pipeline key's source is now `Source::Video(spec)` or `Source::Input(node)`, so two nodes segmenting the same wired node with the same prompts share a worker.
+
+**Switching prompts.**
+- When a node's prompts change and no other node uses its pipeline, the hub moves the running session to the new key and hands it the new prompts. The worker already accepts a PROMPTS message at any time.
+- Masks of frames sent before the switch are dropped, since they were made with the old prompts.
+- Measured with the real worker on bus.jpg: first masks 6.5 s after starting, then 0.55 s after switching from "person" to "bus".
+
+**Presets and examples.**
+- Library → Segment Mask, Cutout and Preview have no `// @video` line and say `// @segment {prompt}`. Adding one makes it a Text control (`prompt`, `prompt2`...) holding "person", scoped to the node, and wires the selected node in as usual.
+- `spotlight` is now a mirrored camera wired into `mask` and `cam`, both looking for `{who}`.
+- The `silver-ramp` builder wires `pic` into `people` (`{who}`) and `keep` (`{spare}`).
+
+**Measured** on the RTX 3050 Ti laptop with the wired silver-ramp (two segmenting nodes on a still picture): 60.00 fps over 30 s with 10 late frames and 1.6 ms of render work, the same as the `// @video image:` version.
+- Before the fingerprint check it was 4-7.5 ms with 150-200 late frames, because both pictures were read back about 60 times a second and fed to the workers continuously.
+- Each copy out of mapped memory took 3-8 ms."""
+alternatives = """- **A `// @video input` source.** It would keep everything inside the video hub, but the picture is a GPU texture, not a source the hub can open. The renderer has to read it back either way.
+- **Exposing text controls as uniforms.** GLSL has no strings, so there's nothing to declare.
+- **Applying text on every keystroke.** Each half-typed word would be segmented. Enter or blur is one extra key.
+- **Restarting the worker on a prompt change** (the old behaviour). It's simple, but takes 6.5 s instead of 0.55 s."""
+consequences = """- Offline export doesn't read back wired pictures, so a wired segmenting node exports with whatever mask the live session last had, or none (FU-61).
+- A picture that changes only in a few pixels can look unchanged to the fingerprint, and then reaches the pipeline up to a second late.
+- Text controls aren't on MIDI, Push pages, snapshots or the timeline (FU-61).
+- Old projects keep working: a `// @video` line plus `// @segment` behaves as before."""
+overruled = false
+overrule_notes = ""

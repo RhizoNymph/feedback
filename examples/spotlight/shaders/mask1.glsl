@@ -1,11 +1,12 @@
-// A mask of everything matching the prompts in a camera: white where found. Wire it into a
-// Composite's mask input (Mask, Masked Blend). Change the prompts on the @segment line.
-// @video camera
-// @segment person
+// A mask of everything matching the prompts in the picture wired into iChannel0: white where
+// found. Wire the mask into a Composite's mask input (Mask, Masked Blend).
+// The prompts are the text control named on the @segment line (`;` between several): type
+// into it in the control bar. Add a // @video line to segment a source directly instead.
+// @segment {who}
 const float VIEW = 0.0;   // 0 mask (white where found), 1 cutout (video only there), 2 preview (instances tinted), 3 the video as is, in step with the mask
 const float SOFT = 1.0;   // 1 soft edges, 0 hard
 const float FIT = 1.0;    // 0 stretch, 1 fill the frame (crops), 2 fit inside (bars)
-const float MIRROR = 1.0; // 1 flips left-right, like a mirror
+const float MIRROR = 0.0; // 1 flips left-right, like a mirror
 const float ZOOM = 1.0;
 // iMask: r coverage, g instance (int(g * 255.0 + 0.5), 1..), b prompt (1.. in the order written).
 // outputs: amount, x, y, top

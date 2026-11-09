@@ -118,17 +118,18 @@ pub fn run(spec: &Spec, io: &Io) -> Result<(), String> {
     }
 
     let mut out = BufWriter::new(stdin);
-    let prompts_json = serde_json::json!({ "prompts": spec.prompts }).to_string();
+    let mut prompts_json = serde_json::json!({ "prompts": spec.prompts }).to_string();
 
     let in_flight = AtomicUsize::new(0);
     // Nothing is written to the worker before it says it's ready (see worker.py), so a
     // worker stuck loading can't block us in a write.
     let ready = AtomicBool::new(false);
-    let prompts = spec.prompts.len();
+    // How many prompts there are now (a node's prompts can change while it runs).
+    let prompts = AtomicUsize::new(spec.prompts.len());
     std::thread::scope(|scope| {
         let reader = std::thread::Builder::new()
             .name("segment worker read".into())
-            .spawn_scoped(scope, || read_loop(BufReader::new(stdout), io, &in_flight, &ready, prompts))
+            .spawn_scoped(scope, || read_loop(BufReader::new(stdout), io, &in_flight, &ready, &prompts))
             .map_err(|e| e.to_string())?;
 
         let mut last = 0;
@@ -143,6 +144,11 @@ pub fn run(spec: &Spec, io: &Io) -> Result<(), String> {
             if !ready.load(Ordering::Acquire) {
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
+            }
+            if let Some(new) = io.new_prompts(last) {
+                prompts_json = serde_json::json!({ "prompts": new.prompts }).to_string();
+                prompts.store(new.prompts.len(), Ordering::Release);
+                sent_prompts = false;
             }
             if !sent_prompts {
                 sent_prompts = true;
@@ -215,7 +221,7 @@ pub fn encode_frame(f: &Frame) -> Vec<u8> {
     out
 }
 
-fn read_loop(mut input: impl Read, io: &Io, in_flight: &AtomicUsize, ready: &AtomicBool, prompts: usize) -> Result<(), String> {
+fn read_loop(mut input: impl Read, io: &Io, in_flight: &AtomicUsize, ready: &AtomicBool, prompts: &AtomicUsize) -> Result<(), String> {
     loop {
         let mut head = [0u8; 5];
         if input.read_exact(&mut head).is_err() {
@@ -242,7 +248,7 @@ fn read_loop(mut input: impl Read, io: &Io, in_flight: &AtomicUsize, ready: &Ato
                 if in_flight.load(Ordering::Acquire) > 0 {
                     in_flight.fetch_sub(1, Ordering::AcqRel);
                 }
-                if let Some((mask, status)) = decode_mask(&body, prompts) {
+                if let Some((mask, status)) = decode_mask(&body, prompts.load(Ordering::Acquire)) {
                     if let Some(s) = status {
                         io.status(Ok(s));
                     }
@@ -324,13 +330,13 @@ mod tests {
             bgra[i..i + 4].copy_from_slice(&[p[2], p[1], p[0], 255]);
         }
         let mut hub = Hub::default();
-        let key = Key { video: crate::video::Spec::Camera(String::new()), spec: Spec { prompts: vec!["person".into(), "bus".into()] }, kind: Kind::Local };
+        let key = Key { source: crate::segment::Source::Video(crate::video::Spec::Camera(String::new())), spec: Spec { prompts: vec!["person".into(), "bus".into()] }, kind: Kind::Local };
         let start = std::time::Instant::now();
         let mut seq = 0;
         let found = loop {
             seq += 1;
             let frame = Arc::new(Frame { width: w, height: h, bgra: bgra.clone(), seq });
-            let (aligned, status) = hub.update(&key, Some(&frame));
+            let (aligned, status) = hub.update(0, &key, Some(&frame));
             if let Some(Err(e)) = &status {
                 panic!("{e}");
             }
@@ -342,7 +348,7 @@ mod tests {
         };
         let people = found.mask.instances.iter().filter(|i| i.prompt == 0).count();
         let buses = found.mask.instances.iter().filter(|i| i.prompt == 1).count();
-        eprintln!("{people} people, {buses} buses; {}×{}; {:?}", found.mask.width, found.mask.height, hub.update(&key, None).1);
+        eprintln!("{people} people, {buses} buses; {}×{}; {:?}", found.mask.width, found.mask.height, hub.update(0, &key, None).1);
         assert!(people >= 3 && buses == 1, "{:?}", found.mask.instances);
         assert!(found.video.is_some(), "the mask is paired with its frame");
         let covered = found.mask.rgba.chunks(4).filter(|p| p[0] > 128).count() as f32 / (found.mask.width * found.mask.height) as f32;
@@ -352,6 +358,53 @@ mod tests {
             let inst = found.mask.instances.iter().find(|i| i.slot == px[1]).expect("a slot with no instance");
             assert_eq!(px[2] as usize, inst.prompt + 1);
         }
+    }
+
+    /// Switches a running worker's prompts (as typing into a text control does): the same
+    /// session should start finding the new prompt without a restart. Needs `segment\setup.ps1`.
+    #[test]
+    #[ignore]
+    fn the_worker_switches_prompts_live() {
+        use crate::segment::{Hub, Key, Kind, Source};
+        let python = python().unwrap();
+        let png = std::env::temp_dir().join("feedback-segment-bus.png");
+        let script = format!(
+            "import ultralytics, os; from PIL import Image; Image.open(os.path.join(os.path.dirname(ultralytics.__file__), 'assets', 'bus.jpg')).convert('RGB').save(r'{}')",
+            png.display()
+        );
+        assert!(Command::new(&python).args(["-c", &script]).status().unwrap().success());
+        let img = image::open(&png).unwrap().to_rgba8();
+        let (w, h) = img.dimensions();
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        for (x, y, p) in img.enumerate_pixels() {
+            let i = (((h - 1 - y) * w + x) * 4) as usize;
+            bgra[i..i + 4].copy_from_slice(&[p[2], p[1], p[0], 255]);
+        }
+        let mut hub = Hub::default();
+        let key = |p: &str| Key { source: Source::Input(1), spec: Spec { prompts: vec![p.into()] }, kind: Kind::Local };
+        let mut seq = 0;
+        let mut wait_for = |hub: &mut Hub, key: &Key, limit: Duration| -> (Vec<Instance>, Duration) {
+            let start = std::time::Instant::now();
+            loop {
+                seq += 1;
+                let frame = Arc::new(Frame { width: w, height: h, bgra: bgra.clone(), seq });
+                let (aligned, status) = hub.update(7, key, Some(&frame));
+                if let Some(Err(e)) = &status {
+                    panic!("{e}");
+                }
+                if let Some(a) = aligned.filter(|a| !a.mask.instances.is_empty()) {
+                    return (a.mask.instances.clone(), start.elapsed());
+                }
+                assert!(start.elapsed() < limit, "nothing found for {:?}: {status:?}", key.spec);
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        };
+        let (people, first) = wait_for(&mut hub, &key("person"), Duration::from_secs(180));
+        assert!(people.len() >= 3, "{people:?}");
+        let (buses, switch) = wait_for(&mut hub, &key("bus"), Duration::from_secs(20));
+        eprintln!("person: {} found after {first:?}; switched to bus: {} found after {switch:?}", people.len(), buses.len());
+        assert_eq!(buses.len(), 1, "{buses:?}");
+        assert!(switch < first, "switching ({switch:?}) should beat starting ({first:?})");
     }
 
     #[test]

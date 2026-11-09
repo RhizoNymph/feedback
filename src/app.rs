@@ -207,6 +207,8 @@ pub struct FeedbackApp {
 
     hover_param: Option<ParamId>,
     param_edit: Option<ParamEdit>,
+    /// The text boxes of text controls (made during render, which has the window).
+    text_inputs: HashMap<ParamId, (Entity<InputState>, Subscription)>,
 
     audio: AudioEngine,
     /// Smoothed 0..1 level per audio-band control.
@@ -396,6 +398,7 @@ impl FeedbackApp {
             claude_width: claude_ui::CLAUDE_W,
             hover_param: None,
             param_edit: None,
+            text_inputs: HashMap::new(),
             audio,
             audio_texture: None,
             audio_loading: false,
@@ -1728,6 +1731,7 @@ impl Render for FeedbackApp {
         let started = Instant::now();
         self.window_width.set(f32::from(window.viewport_size().width));
         self.sync_bpm_field(window, cx);
+        self.sync_text_inputs(window, cx);
         // A maximized pane that has been closed lets go, so reopening it doesn't re-maximize.
         let max = self.maximized_pane();
         if max.is_none() {

@@ -119,6 +119,10 @@ impl FeedbackApp {
         if let Some(port) = preset.self_input() {
             self.graph.connect(id, id, port);
         }
+        // A Segment preset gets its own text control for its prompts.
+        if let Some(p) = self.graph.add_prompt_control(id, "person").and_then(|p| self.graph.param(p)) {
+            self.status = Some(format!("type what to look for into the text control `{}` in the control bar", p.name).into());
+        }
         self.selection = BTreeSet::from([id]);
         self.select(Some(id), window, cx);
         self.push_scene();
