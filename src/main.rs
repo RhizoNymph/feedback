@@ -8,6 +8,7 @@ mod graph;
 mod julia;
 mod library;
 mod link;
+mod live_bridge;
 mod mapping;
 mod perform;
 mod push2;

@@ -513,6 +513,11 @@ impl FeedbackApp {
         let source = m
             .source
             .and_then(|s| self.graph.audio_node(s).map(|n| (s, n.name.clone())));
+        // An audio band can follow a track in Live instead (shown once Live is bridged).
+        let live_chip = (matches!(m.kind, ModKind::AudioBand(_))
+            && source.is_none()
+            && (m.live.is_some() || !self.bridge.peers.is_empty()))
+        .then(|| (m.live, m.live.map(|t| self.live_track_label(t))));
         let editing_steps = matches!(m.kind, ModKind::Steps(_));
         let plot_bounds = self.mod_plot_bounds.clone();
         // A script's outputs, each a row with its own port; and why it isn't running, if so.
@@ -590,6 +595,29 @@ impl FeedbackApp {
                         cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.set_band_source(id, None, cx);
+                        }),
+                    )
+            }))
+            .children(live_chip.map(|(track, name)| {
+                // Click: the next bridged track (then back to the audio card).
+                div()
+                    .id(SharedString::from(format!("mod-live-{id}")))
+                    .px_1()
+                    .rounded_sm()
+                    .text_xs()
+                    .cursor_pointer()
+                    .text_color(rgb(if track.is_some() { super::audio_nodes_ui::AUDIO_COLOR } else { colors::MUTED }))
+                    .bg(rgb(colors::BG))
+                    .child(match name {
+                        Some(n) => format!("← Live · {n}"),
+                        None => "← card".into(),
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let next = this.next_live_track(track);
+                            this.set_band_live(id, next, cx);
                         }),
                     )
             }))

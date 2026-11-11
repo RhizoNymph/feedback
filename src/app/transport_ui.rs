@@ -208,6 +208,7 @@ impl FeedbackApp {
                         cx.notify();
                     })),
             )
+            .child(self.render_live_chip(cx))
             .child(div().flex().gap(px(3.)).children((0..per_bar).map(|i| {
                 let on = i == beat_in_bar;
                 div().size(px(7.)).rounded_full().bg(rgb(match (on, i) {

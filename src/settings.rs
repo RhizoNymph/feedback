@@ -18,6 +18,10 @@ pub struct Settings {
     /// Collapsed sidebars and control bar (ADR-73). Which pane is maximized isn't kept.
     #[serde(default)]
     pub layout: Layout,
+    /// The audio interface's output latency as Live uses it, in ms, so the visuals line up
+    /// with what's heard from Live (Live shows it in Preferences → Audio). `None` = 10 ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_latency_ms: Option<f32>,
 }
 
 /// Which of the window's side panels are collapsed to a slim strip.

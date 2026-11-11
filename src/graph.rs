@@ -404,6 +404,10 @@ pub struct Graph {
     /// Follow and lead the Ableton Link session.
     #[serde(default)]
     pub link: bool,
+    /// Keep the app's own clock even while Live is connected through the Feedback Bridge
+    /// plugin (by default the visuals follow Live's song position).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_clock: bool,
     /// Instruments and effects.
     #[serde(default)]
     pub audio_nodes: Vec<AudioNode>,

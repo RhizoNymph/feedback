@@ -106,6 +106,11 @@ impl MidiHub {
         before != self.input_status
     }
 
+    /// Where input messages go, for inputs that aren't ports (Live through the bridge).
+    pub fn sender(&self) -> flume::Sender<InEvent> {
+        self.tx.clone()
+    }
+
     /// The id the audio thread knows this input port by.
     pub fn port_id(&mut self, name: &str) -> u16 {
         let next = self.port_ids.len() as u16;

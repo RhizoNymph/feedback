@@ -655,7 +655,9 @@ impl FeedbackApp {
             MidiIn::All => "MIDI all".to_string(),
             MidiIn::Port(p) => format!("MIDI {}", midi_ui::short_device(p)),
         };
-        let ports: Vec<String> = self.midi.hub.input_status.iter().map(|(n, _)| n.clone()).collect();
+        let mut ports: Vec<String> = self.midi.hub.input_status.iter().map(|(n, _)| n.clone()).collect();
+        // Tracks in Live with the bridge plugin are inputs too.
+        ports.extend(self.bridge.peers.iter().map(crate::live_bridge::device_name));
 
         div()
             .id(SharedString::from(format!("audio-{id}")))

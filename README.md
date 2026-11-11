@@ -104,6 +104,10 @@ The toolbar's transport is the clock for everything: shaders, modulators and (la
 - **LINK** joins an Ableton Link session (Live, Resolume, and others on the same network).
   Tempo, beat and play/stop are shared both ways; the button shows how many peers are
   connected. Visuals run 33 ms ahead of the Link clock to make up for display latency.
+- **LIVE** shows how many tracks in Live have the Feedback Bridge plugin on them. While one of
+  them is processing, the visuals follow Live's song position, tempo, meter and play state (see
+  [Live: the Feedback Bridge plugin](#live-the-feedback-bridge-plugin)). Click it to keep the
+  app's own clock instead (saved with the project).
 
 ## Modulators
 
@@ -331,6 +335,42 @@ output with play/pause, loop and seek.
 - **`iAudio`** is a texture available to every shader, laid out Shadertoy-style: row 0
   (`y = 0.25`) is the spectrum, linear from 0 to about 12 kHz, and row 1 (`y = 0.75`) is the
   waveform. See the Audio presets.
+
+## Live: the Feedback Bridge plugin
+
+A VST3 (and CLAP) plugin for Live that sends a track's audio, its MIDI and Live's transport to
+the app through shared memory, so the visuals can follow a song made in Live. It never waits on
+the app: with the app closed, or stalled, Live plays on as if the plugin weren't there.
+
+- **Two plugins** come in one file:
+  - **Feedback Bridge** (an audio effect): put it on any track, a group or the master. It
+    passes the audio through untouched.
+  - **Feedback Bridge MIDI** (an instrument that makes no sound): put it on a MIDI track to
+    send the track's notes and controllers. Live doesn't give MIDI to audio effects.
+- **Installing:** `.\plugin\bundle.ps1` builds them into `target\bundled`. Either run
+  `.\plugin\bundle.ps1 -Install` from an administrator PowerShell (it copies them into
+  `C:\Program Files\Common Files\VST3`), or in Live's Preferences → Plug-Ins switch on
+  **Use VST3 Plug-in Custom Folder**, pick `target\bundled` and rescan. They're under
+  Plug-Ins → Feedback.
+- **Clock:** while a bridged track is processing, the transport follows Live (see **LIVE** under
+  Transport), so `iBeat`, `iBar`, `iTime` and every beat-synced modulator are on Live's
+  timeline, including loops and jumps. `iTime` is Live's song position in seconds.
+  - **Lining up with the sound:** the visuals are drawn for when Live's audio reaches the
+    speakers, assuming 10 ms of output latency. If yours differs (Live shows it in Preferences →
+    Audio), set `"live_latency_ms"` in `%APPDATA%\feedback\settings.json`.
+- **Audio:** the AUDIO card's **Live** chip listens to the bridged tracks. Its footer has a chip
+  for **all** of them (summed) and one per track. Click a chip to listen to that track;
+  double-click it to name the track. The name is kept in the plugin, so it's saved with the
+  Live set.
+- **One track per band:** once a track is bridged, an Audio band modulator shows a **← card**
+  chip. Click it to follow one track instead (**← Live · Drums**); click again for the next
+  track, and back to the card. So the kick can drive one control while the vocal drives
+  another, whatever the card listens to.
+- **MIDI:** each track's MIDI arrives as an input called `Live · <track>`, for MIDI learn,
+  mappings and the instruments' MIDI menus.
+- **Without Live:** `cargo run --release -p feedback-plugin --example fake_host -- 30 120 Drums`
+  loads the plugin in a stand-in host and plays it a beat in real time (needs a release build of
+  the plugin).
 
 ## Audio engine and instruments
 

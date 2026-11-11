@@ -197,6 +197,9 @@ pub enum Source {
     Output,
     /// Whatever Windows plays (WASAPI loopback), e.g. Live running alongside.
     System(String),
+    /// Tracks in Live with the Feedback Bridge plugin on them: one (by instance) or, with
+    /// `None`, all of them summed.
+    Live(Option<u64>),
 }
 
 /// The audio card's playback and analysis, on top of the real-time engine: the file plays as
@@ -530,6 +533,22 @@ impl AudioEngine {
         }
         let window: Vec<f32> = self.window.iter().copied().collect();
         self.analyzer.analyze(&window, rate as f32, fps);
+    }
+
+    /// Listens to Live through the Feedback Bridge plugin (`None` = every bridged track).
+    pub fn use_live(&mut self, track: Option<u64>) {
+        self.stop();
+        self.source = Source::Live(track);
+    }
+
+    /// Analyses `window` (audio from the bridge) instead of a tap. Call once per frame, in
+    /// place of `analyze`; the engine's tap is still drained.
+    pub fn analyze_window(&mut self, window: &[f32], rate: u32, fps: f32) {
+        if let Some(e) = &mut self.engine {
+            while e.tap.pop().is_ok() {}
+            e.collect_garbage();
+        }
+        self.analyzer.analyze(window, rate as f32, fps);
     }
 
     pub fn active(&self) -> bool {

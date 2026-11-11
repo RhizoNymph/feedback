@@ -1,0 +1,60 @@
+id = 78
+title = "A plugin in Live sends audio, MIDI and the transport to the running app through shared memory; the app renders the visuals and follows Live's clock"
+status = "accepted"
+date = "2026-11-11"
+phase = "13"
+context = """The user wants to make songs entirely in the app eventually, but to make it usable now, alongside Live. They asked whether a plugin could carry the visuals too, not just render the audio chain. Plugin APIs (VST3, AU, CLAP) only exchange audio, MIDI and parameters with the host, and Live has no video routing between plugins, so the pictures can't travel through Live. Three shapes were weighed:
+1. Everything inside the plugin (renderer in Live's process).
+2. A thin plugin driving the running app.
+3. The audio chain in the app, round-tripping each block through the plugin.
+The user chose option 2."""
+decision = """**Shape.** A thin plugin in Live writes its track's audio, its MIDI and Live's transport into shared memory every block. The running app reads it at its own pace and renders as usual. Neither waits for the other.
+
+**Shared memory** (`bridge/`, crate `feedback-bridge`):
+- One session-local mapping, `Local\\FeedbackBridge-1`, with 32 slots. Whichever side starts first creates it (zero-filled); the version is in the name, so mismatched builds never share a layout.
+- Each plugin instance claims a slot (a compare-and-swap) and keeps it alive with a heartbeat every 100 ms from a thread of its own. A slot whose heartbeat is 3 s old is gone (Live crashed) and can be reclaimed; the app hides it.
+- Per slot:
+  - a ring of 16384 stereo frames (341 ms at 48 kHz)
+  - a ring of 1024 MIDI messages
+  - a seqlock with the block's transport (playing, recording, tempo, quarter-note position, sample position, time signature), when the block arrived (performance counter, the same in every process) and its length
+  - the instance id, the name, and a rename request from the app
+- The audio thread only does relaxed atomic stores and never allocates: the debug build has nih-plug's `assert_process_allocs`, which aborts on an allocation in `process`, and the host test runs it.
+- Readers keep their own cursors. A reader that falls more than three quarters of a ring behind skips to recent audio, and anything the writer laps while it's copied is dropped.
+
+**The plugins** (`plugin/`, nih-plug pinned to a commit; VST3 and CLAP from one DLL):
+- **Feedback Bridge**, an audio effect (stereo or mono). It passes audio through untouched and also forwards any MIDI the host gives it.
+- **Feedback Bridge MIDI**, a silent instrument for MIDI tracks, because Live doesn't give MIDI to audio effects.
+- No parameters yet. The saved state holds the instance id and the name, so the app's links to a track survive saving and reloading the Live set.
+- A track duplicated in Live arrives with the same saved id. The later of the two slots notices and takes a new id, keeping the name.
+- `plugin/bundle.ps1` lays out `target/bundled/Feedback Bridge.vst3` (and `.clap`); `-Install` copies them to the system folders.
+
+**The app** (`src/live_bridge.rs`, `src/app/live_ui.rs`):
+- **Clock.** While a bridged track is processing and reports a position, the render thread takes the clock from Live, ahead of the engine's clock and Link.
+  - A block is taken to be heard one block after it arrived plus the interface's output latency (10 ms unless `live_latency_ms` is set in the settings file). Frames are drawn for when they reach the screen, as with the engine clock.
+  - The beat is Live's quarter notes and `iTime` is Live's song position in seconds, so loops and jumps in Live move the visuals too.
+  - The toolbar shows Live's tempo, meter and play state, as it does for Link. **LIVE n** (beside LINK) counts the bridged tracks; clicking it keeps the app's own clock instead (`Graph::own_clock`, saved).
+- **Audio.**
+  - `audio::Source::Live(None)` analyses every bridged track summed (windows aligned at the newest sample) and `Live(Some(instance))` one track. The AUDIO card has a **Live** chip, with the tracks as chips in its footer; double-clicking one names it through the bridge.
+  - An Audio band modulator can follow one track instead of the card (`Modulator::live`), through a chip on the modulator. Each followed track gets its own analyser.
+- **MIDI.**
+  - A thread polls the bridge every millisecond and forwards each track's MIDI to the engine's instrument queue and to the mapping events, as an input device named `Live · <track>`.
+  - Instruments list those devices in their MIDI menu.
+
+**Checked:**
+- `bridge` unit tests: rings, transport, renames, duplicates, reclaiming a dead slot, two mappings of one name.
+- Host tests: the built VST3 loaded through vst3-host, as Live loads it, in a debug build that aborts on audio-thread allocation. Audio passes through bit for bit and arrives bit for bit; tempo, meter and position are right; MIDI arrives in order; renames are saved in the state; a copy loaded from that state takes its own id.
+- An app test of the clock arithmetic.
+- In the app: a stand-in host (`plugin/examples/fake_host.rs`) played a beat in real time while the release app ran a project whose control followed that track. The app took the host's 97 bpm, its counter matched the host's elapsed song position, and the control followed the kick (0 to 0.79). It held 60.00 fps over 24 s with no late frames and 0.2-0.6 ms of render work, the same as without the bridge."""
+alternatives = """- **Option 1, the renderer inside the plugin.** One install and one process, but the GPU work, video decoding and segmentation workers would run in Live's process: a GPU hang takes the set down. It also fights Live over the GUI thread (gpui wants to own its window and event loop).
+- **Option 3, the app's audio chain round-tripping through the plugin.** It would put another process inside Live's audio deadline; a stalled app frame glitches Live. That breaks the no-audio-lag rule.
+- **Ableton Link alone** (already supported). It shares tempo and phase but not the song position, the audio or the MIDI.
+- **WASAPI loopback (the existing System source).** It hears only Live's master mix, after the output latency, with no per-track audio and no transport.
+- **Sockets or named pipes instead of shared memory.** They'd need a server and a thread on Live's side and copying per block; shared memory lets the audio thread do plain stores.
+- **Max for Live devices.** Not every Live edition has Max, and they couldn't send audio at block rate."""
+consequences = """- With a bridged track playing, Live is the master clock. That overrides the roadmap's "the app is the master clock" principle while Live is connected; the LIVE chip switches it back.
+- The app's own audio engine (synths, sequences) keeps its own clock. Link can keep it in tempo and phase with Live, but not in song position (FU-63).
+- Output latency isn't known to the plugin: the 10 ms default may be off by a few milliseconds until it's set (FU-63).
+- Windows only for now: the shared memory uses Win32 file mapping, and macOS would need `shm_open` and an AU build (FU-63).
+- Not yet tried inside Live itself, only in vst3-host and the stand-in host (UA-27)."""
+overruled = false
+overrule_notes = ""

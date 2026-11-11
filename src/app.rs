@@ -7,6 +7,7 @@ mod controls;
 mod export_ui;
 mod layout;
 mod library_ui;
+mod live_ui;
 mod midi_ui;
 mod modulators_ui;
 mod output_ui;
@@ -199,6 +200,10 @@ pub struct FeedbackApp {
     hover_bar: bool,
     /// A group's name being edited in its legend.
     group_rename: Option<(u64, Entity<InputState>, Subscription)>,
+    /// Tracks in Live with the Feedback Bridge plugin.
+    bridge: crate::live_bridge::LiveBridge,
+    /// Naming a bridged track: (slot, input).
+    live_rename: Option<(usize, Entity<InputState>, Subscription)>,
     graph_view: GraphView,
     /// Periodic fps and timing log, when `FEEDBACK_STATS` is set.
     stats: Option<Stats>,
@@ -401,6 +406,8 @@ impl FeedbackApp {
             hover_panel: None,
             hover_bar: false,
             group_rename: None,
+            bridge: crate::live_bridge::LiveBridge::new(),
+            live_rename: None,
             graph_view: GraphView::All,
             stats: std::env::var_os("FEEDBACK_STATS").map(|_| Stats::new()),
             selected: None,
@@ -476,6 +483,7 @@ impl FeedbackApp {
         }
         app.push_scene();
         app.listen_for_export_events(cx);
+        app.bridge.start_midi(app.audio.midi_queue.clone(), app.midi.hub.sender());
         app.start_midi(midi_rx, cx);
         app.midi.hub.forward_notes(app.audio.notes_queue.clone(), app.audio_sync.notes_ports.clone());
         app.rescan_plugins(cx);
@@ -553,6 +561,7 @@ impl FeedbackApp {
                 self.playing = c.playing;
             }
         }
+        self.live_frame(cx);
         self.feed_outputs(cx);
         for (i, (_, sender)) in self.ndi.iter().enumerate() {
             if let Some(image) = self.views.get(&ViewSlot::Ndi(i as u8)) {
@@ -671,6 +680,7 @@ impl FeedbackApp {
                 restart: self.restart,
             },
             engine_clock: self.audio.engine.as_ref().map(|e| e.clock.clone()),
+            live_clock: self.live_clock(),
             mouse: self.mouse,
             params: self.graph.params.clone().into(),
             modulators: self.graph.modulators.clone().into(),

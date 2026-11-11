@@ -1,0 +1,17 @@
+id = 63
+title = "Feedback Bridge: macros from Live, the engine on Live's clock, measured latency, macOS"
+phase = "13"
+priority = "medium"
+why = """ADR-78 is phase 1 of the plugin route. Gaps:
+- The plugin has no parameters, so Live can't automate or map anything in the app through it.
+- The app's audio engine keeps its own clock while the visuals follow Live.
+- The output latency is a setting with a guessed default.
+- The bridge is Windows-only."""
+details = """Ideas:
+- **Macros:** 8 automatable plugin parameters written into the slot, arriving in the app as modulators (Live automation and Live's MIDI mapping then reach any control).
+- **Engine on Live's clock:** the engine's transport could follow the bridge the way it follows Link, so the app's sequences and synced effects land on Live's beat and bar.
+- **Latency:** Live's VST3 `ProcessContext::systemTime` could date each block, if nih-plug exposed it. Or play a click through the bridge and time it on the loopback.
+- **Preview:** the app's picture in the plugin's window (a shared D3D11 texture).
+- **Phase 3:** the app's audio graph running inside an instrument version of the plugin (the engine split into its own crate).
+- **macOS:** `shm_open` and an AU/VST3 build."""
+status = "open"

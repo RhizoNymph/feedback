@@ -1,0 +1,18 @@
+id = 27
+title = "Load the Feedback Bridge plugin in Live and play a song with the app open"
+phase = "13"
+blocking = false
+why = """The plugins pass host tests in vst3-host, the way Live loads a VST3, and the app followed a stand-in host playing a beat in real time. Live itself couldn't be driven from here: installing into Program Files needs an administrator, and Live's preferences need clicks while you're using the PC."""
+steps = [
+  "Run `.\\plugin\\bundle.ps1` in the repo. Then either run `.\\plugin\\bundle.ps1 -Install` from an administrator PowerShell, or in Live: Preferences → Plug-Ins → Use VST3 Plug-in Custom Folder → `target\\bundled`, then Rescan.",
+  "Open the app, then put Feedback Bridge (Plug-Ins → Feedback) on a drum track in Live. The toolbar's LIVE chip should show LIVE 1.",
+  "Press play in Live: the app's bar/beat counter, tempo and play state should follow Live, including when you jump or loop. If the visuals look early or late against the sound, set live_latency_ms in %APPDATA%\\feedback\\settings.json to Live's output latency.",
+  "In the AUDIO card click Live, then double-click the track's chip and name it Drums. Save the Live set, reopen it: the name should come back.",
+  "Add an Audio band control, click its modulator's ← card chip until it says ← Live · Drums: the control should follow only the drums.",
+  "Put Feedback Bridge MIDI on a MIDI track and play a clip: MIDI learn on a control should see `Live · <track>` notes.",
+  "Duplicate a bridged track in Live: LIVE should count one more, and both should show up in the AUDIO card.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

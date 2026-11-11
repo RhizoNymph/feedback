@@ -92,6 +92,9 @@ pub struct Scene {
     /// The audio engine's transport clock; when present it drives time instead of the
     /// render thread's own clock.
     pub engine_clock: Option<Arc<crate::engine::SharedClock>>,
+    /// Live's transport through the Feedback Bridge plugin; when present it drives time,
+    /// ahead of the engine's clock.
+    pub live_clock: Option<crate::live_bridge::LiveClock>,
     /// Shadertoy `iMouse`: xy = position while held, zw = click position (negative once
     /// released), in node pixels with the origin at the bottom left.
     pub mouse: [f32; 4],
@@ -548,7 +551,16 @@ impl Renderer {
             let dt = (frame_start - last).as_secs_f64();
             last = frame_start;
             let mut transport = scene.transport;
-            if let Some(engine) = &scene.engine_clock {
+            let live = scene.live_clock.as_ref().and_then(|c| c.at(frame_start + DISPLAY_LATENCY));
+            if let Some(live) = live {
+                // Live is the clock: its song position as it will be heard when this frame
+                // reaches the screen.
+                clock = live.clock;
+                transport.playing = live.playing;
+                if let Some(bpm) = live.bpm {
+                    transport.tempo.bpm = bpm;
+                }
+            } else if let Some(engine) = &scene.engine_clock {
                 // The audio engine is the clock: show what will be heard when this frame
                 // reaches the screen (its timestamps already include audio output latency).
                 let sample = engine.read();

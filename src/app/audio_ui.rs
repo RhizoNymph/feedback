@@ -27,21 +27,25 @@ impl FeedbackApp {
         // The live loop runs at roughly 60 fps; use the measured rate so smoothing stays right.
         let fps = self.fps.clamp(1.0, 240.0);
         self.update_node_taps(fps);
+        self.update_live_bands(fps);
         if !self.audio.active() {
             if self.audio_texture.is_some() || self.mod_band_levels.values().any(|l| *l > 0.0) {
                 // Silence: zero spectrum, flat waveform, band modulators at zero.
                 self.audio_texture = Some(audio::silent_texture(AUDIO_TEXTURE_WIDTH as usize).into());
                 let sourced: HashSet<NodeId> =
-                    self.graph.modulators.iter().filter(|m| m.source.is_some() || matches!(m.kind, crate::modulation::ModKind::Probe(_))).map(|m| m.id).collect();
+                    self.graph.modulators.iter().filter(|m| m.source.is_some() || m.live.is_some() || matches!(m.kind, crate::modulation::ModKind::Probe(_))).map(|m| m.id).collect();
                 self.mod_band_levels.retain(|id, _| sourced.contains(id));
             }
             return;
         }
-        self.audio.analyze(fps);
+        match super::live_ui::is_live(&self.audio.source) {
+            Some(track) => self.analyze_live(track, fps),
+            None => self.audio.analyze(fps),
+        }
         for m in &self.graph.modulators {
             let crate::modulation::ModKind::AudioBand(band) = m.kind else { continue };
-            if m.source.is_some() {
-                continue; // follows its own node (update_node_taps)
+            if m.source.is_some() || m.live.is_some() {
+                continue; // follows its own node (update_node_taps) or track (update_live_bands)
             }
             let target = (self.audio.analyzer.band_level(&band) * band.gain).clamp(0.0, 1.0);
             let level = self.mod_band_levels.entry(m.id).or_insert(0.0);
@@ -192,6 +196,7 @@ impl FeedbackApp {
             (Source::File(name), _) => name.clone().into(),
             (Source::Output, _) => "engine output (synths, plugins)".into(),
             (Source::System(name), _) => format!("system · {name}").into(),
+            (Source::Live(track), _) => self.live_source_label(*track).into(),
         };
 
         let header = div()
@@ -225,6 +230,7 @@ impl FeedbackApp {
                     cx.notify();
                 }),
             ))
+            .child(chip("live", "Live", matches!(self.audio.source, Source::Live(_))).on_click(cx.listener(|this, _, _, cx| this.use_live(None, cx))))
             .child(chip("settings", "⚙", false).on_click(cx.listener(|this, _, _, cx| this.open_audio_settings(cx))))
             .child(chip("out", "Out", self.audio.source == Source::Output).on_click(cx.listener(
                 |this, _, _, cx| {
@@ -329,6 +335,10 @@ impl FeedbackApp {
                         .child(format!("{} / {}", fmt_time(pos), fmt_time(dur))),
                 )
                 .into_any_element(),
+            None if editing_band.is_none() && matches!(self.audio.source, Source::Live(_)) => {
+                let track = super::live_ui::is_live(&self.audio.source).flatten();
+                self.render_live_tracks(track, cx)
+            }
             None => div()
                 .h(px(18.))
                 .text_xs()
