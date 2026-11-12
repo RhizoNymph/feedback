@@ -1,0 +1,19 @@
+id = 66
+title = "Rigs, later: light scripts, GDTF/MVR import, gobos, shadowed beams, ambient smoke, model textures"
+phase = "14"
+priority = "low"
+why = """ADR-89 finished W5 with built-in DMX layouts, glTF base colours and DMX input. Left out:
+- light scripts
+- GDTF/MVR import
+- gobos
+- shadowed beams (ADR-83 planned shadow maps for the top lights)
+- ambient smoke scattering (froxels)
+- model textures
+- vorticity confinement for the smoke"""
+details = """- **Light scripts:** a `light(i, n) -> (pan, tilt, dimmer, rgb)` function evaluated per fixture on the render thread, compiled with the existing script compiler, for patterns groups can't express.
+- **GDTF/MVR:** read GDTF fixture types (zip with description.xml) into channel maps with real ranges and beam angles; MVR to place a whole rig at once.
+- **Gobos:** a texture per beam head, sampled in the cone's cross-section, from a node or an image.
+- **Shadows:** shadow maps for the top 4 lights (lean) or 8 (full), and beams cut where something blocks them.
+- **Ambient smoke scattering:** a froxel pass in the full tier.
+- **Model textures:** base colour textures from glTF."""
+status = "open"

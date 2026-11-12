@@ -1,0 +1,15 @@
+id = 37
+title = "Drive a real moving head or par, import a model, and play a control from a console"
+phase = "14"
+blocking = false
+why = """DMX values, packets, model loading and DMX input are tested, but real fixtures, a real console and your own models are the check."""
+steps = [
+  "Add an Art-Net output (or sACN) pointed at your node or interface. Patch a beam head to it: DMX address, profile, then set home pan/tilt and the ranges until the real head points where the drawn one does.",
+  "Group several patched heads and run a chase: the real heads should chase too.",
+  "+ model… a .glb (a truss or a stage piece): it should appear where the editor is looking, in its colours.",
+  "On a control's ✎, ← DMX in, type the universe/channel a console fader sends: moving the fader moves the control.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

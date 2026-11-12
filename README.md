@@ -294,6 +294,12 @@ shows the stepped value.
 - **Node size:** drag a shader node's bottom-right corner to make it wider or narrower (the
   preview keeps the project's aspect ratio). Double-click the corner for the usual size.
 
+**Following a lighting console** (ADR-89): **← DMX in** in a control's ✎ panel makes it follow
+a DMX channel arriving over Art-Net or sACN: type `universe/channel` (channels 1..512), and
+**16** reads that channel and the next as 16-bit. The channel's 0..255 maps across the
+control's min..max each frame. The listener (ports 6454 and 5568) starts the first time a
+control uses it; if another app has the port, the status line says so.
+
 **XY pads from two knobs:** Shift-click two knob or slider names in the bar, then **make XY
 pad** in the toolbar. The first becomes x, the second y. Modulation, MIDI mappings and script
 knobs move over, and shaders are rewritten to read `pad.x` / `pad.y` (or `mix(min, max,
@@ -540,10 +546,25 @@ two cameras) or **World: empty** (just a camera). Units are metres, with Y up.
     and the colour bytes in the output's order. With **5-bit HDR** on, dim pixels use a low
     brightness and keep full colour resolution, so fades stay smooth; off, the brightness is
     31 (0 for black).
+- **Moving heads, washes and pars over DMX** (ADR-89): select a beam or wash, **sends to** an
+  Art-Net or sACN output. Then set the **+ universe**, the **DMX address**, the channel layout
+  (**moving head 16-bit (11 ch)**: pan, pan fine, tilt, tilt fine, dimmer, strobe, R, G, B, W,
+  zoom; **moving head 8-bit (9 ch)**; **RGBW par**; **RGB par**: dimmer, R, G, B, strobe;
+  **dimmer**), and the head's calibration.
+  - **Calibration:** **home pan** and **home tilt** are the yaw and pitch it points at with
+    pan and tilt centred (by default straight down: tilt -90), and **pan range** and **tilt
+    range** are what the full range covers (540 and 270 by default).
+  - The real head then follows the drawn one: its aim, dimmer (under the output's max), strobe,
+    colour (white taken out for RGBW) and zoom, groups and chases included. All heads on a
+    universe go out together as one 512-channel packet.
+- **Models** (ADR-89): **+ model…** imports a glTF file (`.glb`, or `.gltf` with its files) into
+  the project's `models/` folder and places it. It's drawn with its own colours, tinted by the
+  object's colour, lit like everything else and picked by its bounds. Truss, stages, set pieces.
 - The world is saved inside `project.json` with its node, and undo covers it.
 - **Cost:** about 200 objects with 8 lights at 1080p take 1.2 ms of render work (median, RTX
   3050 Ti), with 4x anti-aliasing.
-- **Coming next** (ADR-83): model import, light scripts, and moving heads over DMX.
+- **Not yet** (FU-66): light scripts (a function per fixture), GDTF and MVR import, gobos,
+  shadowed beams, ambient smoke scattering.
 
 ## Audio engine and instruments
 

@@ -1,0 +1,46 @@
+id = 89
+title = "Rigs (W5): beam, wash and par heads over DMX with channel layouts, glTF model import, and controls following DMX from a console"
+status = "accepted"
+date = "2026-11-11"
+phase = "14"
+context = """W5 of ADR-83: rigs. The user wants the world to drive real lights, so the beam fixtures need to reach real moving heads and pars, not only LED strips (L1). The plan also listed models, light scripts, GDTF/MVR import and DMX input."""
+decision = """**DMX heads** (`world::Head`, `lights::DmxFrame`).
+- A beam or wash patched to an Art-Net or sACN output gets a `Head`:
+  - a profile (five common layouts: moving head 16-bit with 11 channels, moving head 8-bit with 9, RGBW par, RGB par, dimmer)
+  - home pan and tilt (the aim at the middle of pan and tilt), pan and tilt ranges (540 and 270 by default), and a zoom range
+- The patch's `start` is the DMX address and `strip` the universe after the output's first.
+- Each frame the world render turns the resolved fixture (bindings, groups and chases applied) into channel values:
+  - pan and tilt, as 16 bits split where the layout has fine channels (yaw wrapped near home)
+  - the dimmer under the output's cap, or folded into the colour when there's no dimmer channel
+  - strobe on a 0..20 per second scale
+  - colour with white taken out for RGBW
+  - zoom
+- The sender merges every head on a universe into one 512-channel buffer per output and sends it (ArtDmx or E1.31) after the output's delay. Universes it has sent are zeroed on exit.
+
+**Models** (`src/model.rs`).
+- glTF 2.0, `.glb` or `.gltf` with its buffers and images, read with the `gltf` crate: the default scene's node hierarchy is flattened into parts, each with its transform baked in, its base colour, and normals (worked out per face when the file has none).
+- Importing copies the file (and a `.gltf`'s referenced files) into the project's `models/` folder, so Save As and moving the project keep them. The mesh refers to it by relative path and keeps its bounds for picking.
+- The renderer loads a model once per file and draws each part instanced across every object using it, tinted by the object's colour, lit like everything else.
+
+**DMX in** (`lights::Input`, `Param::dmx_in`).
+- Art-Net on port 6454, and sACN on 5568 (joining the multicast groups of the universes controls follow). The latest 512 channels of each universe are kept.
+- A control with `dmx_in` takes its channel's value (8 or 16-bit) across its min..max each frame, so a lighting console can play anything a control drives, the world included.
+- The listener starts the first time a control uses it; a port another app holds is reported, not fatal.
+
+**Checked:**
+- **DMX:**
+  - channel values from aim (centre, a quarter-turn pan to 16 bits), dimmer, white extraction, zoom and the cap
+  - two heads on one universe going out as one Art-Net packet with both heads' channels, and zeroed when the sender drops
+- **Models:** a glTF with a node offset, a material colour and no normals loads with the offset baked, the colour and unit normals, and imports into `models/`; on the GPU the model is drawn red where it's placed with background beside it.
+- **DMX in:** Art-Net and sACN packets the sender builds parse back in; a listener on spare ports hears an Art-Net packet with 8- and 16-bit values.
+- **In the app:** the control card's edit panel fits the new row."""
+alternatives = """- **GDTF fixture types and MVR rigs instead of built-in layouts.** That's the right long-term source of channel maps, ranges and geometry, but it means a zip-and-XML importer and mapping hundreds of attribute kinds. Five layouts with calibration cover common heads and pars now (FU-66).
+- **Light scripts** (a `light(i, n)` per fixture in the script language of ADR-56). Groups with spreads and chases, controls, modulators and node-coloured LEDs cover most programming now. A script per fixture has to run on the render thread rather than the audio thread where scripts live (FU-66).
+- **Sending heads as they change instead of whole universes every frame.** Consoles and fixtures expect steady full frames; merging per universe is also what keeps two heads from overwriting each other's packets.
+- **Loading models on another thread.** The first frame a model appears in waits for the load; for typical stage models that's a few milliseconds. Background loading can come with large models."""
+consequences = """- Strips and heads patched to the same universe would compete (strips send their own packets); keep strips and heads on separate universes.
+- Real heads follow the aim of the drawn ones, so the calibration (home and ranges) has to match how each head is hung.
+- Model textures aren't drawn (base colours only).
+- A console's channel moves a control's base value; modulation on that control still applies on top."""
+overruled = false
+overrule_notes = ""

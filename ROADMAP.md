@@ -3,10 +3,10 @@
 > **Status (2026-11-04): every phase, the Later list, Phase 8 (fractal music), Phase 9
 > (script modulators), Phase 10 (live tweaking) and Phase 11 (devices and tracks) are cleared.** Each phase's final code is on its own branch
 > (`phase-1-transport-modulation` to `phase-11-devices`), and `main` holds all of it. What's left:
-> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-36, each
+> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-37, each
 >   with a `done` field).
-> - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-65).
-> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-88, each with an
+> - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-66).
+> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-89, each with an
 >   `overruled` field).
 > - **Performance (2026-10-31):** on the RTX 3050 Ti laptop, the heavy benchmark (38 nodes at
 >   1080p plus a 9-node audio chain) holds 60.00 fps over 95 s with a 2560×1440 output window
@@ -504,8 +504,8 @@ crash on the visual side can't take Live down.
 
 ### 3D world: stage, cameras, lights and smoke
 
-Status (2026-11-11): **proposed, not started** (branch `world-3d-design` holds only the design).
-Decision: ADR-83 (proposed). Nothing is built or measured yet; the costs in it are estimates.
+Status (2026-11-11): **done** (W1 to W5 and L1, each on its own branch from `world-core` to
+`rigs`). Decisions: ADR-83 (the plan) and ADR-84 to ADR-89.
 
 A World node renders a 3D scene from its active camera into the graph like any other node, so
 everything downstream (effects, feedback, tracks, OUT, NDI, export) works on it unchanged.
@@ -529,8 +529,9 @@ everything downstream (effects, feedback, tracks, OUT, NDI, export) works on it 
   grid in compute passes, stepped 30 times a second from the transport; fog machines, hazers
   and fans; beams and lasers show the smoke. About 0.1 ms a frame. Shadowed beams are left
   for later.
-- Phase W5, rigs: glTF models, light scripts, patched moving lights out to DMX, GDTF/MVR
-  import, Art-Net/sACN in.
+- ~~Phase W5, rigs~~ (branch `rigs`, ADR-89, FU-66, UA-37): beam/wash/par heads over DMX
+  (five channel layouts, calibration, whole universes), glTF model import, controls
+  following DMX from a console. Light scripts and GDTF/MVR import are in FU-66.
 - Decided with the user (2026-11-11): the world drives real lights, starting with their six
   LED strips; and it leans toward headroom, with a lean default tier that gives way before the
   2D graph does.
