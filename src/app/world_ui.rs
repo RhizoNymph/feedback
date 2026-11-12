@@ -486,6 +486,10 @@ impl FeedbackApp {
     }
 
     fn add_object(&mut self, node: NodeId, what: &str, cx: &mut Context<Self>) {
+        if what == "model…" {
+            self.import_model(node, cx);
+            return;
+        }
         self.checkpoint();
         let orbit = self.world_ui.orbits.get(&node).copied().unwrap_or_default();
         let (target, eye) = (orbit.target, orbit.eye());
@@ -548,6 +552,36 @@ impl FeedbackApp {
         }
         self.push_scene();
         cx.notify();
+    }
+
+    /// Asks for a glTF file, copies it into the project's models folder and places it where
+    /// the editor view is looking.
+    fn import_model(&mut self, node: NodeId, cx: &mut Context<Self>) {
+        let pick = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Import a glTF model (.glb or .gltf)".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = pick.await else { return };
+            let Some(file) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |this, cx| {
+                let result = crate::model::import(&file, &this.project_dir).and_then(|rel| crate::model::load(&this.project_dir.join(&rel)).map(|m| (rel, m.bounds)));
+                match result {
+                    Ok((rel, bounds)) => {
+                        this.checkpoint();
+                        let target = this.world_ui.orbits.get(&node).copied().unwrap_or_default().target;
+                        let name = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "model".into());
+                        let mesh = Mesh { model: Some(rel.to_string_lossy().replace('\\', "/")), bounds: Some(bounds), ..Mesh::new(Shape::Box, [1.0, 1.0, 1.0]) };
+                        let id = this.world_mut(node).map(|w| w.add(&name, Transform::at([target.x, 0.0, target.z]), Kind::Mesh(mesh)));
+                        if let Some(id) = id {
+                            this.world_ui.selected.insert(node, id);
+                        }
+                        this.status = Some(format!("imported {} into models/", file.display()).into());
+                        this.push_scene();
+                    }
+                    Err(e) => this.status = Some(format!("couldn't import the model: {e:#}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn delete_object(&mut self, node: NodeId, object: ObjectId, cx: &mut Context<Self>) {
@@ -855,7 +889,7 @@ impl FeedbackApp {
         let selected = self.world_ui.selected.get(&id).copied().filter(|s| world.object(*s).is_some());
 
         let section = |title: &'static str| div().mt_2().px_2().text_xs().text_color(rgb(colors::MUTED)).child(title);
-        let adds = div().px_2().flex().flex_wrap().gap_1().children(["box", "plane", "sphere", "cylinder", "point light", "sun", "camera", "path", "beam", "wash", "laser", "LED strip", "LED screen", "group", "air", "fog machine", "hazer", "fan"].into_iter().map(|what| {
+        let adds = div().px_2().flex().flex_wrap().gap_1().children(["box", "plane", "sphere", "cylinder", "model…", "point light", "sun", "camera", "path", "beam", "wash", "laser", "LED strip", "LED screen", "group", "air", "fog machine", "hazer", "fan"].into_iter().map(|what| {
             chip(format!("w-add-{what}"), format!("+ {what}"), false).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {

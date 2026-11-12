@@ -473,6 +473,8 @@ pub struct WorldRenderer {
     no_smoke: wgpu::TextureView,
     meshes: Vec<MeshGpu>,
     cone: MeshGpu,
+    /// glTF models by file, each part with its base colour; `None` if it failed to load.
+    models: HashMap<std::path::PathBuf, Option<Vec<(MeshGpu, [f32; 3])>>>,
     slots: HashMap<u64, Slot>,
     frame: u64,
 }
@@ -487,6 +489,8 @@ pub struct Moment<'a> {
     /// Whose smoke this is (the World node), and whether this render moves it on.
     pub smoke: u64,
     pub step_smoke: bool,
+    /// Where models' relative paths start.
+    pub project_dir: Option<&'a std::path::Path>,
 }
 
 fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
@@ -725,6 +729,7 @@ impl WorldRenderer {
             no_smoke: smoke::empty(device),
             meshes,
             cone,
+            models: HashMap::new(),
             slots: HashMap::new(),
             frame: 0,
         }
@@ -783,8 +788,21 @@ impl WorldRenderer {
         let mut count = 0;
         // Beams show in haze, or in simulated smoke.
         let in_air = world.air().is_some();
+        // Models: their objects' instances, by file, drawn after the shapes.
+        let mut model_objects: Vec<(std::path::PathBuf, Instance)> = Vec::new();
         for o in &world.objects {
             match &o.kind {
+                Kind::Mesh(m) if m.model.is_some() => {
+                    let path = moment.project_dir.map_or_else(|| std::path::PathBuf::from(m.model.as_ref().unwrap()), |d| d.join(m.model.as_ref().unwrap()));
+                    let model = o.transform.matrix();
+                    let n = Mat3::from_mat4(model).inverse().transpose();
+                    model_objects.push((path, Instance {
+                        model: model.to_cols_array_2d(),
+                        normal: [col(n.x_axis), col(n.y_axis), col(n.z_axis)],
+                        color: [m.color[0], m.color[1], m.color[2], m.emissive],
+                        material: [m.roughness, 0.0, 0.0, 0.0],
+                    }));
+                }
                 Kind::Mesh(m) => push(&mut groups, m.shape, o.transform.matrix(), [m.color[0], m.color[1], m.color[2], m.emissive], [m.roughness, 0.0, 0.0, 0.0]),
                 Kind::Light(l) if count < MAX_LIGHTS => {
                     let c = l.color.map(|c| c * l.intensity);
@@ -905,7 +923,45 @@ impl WorldRenderer {
                 _ => {}
             }
         }
-        let total: usize = groups.iter().map(Vec::len).sum();
+        // Each model's parts, one instance per object per part, tinted by the part's colour.
+        let mut model_draws: Vec<(std::path::PathBuf, usize, u32)> = Vec::new();
+        let mut model_instances: Vec<Instance> = Vec::new();
+        for (path, _) in &model_objects {
+            if !self.models.contains_key(path) {
+                let loaded = crate::model::load(path).ok().map(|m| {
+                    m.parts
+                        .iter()
+                        .map(|p| {
+                            let vertices: Vec<(Vec<Vertex>, Vec<u32>)> = vec![(
+                                p.positions.iter().zip(&p.normals).map(|(pos, n)| Vertex { pos: *pos, normal: *n }).collect(),
+                                p.indices.clone(),
+                            )];
+                            (upload_mesh(device, &vertices[0]), p.color)
+                        })
+                        .collect()
+                });
+                self.models.insert(path.clone(), loaded);
+            }
+        }
+        let mut paths: Vec<&std::path::PathBuf> = model_objects.iter().map(|(p, _)| p).collect();
+        paths.sort();
+        paths.dedup();
+        for path in paths {
+            let Some(Some(parts)) = self.models.get(path) else { continue };
+            for (i, (_, color)) in parts.iter().enumerate() {
+                let mut count = 0;
+                for (_, inst) in model_objects.iter().filter(|(p, _)| p == path) {
+                    let mut inst = *inst;
+                    for k in 0..3 {
+                        inst.color[k] *= color[k];
+                    }
+                    model_instances.push(inst);
+                    count += 1;
+                }
+                model_draws.push((path.clone(), i, count));
+            }
+        }
+        let total: usize = groups.iter().map(Vec::len).sum::<usize>() + model_instances.len();
 
         self.ensure_slot(device, key, size, total, led_len.max(1), format);
         let air = world.air();
@@ -976,7 +1032,7 @@ impl WorldRenderer {
             lights,
         };
         queue.write_buffer(&slot.uniforms, 0, bytemuck::bytes_of(&u));
-        let flat: Vec<Instance> = groups.iter().flatten().copied().collect();
+        let flat: Vec<Instance> = groups.iter().flatten().copied().chain(model_instances.iter().copied()).collect();
         if !flat.is_empty() {
             queue.write_buffer(&slot.instances, 0, bytemuck::cast_slice(&flat));
         }
@@ -1032,6 +1088,15 @@ impl WorldRenderer {
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..mesh.count, 0, first..first + group.len() as u32);
             first += group.len() as u32;
+        }
+        for (path, part, count) in &model_draws {
+            let Some(Some(parts)) = self.models.get(path) else { continue };
+            let mesh = &parts[*part].0;
+            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+            pass.set_vertex_buffer(1, slot.instances.slice(..));
+            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..mesh.count, 0, first..first + count);
+            first += count;
         }
         if !screen_binds.is_empty() {
             pass.set_pipeline(&self.screen_pipeline);

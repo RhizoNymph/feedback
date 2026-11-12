@@ -1,0 +1,209 @@
+//! 3D models (ADR-83, W5): glTF 2.0 files (`.glb`, or `.gltf` with its buffers), flattened
+//! into parts the world renderer can draw. Each part is a triangle list with the node
+//! transforms baked in and its material's base colour.
+//!
+//! Models live in the project's `models/` folder and are referred to by that relative path, so
+//! a project carries its models with it (Save As copies them).
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, anyhow};
+use glam::{Mat4, Vec3};
+
+pub const MODELS_DIR: &str = "models";
+
+/// One drawable piece of a model.
+pub struct Part {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub indices: Vec<u32>,
+    /// The material's base colour (linear RGB).
+    pub color: [f32; 3],
+}
+
+pub struct Model {
+    pub parts: Vec<Part>,
+    /// Its bounding box in its own space: lowest and highest corners.
+    pub bounds: [[f32; 3]; 2],
+}
+
+/// Reads a glTF file into parts.
+pub fn load(path: &Path) -> Result<Model> {
+    let (doc, buffers, _images) = gltf::import(path).with_context(|| format!("reading {}", path.display()))?;
+    let scene = doc.default_scene().or_else(|| doc.scenes().next()).ok_or_else(|| anyhow!("{} has no scene", path.display()))?;
+    let mut parts = Vec::new();
+    let mut lo = Vec3::splat(f32::MAX);
+    let mut hi = Vec3::splat(f32::MIN);
+    fn walk(node: gltf::Node, parent: Mat4, buffers: &[gltf::buffer::Data], parts: &mut Vec<Part>, lo: &mut Vec3, hi: &mut Vec3) {
+        let m = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
+        if let Some(mesh) = node.mesh() {
+            let normal_m = glam::Mat3::from_mat4(m).inverse().transpose();
+            for prim in mesh.primitives() {
+                if prim.mode() != gltf::mesh::Mode::Triangles {
+                    continue;
+                }
+                let reader = prim.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
+                let Some(positions) = reader.read_positions() else { continue };
+                let positions: Vec<[f32; 3]> = positions
+                    .map(|p| {
+                        let w = m.transform_point3(Vec3::from(p));
+                        *lo = lo.min(w);
+                        *hi = hi.max(w);
+                        w.into()
+                    })
+                    .collect();
+                let indices: Vec<u32> = match reader.read_indices() {
+                    Some(i) => i.into_u32().collect(),
+                    None => (0..positions.len() as u32).collect(),
+                };
+                let normals: Vec<[f32; 3]> = match reader.read_normals() {
+                    Some(n) => n.map(|n| (normal_m * Vec3::from(n)).normalize_or_zero().into()).collect(),
+                    None => flat_normals(&positions, &indices),
+                };
+                let c = prim.material().pbr_metallic_roughness().base_color_factor();
+                parts.push(Part { positions, normals, indices, color: [c[0], c[1], c[2]] });
+            }
+        }
+        for child in node.children() {
+            walk(child, m, buffers, parts, lo, hi);
+        }
+    }
+    for node in scene.nodes() {
+        walk(node, Mat4::IDENTITY, &buffers, &mut parts, &mut lo, &mut hi);
+    }
+    if parts.is_empty() {
+        return Err(anyhow!("{} has no triangles", path.display()));
+    }
+    Ok(Model { parts, bounds: [lo.into(), hi.into()] })
+}
+
+/// Normals for a mesh that has none: each vertex gets the normal of the last face it's in.
+fn flat_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
+    let mut normals = vec![[0.0, 1.0, 0.0]; positions.len()];
+    for tri in indices.chunks_exact(3) {
+        let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| Vec3::from(positions[i as usize]));
+        let n = (b - a).cross(c - a).normalize_or_zero();
+        for i in tri {
+            normals[*i as usize] = n.into();
+        }
+    }
+    normals
+}
+
+/// Copies a model file (and, for `.gltf`, the files it refers to) into the project's
+/// `models/` folder. Returns its path relative to the project.
+pub fn import(file: &Path, project_dir: &Path) -> Result<PathBuf> {
+    // It has to load before it's worth copying.
+    load(file)?;
+    let dir = project_dir.join(MODELS_DIR);
+    std::fs::create_dir_all(&dir)?;
+    let name = file.file_name().ok_or_else(|| anyhow!("no file name"))?;
+    std::fs::copy(file, dir.join(name))?;
+    if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("gltf")) {
+        let doc = gltf::Gltf::open(file)?;
+        let base = file.parent().unwrap_or(Path::new("."));
+        let uris = doc
+            .buffers()
+            .filter_map(|b| match b.source() {
+                gltf::buffer::Source::Uri(u) => Some(u.to_string()),
+                _ => None,
+            })
+            .chain(doc.images().filter_map(|i| match i.source() {
+                gltf::image::Source::Uri { uri, .. } => Some(uri.to_string()),
+                _ => None,
+            }));
+        for uri in uris.filter(|u| !u.starts_with("data:")) {
+            let to = dir.join(&uri);
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(base.join(&uri), to).with_context(|| format!("copying {uri}"))?;
+        }
+    }
+    Ok(PathBuf::from(MODELS_DIR).join(name))
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// A small glTF: a red unit cube (two of its faces) under a node moved up 1 m, with its
+    /// buffer embedded.
+    pub fn write_test_model(dir: &Path) -> PathBuf {
+        let positions: [[f32; 3]; 8] = [
+            [-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.5, 0.5, 0.5], [-0.5, 0.5, 0.5],
+            [-0.5, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [-0.5, 0.5, -0.5],
+        ];
+        let indices: [u16; 36] = [0, 1, 2, 0, 2, 3, 1, 5, 6, 1, 6, 2, 5, 4, 7, 5, 7, 6, 4, 0, 3, 4, 3, 7, 3, 2, 6, 3, 6, 7, 4, 5, 1, 4, 1, 0];
+        let mut bin: Vec<u8> = positions.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
+        let pos_len = bin.len();
+        bin.extend(indices.iter().flat_map(|i| i.to_le_bytes()));
+        use base64_engine::encode;
+        let json = format!(
+            r#"{{
+  "asset": {{ "version": "2.0" }},
+  "scene": 0,
+  "scenes": [{{ "nodes": [0] }}],
+  "nodes": [{{ "mesh": 0, "translation": [0, 1, 0] }}],
+  "meshes": [{{ "primitives": [{{ "attributes": {{ "POSITION": 0 }}, "indices": 1, "material": 0 }}] }}],
+  "materials": [{{ "pbrMetallicRoughness": {{ "baseColorFactor": [1, 0, 0, 1] }} }}],
+  "buffers": [{{ "byteLength": {total}, "uri": "data:application/octet-stream;base64,{data}" }}],
+  "bufferViews": [
+    {{ "buffer": 0, "byteOffset": 0, "byteLength": {pos_len} }},
+    {{ "buffer": 0, "byteOffset": {pos_len}, "byteLength": 72 }}
+  ],
+  "accessors": [
+    {{ "bufferView": 0, "componentType": 5126, "count": 8, "type": "VEC3", "min": [-0.5, -0.5, -0.5], "max": [0.5, 0.5, 0.5] }},
+    {{ "bufferView": 1, "componentType": 5123, "count": 36, "type": "SCALAR" }}
+  ]
+}}"#,
+            total = bin.len(),
+            data = encode(&bin),
+        );
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join("cube.gltf");
+        std::fs::write(&path, json).unwrap();
+        path
+    }
+
+    /// Standard base64 (only for writing the test model).
+    mod base64_engine {
+        pub fn encode(data: &[u8]) -> String {
+            const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut out = String::new();
+            for chunk in data.chunks(3) {
+                let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+                let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
+                for i in 0..4 {
+                    if i <= chunk.len() {
+                        out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+                    } else {
+                        out.push('=');
+                    }
+                }
+            }
+            out
+        }
+    }
+
+    #[test]
+    fn a_gltf_loads_with_its_node_transform_colour_and_normals() {
+        let dir = std::env::temp_dir().join(format!("feedback-model-{}", std::process::id()));
+        let path = write_test_model(&dir);
+        let m = load(&path).unwrap();
+        assert_eq!(m.parts.len(), 1);
+        let p = &m.parts[0];
+        assert_eq!((p.positions.len(), p.indices.len()), (8, 36));
+        assert_eq!(p.color, [1.0, 0.0, 0.0]);
+        // Moved up by its node: from y 0.5 to 1.5.
+        assert_eq!(m.bounds, [[-0.5, 0.5, -0.5], [0.5, 1.5, 0.5]]);
+        // No normals in the file: worked out, unit length.
+        assert!(p.normals.iter().all(|n| (Vec3::from(*n).length() - 1.0).abs() < 1e-4));
+        // Importing copies it into the project's models folder.
+        let project = dir.join("project");
+        let rel = import(&path, &project).unwrap();
+        assert_eq!(rel, PathBuf::from("models").join("cube.gltf"));
+        assert!(project.join(&rel).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

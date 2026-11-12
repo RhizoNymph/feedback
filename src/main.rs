@@ -11,6 +11,7 @@ mod lights;
 mod link;
 mod live_bridge;
 mod mapping;
+mod model;
 mod perform;
 mod push2;
 mod midi;

@@ -927,6 +927,7 @@ impl Renderer {
                     picture: &picture,
                     smoke: *id as u64,
                     step_smoke: true,
+                    project_dir: scene.project_dir.as_deref(),
                 };
                 let plans = self.world.borrow_mut().encode(
                     &self.device,
@@ -1210,7 +1211,7 @@ impl Renderer {
                     let picture = |n: crate::world::NodeRef| nodes.get(&n).filter(|g| g.pipeline.is_some()).map(|g| &g.textures[g.current]);
                     let clock = self.clock_now;
                     // The node's own smoke, as its render left it this frame.
-                    let moment = world::Moment { seconds: clock.0, beat: clock.1, beats_per_bar: scene.transport.tempo.beats_per_bar, picture: &picture, smoke: req.node as u64, step_smoke: false };
+                    let moment = world::Moment { seconds: clock.0, beat: clock.1, beats_per_bar: scene.transport.tempo.beats_per_bar, picture: &picture, smoke: req.node as u64, step_smoke: false, project_dir: scene.project_dir.as_deref() };
                     self.world.borrow_mut().encode(&self.device, &self.queue, &mut encoder, view_key(*slot), &w, &eye, &self.world_views[slot].0, size, NODE_FORMAT, &moment);
                     &self.world_views[slot].0
                 }
@@ -2057,6 +2058,32 @@ mod world_checks {
             }
         }
         assert_eq!(dark.len(), 2, "both strips dark at the end");
+    }
+
+    #[test]
+    fn a_gltf_model_is_drawn_where_it_is_placed() {
+        let project = std::env::temp_dir().join(format!("feedback-model-project-{}", std::process::id()));
+        let file = crate::model::tests::write_test_model(&std::env::temp_dir().join(format!("feedback-model-src-{}", std::process::id())));
+        let rel = crate::model::import(&file, &project).unwrap();
+        let mut w = World::empty();
+        w.ambient = [0.6; 3];
+        w.background = [0.0; 3];
+        let cam = w.camera.unwrap();
+        w.object_mut(cam).unwrap().transform = crate::world::Transform { position: [0.0, 1.0, 4.0], ..Default::default() };
+        let mesh = crate::world::Mesh { model: Some(rel.to_string_lossy().into_owned()), ..crate::world::Mesh::new(crate::world::Shape::Box, [1.0, 1.0, 1.0]) };
+        // The cube sits 1 m up in its own file; placed at the origin, its middle is at y = 1.
+        w.add("cube", crate::world::Transform::default(), crate::world::Kind::Mesh(mesh));
+        let mut g = Graph { resolution: [320, 180], ..Default::default() };
+        let id = g.add_world_node("world", [0.0; 2], w.clone());
+        let views = HashMap::from([(ViewSlot::Background, ViewRequest { node: id, max_size: [320, 180], cover: false, eye: None })]);
+        let mut scene = scene_of(&g, views);
+        scene.project_dir = Some(project.as_path().into());
+        let (px, wd, h, _) = picture(scene, ViewSlot::Background, 20);
+        let mid = at(&px, wd, h, w.eye().project(glam::Vec3::new(0.0, 1.0, 0.5), wd as f32, h as f32).unwrap());
+        assert!(mid[0] > 80 && mid[1] < 20 && mid[2] < 20, "the red cube from the model: {mid:?}");
+        let off = at(&px, wd, h, w.eye().project(glam::Vec3::new(1.5, 1.0, 0.0), wd as f32, h as f32).unwrap());
+        assert!(off[0] < 10, "beside it, background: {off:?}");
+        let _ = std::fs::remove_dir_all(&project);
     }
 
     /// Writes a project with the starter world feeding Glow, to try in the app:

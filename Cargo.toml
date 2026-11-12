@@ -19,6 +19,7 @@ crossbeam-queue = "0.3"
 exr = "1"
 flume = "0.12.0"
 glam = { version = "0.30", features = ["serde"] }
+gltf = { version = "1.4", default-features = false, features = ["import", "utils"] }
 font8x8 = "0.3"
 gpui-kit = { version = "0.8.1", features = ["tree-sitter-c"] }
 half = "2"

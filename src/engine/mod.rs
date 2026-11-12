@@ -1152,13 +1152,14 @@ mod tests {
         let heard = Instant::now() + Duration::from_millis(10);
         rt.render(&mut out, 2, heard);
         let c = clock.read();
-        assert!((c.beat - 64.0).abs() < 0.01, "engine at Live's beat 64: {c:?}");
+        // Within 30 ms at 100 bpm: the time between writing Live's block and rendering this one.
+        assert!((c.beat - 64.0).abs() < 0.05, "engine at Live's beat 64: {c:?}");
         assert_eq!(c.bpm, 100.0);
         assert!(c.playing);
         // Live jumps back to bar 1: the engine goes with it.
         w.block(&Transport { beat: Some(0.0), ..t }, 480, &[], &[]);
         rt.render(&mut out, 2, Instant::now() + Duration::from_millis(10));
-        assert!(clock.read().beat.abs() < 0.01, "{:?}", clock.read());
+        assert!(clock.read().beat.abs() < 0.05, "{:?}", clock.read());
         // Unbridged, the old clock goes back to the UI thread to be freed.
         let _ = tx.push(Command::LiveClock(None));
         rt.render(&mut out, 2, Instant::now());

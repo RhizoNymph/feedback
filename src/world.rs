@@ -580,7 +580,7 @@ impl Shape {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Mesh {
     pub shape: Shape,
     /// Linear RGB.
@@ -589,11 +589,18 @@ pub struct Mesh {
     pub emissive: f32,
     /// 0 mirror-like highlights, 1 matte.
     pub roughness: f32,
+    /// A glTF model (relative to the project, in `models/`) drawn instead of the shape, tinted
+    /// by `color`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The model's bounds in its own space (for picking).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<[[f32; 3]; 2]>,
 }
 
 impl Mesh {
     pub fn new(shape: Shape, color: [f32; 3]) -> Self {
-        Self { shape, color, emissive: 0.0, roughness: 0.6 }
+        Self { shape, color, emissive: 0.0, roughness: 0.6, model: None, bounds: None }
     }
 }
 
@@ -1153,11 +1160,12 @@ impl World {
                     let inv = o.transform.matrix().inverse();
                     let lo = inv.transform_point3(origin);
                     let ld = inv.transform_vector3(dir);
-                    let half = match m.shape {
-                        Shape::Plane => Vec3::new(0.5, 0.02, 0.5),
-                        _ => Vec3::splat(0.5),
+                    let (bmin, bmax) = match (m.bounds, m.shape) {
+                        (Some([a, b]), _) => (Vec3::from(a), Vec3::from(b)),
+                        (None, Shape::Plane) => (Vec3::new(-0.5, -0.02, -0.5), Vec3::new(0.5, 0.02, 0.5)),
+                        _ => (Vec3::splat(-0.5), Vec3::splat(0.5)),
                     };
-                    ray_box(lo, ld, -half, half).map(|t| {
+                    ray_box(lo, ld, bmin, bmax).map(|t| {
                         // Back to a world distance.
                         (o.transform.matrix().transform_point3(lo + ld * t) - origin).length()
                     })
