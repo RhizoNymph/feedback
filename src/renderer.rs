@@ -2221,6 +2221,52 @@ mod world_checks {
         assert!(moved > shots[0].len() / 200, "and it moved differently: {moved} pixels of {}", shots[0].len());
     }
 
+    /// A fog machine blowing across the view at mid height, toward +x, with `extra` added.
+    fn fog_shot(fog_on: bool, swirl: f32, frames: usize, extra: impl Fn(&mut World)) -> (Vec<[u8; 4]>, usize, usize, World) {
+        let mut g = Graph { resolution: [320, 180], ..Default::default() };
+        let mut w = beam_world(0.0, 0.0);
+        w.ambient = [0.1; 3];
+        let air = crate::world::Transform { position: [0.0, 2.5, 0.0], scale: [8.0, 5.0, 4.0], ..Default::default() };
+        w.add("air", air, crate::world::Kind::Air(crate::world::Air { swirl, ..Default::default() }));
+        let t = crate::world::Transform { position: [-3.0, 2.5, 0.0], rotation: [-90.0, 0.0, 0.0], ..Default::default() };
+        let output = if fog_on { 1.0 } else { 0.0 };
+        w.add("fog", t, crate::world::Kind::Emitter(crate::world::Emitter { output, size: 0.5, ..crate::world::Emitter::new(crate::world::EmitterKind::Fog) }));
+        extra(&mut w);
+        let id = g.add_world_node("world", [0.0; 2], w.clone());
+        let views = HashMap::from([(ViewSlot::Background, ViewRequest { node: id, max_size: [320, 180], cover: false, eye: None })]);
+        let (px, wd, h, _) = picture(scene_of(&g, views), ViewSlot::Background, frames);
+        (px, wd, h, w)
+    }
+
+    #[test]
+    fn fog_hides_what_is_behind_it_and_not_what_is_in_front() {
+        use crate::world::{Kind, Mesh, Shape, Transform};
+        let lum = |p: [u8; 4]| p[0] as u32 + p[1] as u32 + p[2] as u32;
+        // A bright panel behind the fog, and a grey post in front of it.
+        let scene = |w: &mut World| {
+            w.add("panel", Transform { position: [0.0, 2.5, -1.9], scale: [8.0, 4.0, 0.1], ..Default::default() }, Kind::Mesh(Mesh { emissive: 1.0, ..Mesh::new(Shape::Box, [0.6; 3]) }));
+            w.add("post", Transform { position: [-1.0, 2.5, 3.0], scale: [0.4, 4.0, 0.4], ..Default::default() }, Kind::Mesh(Mesh { emissive: 1.0, ..Mesh::new(Shape::Box, [0.3; 3]) }));
+        };
+        let mut seen = Vec::new();
+        for fog_on in [true, false] {
+            let (px, wd, h, w) = fog_shot(fog_on, 0.4, 120, scene);
+            let at_p = |p: glam::Vec3| lum(at(&px, wd, h, w.eye().project(p, wd as f32, h as f32).unwrap()));
+            seen.push((at_p(glam::Vec3::new(0.5, 2.5, -1.85)), at_p(glam::Vec3::new(-1.0, 2.5, 3.2))));
+        }
+        let (fog, clear) = (seen[0], seen[1]);
+        assert!(fog.0 + 30 < clear.0, "the panel is dimmed through the fog: {fog:?} vs {clear:?}");
+        assert!(fog.1.abs_diff(clear.1) < 6, "the post in front of the fog is untouched: {fog:?} vs {clear:?}");
+    }
+
+    #[test]
+    fn strong_swirl_keeps_the_smoke_for_a_long_run() {
+        let lum = |p: [u8; 4]| p[0] as u32 + p[1] as u32 + p[2] as u32;
+        let (px, wd, h, w) = fog_shot(true, 4.0, 600, |_| {});
+        let near = w.eye().project(glam::Vec3::new(-1.5, 2.5, 0.0), wd as f32, h as f32).unwrap();
+        let (clear, _, _, _) = fog_shot(false, 4.0, 60, |_| {});
+        assert!(lum(at(&px, wd, h, near)) > lum(at(&clear, wd, h, near)) + 15, "smoke after 10 s of swirl: {:?} vs {:?}", at(&px, wd, h, near), at(&clear, wd, h, near));
+    }
+
     #[test]
     fn smoke_glows_in_the_room_light_without_beams() {
         let lum = |p: [u8; 4]| p[0] as u32 + p[1] as u32 + p[2] as u32;
@@ -2256,18 +2302,38 @@ mod world_checks {
         g.save(&dir).unwrap();
     }
 
-    /// Renders `examples/light-show` (written to `LIGHT_SHOW_DIR`) to `LIGHT_SHOW_PNG`.
+    /// Renders `examples/light-show` (written to `LIGHT_SHOW_DIR`) to `LIGHT_SHOW_PNG`:
+    /// the stage and after Glow, then the stage with its fog machine and hazer off.
+    /// `LIGHT_SHOW_FRAMES` sets how long it runs first (60 a second; default 200).
     #[test]
     #[ignore]
     fn render_light_show() {
         let dir = std::path::PathBuf::from(std::env::var("LIGHT_SHOW_DIR").expect("set LIGHT_SHOW_DIR"));
+        let frames: usize = std::env::var("LIGHT_SHOW_FRAMES").ok().and_then(|f| f.parse().ok()).unwrap_or(200);
         crate::examples::light_show::write_light_show_to(&dir);
-        let g = crate::examples::light_show();
+        let mut g = crate::examples::light_show();
+        // LIGHT_SHOW_SWIRL overrides the smoke's swirl.
+        if let Some(swirl) = std::env::var("LIGHT_SHOW_SWIRL").ok().and_then(|v| v.parse::<f32>().ok()) {
+            for o in g.nodes.iter_mut().filter_map(|n| n.world.as_mut()).flat_map(|w| w.objects.iter_mut()) {
+                if let crate::world::Kind::Air(a) = &mut o.kind {
+                    a.swirl = swirl;
+                }
+            }
+        }
         let stage = g.nodes.iter().find(|n| n.world.is_some()).unwrap().id;
         let glow = g.nodes.iter().find(|n| n.name.starts_with("glow")).unwrap().id;
-        for (name, node, frames) in [("stage", stage, 200), ("glow", glow, 200)] {
+        let mut no_fog = g.clone();
+        for o in no_fog.nodes.iter_mut().filter_map(|n| n.world.as_mut()).flat_map(|w| w.objects.iter_mut()) {
+            if let crate::world::Kind::Emitter(e) = &mut o.kind {
+                e.output = 0.0;
+            }
+        }
+        for w in no_fog.nodes.iter_mut().filter_map(|n| n.world.as_mut()) {
+            w.bindings.retain(|b| b.prop != crate::world::Prop::Output);
+        }
+        for (name, g, node) in [("stage", &g, stage), ("glow", &g, glow), ("nofog", &no_fog, stage)] {
             let views = HashMap::from([(ViewSlot::Background, ViewRequest { node, max_size: [1280, 720], cover: false, eye: None })]);
-            let mut scene = scene_of(&g, views);
+            let mut scene = scene_of(g, views);
             // As the app gives it: each node's controls, the world's bindings, the modulators.
             for (desc, n) in scene.nodes.iter_mut().zip(&g.nodes) {
                 desc.params = g.params_for(n.id).map(|p| crate::shaders::ParamDecl { name: p.name.clone(), ty: p.kind.glsl_type() }).collect::<Vec<_>>().into();

@@ -1,0 +1,18 @@
+id = 91
+title = "Fog you can see: a dense fog machine, smoke drawn as a lit, depth-aware volume after the scene, and stable swirl"
+status = "accepted"
+date = "2026-11-12"
+phase = "14"
+context = """The user found the fog machine hard to notice and wanted to see how lights and fog interact. Measured in the light-show example: renders with the fog machine on and off were nearly identical. The machine injected about a third of the haze's density, so the uniform haze swamped it; the smoke was lit only by the dim ambient light, never dimmed what was behind it, and (drawn as the box's faces with no depth test) would have shown through surfaces in front of it. With swirl on, the solver also blew up after several seconds and the smoke vanished."""
+decision = """- **Denser fog:** the fog machine injects about seven times more (40 per second at full output in its nozzle, against 6), so near it the fog is many times thicker than the haze.
+- **A smoke pass after the scene:** surfaces (shapes, models, screens) write their distance from the eye into a second render target, resolved with the picture. A full-screen pass then marches the smoke from where the view enters the box to that distance (24 steps, offset per pixel and frame), front to back with extinction, and blends over the picture premultiplied: it scatters light toward the eye and dims what's behind. Point lights, suns and the ambient (scaled by `Air::glow`) light every step, with forward scattering. Each spot lights the fog only inside its cone (the ray-cone interval, 4 samples there), through its gobo and its shadow map, attenuated by the fog in front.
+- **Beams no longer add the smoke themselves** (they show the haze); the smoke pass is the one place light meets smoke, so nothing is counted twice.
+- **Stable swirl:** the confinement force is capped per step, velocities are limited to 20 m/s, and any non-finite or runaway cell is reset to still, clear air.
+- **The example:** the fog machine sits at the stage's left edge blowing across under the heads, its output a `fog` control pulsed eight beats on and eight off by an LFO, over a lower haze (0.12)."""
+alternatives = """- **Keep the additive box-face pass and just raise the density.** It still couldn't hide anything, and would draw smoke over objects in front of it.
+- **Froxels.** A fixed 3D grid of lit scattering would also do it, but the full-screen march with analytic cone intervals is cheaper at this size and keeps spot beams sharp in the fog."""
+consequences = """- About 0.1 ms at 1080p on the benchmark stage; more where thick fog fills the screen (the light loop runs per step only where there's smoke).
+- Beams and lasers in front of fog are dimmed by the whole thickness of fog on that pixel (the pass composites over the finished picture), a small error that reads as fog.
+- The march shows a fine grain at the fog's edges, changing each frame."""
+overruled = false
+overrule_notes = ""

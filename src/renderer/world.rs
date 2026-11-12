@@ -58,6 +58,10 @@ impl LightPlans {
 
 const SAMPLES: u32 = 4;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Each pixel's distance from the eye to its surface (for the smoke).
+const DIST: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Where nothing is drawn.
+const FAR: f64 = 10000.0;
 /// Lights in the surface shader: point lights, suns, and beam fixtures as spots.
 const MAX_LIGHTS: usize = 32;
 /// The light texture's format (LED pixel colours).
@@ -117,6 +121,8 @@ struct Frame {
     lights: array<LightU, 32>,
     // World to clip space for the shadowed spots' depth maps.
     shadows: array<mat4x4<f32>, 4>,
+    // Clip to world, for the smoke pass's rays.
+    inv_view_proj: mat4x4<f32>,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(5) var shadow_tex: texture_depth_2d_array;
@@ -161,6 +167,13 @@ fn noise3(p: vec3<f32>) -> f32 {
 }
 
 @group(0) @binding(4) var gobo_tex: texture_2d_array<f32>;
+
+// Surfaces write their colour and how far they are from the eye (for the smoke pass).
+struct FOut { @location(0) color: vec4<f32>, @location(1) dist: vec4<f32> };
+
+fn distance_to(world: vec3<f32>) -> vec4<f32> {
+    return vec4<f32>(length(world - frame.eye.xyz), 0.0, 0.0, 1.0);
+}
 
 // A beam's pattern across its cross-section, `uv0` in the unit disk, turned by `angle`:
 // 0 open, 1 dots, 2 breakup, 3 lines, 4 star, 5 ring, 6 and up a node's picture (layer - 6).
@@ -319,8 +332,8 @@ fn vs(v: VIn) -> VOut {
 }
 
 @fragment
-fn fs(i: VOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(shade(i.world, i.normal, i.color.rgb, i.material.x, i.color.a) + airlight(i.world), 1.0);
+fn fs(i: VOut) -> FOut {
+    return FOut(vec4<f32>(shade(i.world, i.normal, i.color.rgb, i.material.x, i.color.a) + airlight(i.world), 1.0), distance_to(i.world));
 }
 "#;
 
@@ -367,9 +380,9 @@ fn vs(v: TIn) -> TOut {
 }
 
 @fragment
-fn fs(i: TOut) -> @location(0) vec4<f32> {
+fn fs(i: TOut) -> FOut {
     let albedo = i.color.rgb * textureSample(base_tex, base_sampler, i.uv).rgb;
-    return vec4<f32>(shade(i.world, i.normal, albedo, i.material.x, i.color.a) + airlight(i.world), 1.0);
+    return FOut(vec4<f32>(shade(i.world, i.normal, albedo, i.material.x, i.color.a) + airlight(i.world), 1.0), distance_to(i.world));
 }
 "#;
 
@@ -379,21 +392,23 @@ struct Screen { model: mat4x4<f32>, level: vec4<f32> };
 @group(1) @binding(1) var picture: texture_2d<f32>;
 @group(1) @binding(2) var picture_sampler: sampler;
 
-struct SOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> };
+struct SOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) world: vec3<f32> };
 
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> SOut {
     var corners = array<vec2<f32>, 6>(vec2(-0.5, -0.5), vec2(0.5, -0.5), vec2(0.5, 0.5), vec2(-0.5, -0.5), vec2(0.5, 0.5), vec2(-0.5, 0.5));
     let c = corners[i];
     var o: SOut;
-    o.clip = frame.view_proj * screen.model * vec4<f32>(c, 0.0, 1.0);
+    let w = screen.model * vec4<f32>(c, 0.0, 1.0);
+    o.clip = frame.view_proj * w;
+    o.world = w.xyz;
     o.uv = c + vec2<f32>(0.5);
     return o;
 }
 
 @fragment
-fn fs(i: SOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(textureSample(picture, picture_sampler, i.uv).rgb * screen.level.x, 1.0);
+fn fs(i: SOut) -> FOut {
+    return FOut(vec4<f32>(textureSample(picture, picture_sampler, i.uv).rgb * screen.level.x, 1.0), distance_to(i.world));
 }
 "#;
 
@@ -494,7 +509,7 @@ fn fs(i: BOut) -> @location(0) vec4<f32> {
         let across = (1.0 - smoothstep(1.0 - soft, 1.0, radial / max(edge, 1e-4))) * gobo_at(i.side.x, i.side.y, v, x - a, k) * shadow(i.side.z, x);
         // The light spreads over the beam's cross-section as it travels.
         let area = 3.14159 * edge * edge + 0.01;
-        let density = haze * (0.55 + 0.9 * noise3(x * 0.8 + vec3<f32>(0.0, time * 0.15, time * 0.07))) + smoke_at(x);
+        let density = haze * (0.55 + 0.9 * noise3(x * 0.8 + vec3<f32>(0.0, time * 0.15, time * 0.07)));
         sum = sum + across * density / area;
     }
     let light = i.color.rgb * sum * step * phase * 0.015;
@@ -502,49 +517,132 @@ fn fs(i: BOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const GLOW: &str = r#"
-// The smoke box's inside faces (so it's drawn with the camera inside too), marching the smoke
-// along the view from where the ray enters the box to this face.
-struct GOut { @builtin(position) clip: vec4<f32>, @location(0) world: vec3<f32> };
+/// The simulated smoke, drawn after the scene: marched from where the view enters the smoke box
+/// to the nearest surface (from the distance the surfaces wrote), front to back. It scatters
+/// the light of every point light, sun and the room's ambient along the way, and of each spot
+/// inside its cone (with its gobo and shadow), and dims what's behind it.
+const SMOKE: &str = r#"
+@group(1) @binding(0) var dist_tex: texture_2d<f32>;
 
 @vertex
-fn vs(@builtin(vertex_index) i: u32) -> GOut {
-    // 36 corners of a unit cube, from the vertex index.
-    var faces = array<vec3<i32>, 6>(vec3(0, 1, 2), vec3(0, 2, 1), vec3(1, 0, 2), vec3(1, 2, 0), vec3(2, 0, 1), vec3(2, 1, 0));
-    let face = i / 6u;
-    let corner = array<vec2<f32>, 6>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0))[i % 6u];
-    let axis = face / 2u;
-    let side = f32(face % 2u);
-    var p = vec3<f32>(0.0);
-    let u = (axis + 1u) % 3u;
-    let v = (axis + 2u) % 3u;
-    p[axis] = side;
-    p[u] = corner.x;
-    p[v] = corner.y;
-    let w = frame.smoke_min.xyz + p * frame.smoke_size.xyz;
-    var o: GOut;
-    o.clip = frame.view_proj * vec4<f32>(w, 1.0);
-    o.world = w;
-    return o;
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+}
+
+// How much smoke dims and scatters, per unit of density per metre.
+const EXTINCTION: f32 = 0.9;
+const STEPS: u32 = 24u;
+
+// Henyey-Greenstein, g = 0.35, scaled so even scattering is 1. `c`: cosine between the light's
+// travel and the way to the eye.
+fn fog_phase(c: f32) -> f32 {
+    let g = 0.35;
+    return (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * c, 1.5);
+}
+
+// Interleaved gradient noise: an even spread of offsets between neighbouring pixels.
+fn pixel_hash(p: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+// The light at `x` from the room, point lights and suns, toward the eye along `d`.
+fn room_light(x: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
+    let glow = frame.smoke_size.w;
+    var sum = frame.ambient.rgb * (1.0 + 12.0 * glow) + vec3<f32>(0.004 * glow);
+    for (var k = 0u; k < frame.counts.x; k = k + 1u) {
+        let l = frame.lights[k];
+        if (l.pos.w < 0.5) {
+            let to = l.pos.xyz - x;
+            let dist = length(to);
+            let f = clamp(1.0 - pow(dist / max(l.color.w, 1e-3), 4.0), 0.0, 1.0);
+            sum = sum + l.color.rgb * (0.35 * f * f / (dist * dist + 1.0)) * fog_phase(dot(to / max(dist, 1e-4), d));
+        } else if (l.pos.w < 1.5) {
+            sum = sum + l.color.rgb * fog_phase(dot(normalize(l.pos.xyz), d));
+        }
+    }
+    return sum;
 }
 
 @fragment
-fn fs(i: GOut) -> @location(0) vec4<f32> {
+fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    if (frame.smoke_min.w < 0.5) { return vec4<f32>(0.0); }
+    let size = vec2<f32>(f32(frame.counts.y), f32(frame.counts.z));
+    let ndc = vec2<f32>(pos.x / size.x * 2.0 - 1.0, 1.0 - pos.y / size.y * 2.0);
+    let far = frame.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
     let o = frame.eye.xyz;
-    let d = normalize(i.world - o);
-    let t_far = length(i.world - o);
+    let d = normalize(far.xyz / far.w - o);
+    let surface = textureLoad(dist_tex, vec2<i32>(pos.xy), 0).r;
     let lo = (frame.smoke_min.xyz - o) / d;
     let hi = (frame.smoke_min.xyz + frame.smoke_size.xyz - o) / d;
     let t_near = max(max(max(min(lo.x, hi.x), min(lo.y, hi.y)), min(lo.z, hi.z)), 0.0);
-    let span = max(t_far - t_near, 0.0);
-    let step = span / 12.0;
-    var sum = 0.0;
-    for (var s = 0u; s < 12u; s = s + 1u) {
-        sum = sum + smoke_at(o + d * (t_near + (f32(s) + 0.5) * step));
+    let t_far = min(min(min(max(lo.x, hi.x), max(lo.y, hi.y)), max(lo.z, hi.z)), surface);
+    if (t_far <= t_near) { return vec4<f32>(0.0); }
+    let step = (t_far - t_near) / f32(STEPS);
+    // A different offset per pixel (and frame): banding becomes fine grain.
+    let jitter = pixel_hash(pos.xy + vec2<f32>(5.588238 * f32(u32(frame.eye.w * 60.0) % 64u)));
+    var trans = 1.0;
+    var col = vec3<f32>(0.0);
+    // How much gets through to the start of each step, for the spots below.
+    var through: array<f32, 25>;
+    through[0] = 1.0;
+    for (var s = 0u; s < STEPS; s = s + 1u) {
+        let x = o + d * (t_near + (f32(s) + jitter) * step);
+        let rho = smoke_at(x);
+        if (rho > 1e-4) {
+            let tau = rho * EXTINCTION * step;
+            let a = 1.0 - exp(-tau);
+            col = col + trans * a * room_light(x, d);
+            trans = trans * exp(-tau);
+        }
+        through[s + 1u] = trans;
     }
-    // Lit by the room: ambient, plus a little of its own so it reads in a dark room.
-    let light = (frame.ambient.rgb * 6.0 + vec3<f32>(0.02)) * sum * step * frame.smoke_size.w;
-    return vec4<f32>(light, 0.0);
+    // Spots: only inside their cones, where they light the smoke (with gobo and shadow).
+    for (var k = 0u; k < frame.counts.x; k = k + 1u) {
+        let l = frame.lights[k];
+        if (l.pos.w < 1.5) { continue; }
+        let a = l.pos.xyz;
+        let v = l.dir.xyz;
+        let ch = l.dir.w;
+        let kk = sqrt(max(1.0 - ch * ch, 0.0)) / max(ch, 1e-4);
+        let c2 = 1.0 / (1.0 + kk * kk);
+        let co = o - a;
+        let dv = dot(d, v);
+        let cov = dot(co, v);
+        let qa = dv * dv - c2;
+        let qb = 2.0 * (dv * cov - dot(d, co) * c2);
+        let qc = cov * cov - dot(co, co) * c2;
+        var t0 = t_near;
+        var t1 = t_far;
+        let disc = qb * qb - 4.0 * qa * qc;
+        if (disc <= 0.0 || abs(qa) < 1e-6) { continue; }
+        let sq = sqrt(disc);
+        let r0 = min((-qb - sq) / (2.0 * qa), (-qb + sq) / (2.0 * qa));
+        let r1 = max((-qb - sq) / (2.0 * qa), (-qb + sq) / (2.0 * qa));
+        let m = o + d * (0.5 * (r0 + r1)) - a;
+        let m_along = dot(m, v);
+        if (m_along > 0.0 && length(m - v * m_along) <= m_along * kk) { t0 = max(t0, r0); t1 = min(t1, r1); } else { t0 = max(t0, r1); }
+        if (abs(dv) > 1e-5) {
+            let t_apex = -cov / dv;
+            if (dv > 0.0) { t0 = max(t0, t_apex); } else { t1 = min(t1, t_apex); }
+        }
+        if (t1 <= t0) { continue; }
+        let span = (t1 - t0) / 4.0;
+        for (var s = 0u; s < 4u; s = s + 1u) {
+            let t = t0 + (f32(s) + jitter) * span;
+            let x = o + d * t;
+            let rho = smoke_at(x);
+            if (rho < 1e-4) { continue; }
+            let to = a - x;
+            let dist = length(to);
+            let f = clamp(1.0 - pow(dist / max(l.color.w, 1e-3), 4.0), 0.0, 1.0);
+            let cone = smoothstep(l.dir.w, l.spot.x, dot(-to / max(dist, 1e-4), v));
+            let lit = l.color.rgb * (f * f / (dist * dist + 1.0)) * cone * gobo_at(l.spot.y, l.spot.z, v, x - a, kk) * shadow(l.spot.w, x);
+            let at = clamp(u32((t - t_near) / step), 0u, STEPS);
+            col = col + through[at] * rho * EXTINCTION * span * lit * fog_phase(dot(to / max(dist, 1e-4), d));
+        }
+    }
+    return vec4<f32>(col, 1.0 - trans);
 }
 "#;
 
@@ -644,6 +742,7 @@ struct FrameU {
     smoke_size: [f32; 4],
     lights: [LightU; MAX_LIGHTS],
     shadows: [[[f32; 4]; 4]; SHADOWS],
+    inv_view_proj: [[f32; 4]; 4],
 }
 
 #[repr(C)]
@@ -690,6 +789,9 @@ struct Slot {
     size: [u32; 2],
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
+    /// Each pixel's distance to the nearest surface (multisampled, and resolved).
+    dist: wgpu::TextureView,
+    dist_resolved: wgpu::TextureView,
     /// LED pixel colours, one texel each, and how many it holds.
     light: wgpu::Texture,
     light_view: wgpu::TextureView,
@@ -703,7 +805,8 @@ pub struct WorldRenderer {
     screen_pipeline: wgpu::RenderPipeline,
     beam_pipeline: wgpu::RenderPipeline,
     laser_pipeline: wgpu::RenderPipeline,
-    glow_pipeline: wgpu::RenderPipeline,
+    smoke_pipeline: wgpu::RenderPipeline,
+    smoke_layout: wgpu::BindGroupLayout,
     textured_pipeline: wgpu::RenderPipeline,
     texture_layout: wgpu::BindGroupLayout,
     /// Shadowed spots: the scene's depth from each, for plain and textured vertices.
@@ -887,7 +990,7 @@ impl WorldRenderer {
                 module: &surface,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: DIST, blend: None, write_mask: wgpu::ColorWrites::ALL })],
             }),
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             depth_stencil: Some(depth(true)),
@@ -905,7 +1008,7 @@ impl WorldRenderer {
                 module: &screen,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: DIST, blend: None, write_mask: wgpu::ColorWrites::ALL })],
             }),
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             depth_stencil: Some(depth(true)),
@@ -933,7 +1036,7 @@ impl WorldRenderer {
                 module: &beam,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(additive()), write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(additive()), write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: DIST, blend: None, write_mask: wgpu::ColorWrites::empty() })],
             }),
             // Only the faces toward the camera, so each beam is counted once. The clip-space Y
             // flip turns counter-clockwise faces clockwise.
@@ -966,7 +1069,7 @@ impl WorldRenderer {
                 module: &textured,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: DIST, blend: None, write_mask: wgpu::ColorWrites::ALL })],
             }),
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             depth_stencil: Some(depth(true)),
@@ -1075,27 +1178,25 @@ impl WorldRenderer {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
-        let glow = module("world smoke glow", GLOW);
-        let glow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("world smoke glow"),
-            layout: Some(&pipeline_layout(&[Some(&layout)])),
-            vertex: wgpu::VertexState { module: &glow, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+        let smoke_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("world smoke"),
+            entries: &[texture_entry(0, wgpu::ShaderStages::FRAGMENT, false)],
+        });
+        let smoke_module = module("world smoke", SMOKE);
+        let smoke_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("world smoke"),
+            layout: Some(&pipeline_layout(&[Some(&layout), Some(&smoke_layout)])),
+            vertex: wgpu::VertexState { module: &smoke_module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
             fragment: Some(wgpu::FragmentState {
-                module: &glow,
+                module: &smoke_module,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(additive()), write_mask: wgpu::ColorWrites::ALL })],
+                // Premultiplied: what it scatters, over what's behind dimmed by how thick it is.
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::COLOR })],
             }),
-            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-            // Over everything: the smoke between the eye and the far wall of the box.
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample,
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
             multiview_mask: None,
             cache: None,
         });
@@ -1114,7 +1215,7 @@ impl WorldRenderer {
                 module: &laser,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(additive()), write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(additive()), write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: DIST, blend: None, write_mask: wgpu::ColorWrites::empty() })],
             }),
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             depth_stencil: Some(depth(false)),
@@ -1159,7 +1260,8 @@ impl WorldRenderer {
             screen_pipeline,
             beam_pipeline,
             laser_pipeline,
-            glow_pipeline,
+            smoke_pipeline,
+            smoke_layout,
             textured_pipeline,
             texture_layout,
             shadow_pipelines,
@@ -1251,8 +1353,8 @@ impl WorldRenderer {
         let per_px = 2.0 * (eye.fov.to_radians() * 0.5).tan() / size[1].max(1) as f32;
         let mut lights = [LightU::default(); MAX_LIGHTS];
         let mut count = 0;
-        // Beams show in haze, or in simulated smoke.
-        let in_air = world.air().is_some();
+        // Beams show in haze (the smoke pass lights simulated smoke).
+        let in_air = false;
         // Models: their objects' instances, by file, drawn after the shapes.
         let mut model_objects: Vec<(std::path::PathBuf, Instance)> = Vec::new();
         for o in &world.objects {
@@ -1587,13 +1689,15 @@ impl WorldRenderer {
         }
 
         let aspect = size[0] as f32 / size[1].max(1) as f32;
+        // Node pictures are stored bottom row first (Shadertoy's fragCoord, flipped on
+        // display), so the world is drawn upside down in clip space to match.
+        let view_proj = Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0)) * eye.view_proj(aspect);
         let u = FrameU {
-            // Node pictures are stored bottom row first (Shadertoy's fragCoord, flipped on
-            // display), so the world is drawn upside down in clip space to match.
-            view_proj: (Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0)) * eye.view_proj(aspect)).to_cols_array_2d(),
+            view_proj: view_proj.to_cols_array_2d(),
+            inv_view_proj: view_proj.inverse().to_cols_array_2d(),
             eye: [eye.position.x, eye.position.y, eye.position.z, moment.seconds as f32],
             ambient: [world.ambient[0], world.ambient[1], world.ambient[2], world.haze],
-            counts: [count as u32, 0, 0, 0],
+            counts: [count as u32, size[0], size[1], 0],
             smoke_min: [smoke_min.x, smoke_min.y, smoke_min.z, if has_smoke { 1.0 } else { 0.0 }],
             smoke_size: [smoke_size.x, smoke_size.y, smoke_size.z, air.map_or(0.0, |(a, _)| a.glow)],
             lights,
@@ -1673,12 +1777,20 @@ impl WorldRenderer {
         let [r, g, b] = world.background.map(f64::from);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("world"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &slot.color,
-                depth_slice: None,
-                resolve_target: Some(out),
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }), store: wgpu::StoreOp::Discard },
-            })],
+            color_attachments: &[
+                Some(wgpu::RenderPassColorAttachment {
+                    view: &slot.color,
+                    depth_slice: None,
+                    resolve_target: Some(out),
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }), store: wgpu::StoreOp::Discard },
+                }),
+                Some(wgpu::RenderPassColorAttachment {
+                    view: &slot.dist,
+                    depth_slice: None,
+                    resolve_target: Some(&slot.dist_resolved),
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: FAR, g: 0.0, b: 0.0, a: 1.0 }), store: wgpu::StoreOp::Discard },
+                }),
+            ],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &slot.depth,
                 depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
@@ -1728,12 +1840,6 @@ impl WorldRenderer {
                 pass.draw(0..6, 0..1);
             }
         }
-        if has_smoke && air.is_some_and(|(a, _)| a.glow > 0.0) {
-            // Inside faces only: a ray crosses the box once.
-            pass.set_pipeline(&self.glow_pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.draw(0..36, 0..1);
-        }
         if let Some(buffer) = &beam_buffer {
             pass.set_pipeline(&self.beam_pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
@@ -1748,6 +1854,29 @@ impl WorldRenderer {
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..laser_verts.len() as u32, 0..1);
         }
+        drop(pass);
+        // The smoke, over the resolved picture.
+        if has_smoke {
+            let dist = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("world smoke"),
+                layout: &self.smoke_layout,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&slot.dist_resolved) }],
+            });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("world smoke"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: out,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.smoke_pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.set_bind_group(1, &dist, &[]);
+            pass.draw(0..3, 0..1);
+        }
         LightPlans { strips: plans, dmx }
     }
 
@@ -1761,7 +1890,7 @@ impl WorldRenderer {
                 mapped_at_creation: false,
             });
             let (light, light_view) = light_texture(device, 64);
-            let (color, depth) = targets(device, size, format);
+            let (color, depth, dist, dist_resolved) = targets(device, size, format);
             let capacity = instances.max(64);
             self.slots.insert(key, Slot {
                 uniforms,
@@ -1770,6 +1899,8 @@ impl WorldRenderer {
                 size,
                 color,
                 depth,
+                dist,
+                dist_resolved,
                 light,
                 light_view,
                 light_len: 0,
@@ -1788,7 +1919,7 @@ impl WorldRenderer {
         let slot = self.slots.get_mut(&key).unwrap();
         slot.light_len = leds;
         if slot.size != size {
-            (slot.color, slot.depth) = targets(device, size, format);
+            (slot.color, slot.depth, slot.dist, slot.dist_resolved) = targets(device, size, format);
             slot.size = size;
         }
         if instances > slot.capacity {
@@ -1876,22 +2007,22 @@ fn instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
     })
 }
 
-fn targets(device: &wgpu::Device, [width, height]: [u32; 2], format: wgpu::TextureFormat) -> (wgpu::TextureView, wgpu::TextureView) {
-    let make = |format, label| {
+fn targets(device: &wgpu::Device, [width, height]: [u32; 2], format: wgpu::TextureFormat) -> (wgpu::TextureView, wgpu::TextureView, wgpu::TextureView, wgpu::TextureView) {
+    let make = |format, label, samples: u32| {
         device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
                 mip_level_count: 1,
-                sample_count: SAMPLES,
+                sample_count: samples,
                 dimension: wgpu::TextureDimension::D2,
                 format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage: if samples == 1 { wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING } else { wgpu::TextureUsages::RENDER_ATTACHMENT },
                 view_formats: &[],
             })
             .create_view(&Default::default())
     };
-    (make(format, "world msaa"), make(DEPTH, "world depth"))
+    (make(format, "world msaa", SAMPLES), make(DEPTH, "world depth", SAMPLES), make(DIST, "world distance", SAMPLES), make(DIST, "world distance resolved", 1))
 }
 
 fn upload_mesh(device: &wgpu::Device, (vertices, indices): &(Vec<Vertex>, Vec<u32>)) -> MeshGpu {

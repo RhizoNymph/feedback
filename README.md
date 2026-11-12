@@ -579,15 +579,22 @@ two cameras) or **World: empty** (just a camera). Units are metres, with Y up.
   shutter stays open unless strobing) and places one head. An `.mvr` places, aims and patches
   every fixture in it (from its matrix and DMX address) on the first Art-Net or sACN output,
   or on a new Art-Net output that starts off.
-- **Smoke** (FU-66): **swirl** on the air curls the smoke (vorticity confinement); point
-  lights, suns and the ambient light glow in the haze.
+- **Smoke** (FU-66, ADR-91): the fog machine puts out thick fog, drawn as a volume after the
+  scene: it stops at the nearest surface, hides what's behind it as it thickens, and is lit
+  by every light in its colour. Point lights, suns and the room light it all around them;
+  spots light it only inside their cones, with their gobos and shadows, so beams stand out
+  where the fog rolls through them. **swirl** on the air curls it (vorticity confinement), and
+  **glow** sets how much the room's ambient light shows it. Point lights, suns and the
+  ambient light also glow in the haze.
 - The world is saved inside `project.json` with its node, and undo covers it.
 - **Cost:** about 200 objects with 8 lights at 1080p take 1.2 ms of render work (median, RTX
   3050 Ti), with 4x anti-aliasing.
 - **Example:** `examples/light-show` puts it together: six 144-pixel SK9822 strips (strip ids 1
   to 6) coloured from a pattern node and patched to a raw UDP output, six scripted heads with
   gobos and shadows patched to Art-Net, lasers, an LED screen, textured speaker models, fog and
-  haze, a dolly camera, and Glow after. Both outputs start off: set the raw UDP output's
+  haze, a dolly camera, and Glow after. The fog machine blows across the stage under the heads
+  in bursts (the `fog` control, eight beats on and eight off from the `fog bursts` LFO), over a
+  low haze, so you can watch the beams catch it. Both outputs start off: set the raw UDP output's
   address to your boards, set each strip's length, and turn it on. `rig/demo-rig.mvr` is a
   made-up two-fixture rig to try **+ GDTF/MVR…** on.
 

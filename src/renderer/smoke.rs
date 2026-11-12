@@ -81,7 +81,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             // Fog machine: a jet from its nozzle.
             if (along > -r && along < 3.0 * r && radial < r) {
                 let w = (1.0 - radial / r) * output;
-                v = vec4<f32>(mix(v.xyz, e.dir.xyz * speed, clamp(w, 0.0, 1.0)), v.w + 6.0 * w * dt);
+                v = vec4<f32>(mix(v.xyz, e.dir.xyz * speed, clamp(w, 0.0, 1.0)), v.w + 40.0 * w * dt);
             }
         } else if (e.pos.w < 1.5) {
             // Hazer: a slow fill around it, drifting the way it faces.
@@ -98,6 +98,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
     }
+    // Never let a bad value spread: a runaway or NaN cell starts again as still, clear air.
+    if (!all(abs(v) < vec4<f32>(1e4))) { v = vec4<f32>(0.0); }
+    let speed = length(v.xyz);
+    if (speed > 20.0) { v = vec4<f32>(v.xyz * (20.0 / speed), v.w); }
     textureStore(dst, vec3<i32>(id), v);
 }
 "#;
@@ -139,8 +143,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         (length(curl(c + vec3(0, 0, 1))) - length(curl(c - vec3(0, 0, 1)))) / h.z,
     );
     let n = g / (length(g) + 1e-5);
-    let f = swirl * 8.0 * min(min(sim.cell.x, sim.cell.y), sim.cell.z) * cross(n, w);
-    let v = here.xyz + f * sim.cell.w;
+    let f = swirl * 2.0 * min(min(sim.cell.x, sim.cell.y), sim.cell.z) * cross(n, w);
+    // Capped per step: confinement feeds on the whirls it makes, and unchecked it runs away.
+    var dv = f * sim.cell.w;
+    let m = length(dv);
+    if (m > 0.15) { dv = dv * (0.15 / m); }
+    let v = here.xyz + dv;
     textureStore(dst, c, vec4<f32>(v, here.w));
 }
 "#;

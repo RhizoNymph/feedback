@@ -1021,13 +1021,13 @@
             "name": "fog1",
             "transform": {
               "position": [
-                -3.0,
-                0.75,
-                0.5
+                -4.6,
+                0.9,
+                -1.6
               ],
               "rotation": [
-                -30.0,
-                5.0,
+                -90.0,
+                2.0,
                 0.0
               ],
               "scale": [
@@ -1039,9 +1039,9 @@
             "kind": {
               "Emitter": {
                 "kind": "Fog",
-                "output": 0.6,
-                "speed": 4.0,
-                "size": 0.25
+                "output": 0.0,
+                "speed": 3.0,
+                "size": 0.3
               }
             }
           },
@@ -1068,7 +1068,7 @@
             "kind": {
               "Emitter": {
                 "kind": "Hazer",
-                "output": 0.5,
+                "output": 0.25,
                 "speed": 0.6,
                 "size": 0.6
               }
@@ -1682,12 +1682,17 @@
           {
             "object": 0,
             "prop": "Camera",
-            "param": 3
+            "param": 4
           },
           {
             "object": 21,
             "prop": "Brightness",
-            "param": 4
+            "param": 5
+          },
+          {
+            "object": 28,
+            "prop": "Output",
+            "param": 3
           }
         ],
         "haze": 0.35,
@@ -1737,7 +1742,7 @@
       "shader": "shaders\\glow1.glsl"
     }
   ],
-  "next_id": 5,
+  "next_id": 6,
   "resolution": [
     1280,
     720
@@ -1790,11 +1795,11 @@
       "name": "haze",
       "kind": "Knob",
       "value": [
-        0.3,
+        0.12,
         0.0
       ],
       "default": [
-        0.3,
+        0.12,
         0.0
       ],
       "min": 0.0,
@@ -1807,13 +1812,40 @@
       "mods": [
         {
           "source": 4,
-          "depth": 0.15,
+          "depth": 0.06,
           "axis": 0
         }
       ]
     },
     {
       "id": 3,
+      "name": "fog",
+      "kind": "Knob",
+      "value": [
+        0.0,
+        0.0
+      ],
+      "default": [
+        0.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          2
+        ]
+      },
+      "mods": [
+        {
+          "source": 5,
+          "depth": 1.0,
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 4,
       "name": "camera",
       "kind": "Knob",
       "value": [
@@ -1834,7 +1866,7 @@
       "mods": []
     },
     {
-      "id": 4,
+      "id": 5,
       "name": "rig",
       "kind": "Knob",
       "value": [
@@ -1855,7 +1887,7 @@
       "mods": []
     }
   ],
-  "next_param_id": 5,
+  "next_param_id": 6,
   "modulators": [
     {
       "id": 4,
@@ -1872,6 +1904,26 @@
           },
           "phase": 0.0,
           "bipolar": true
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    },
+    {
+      "id": 5,
+      "name": "fog bursts",
+      "pos": [
+        600.0,
+        360.0
+      ],
+      "kind": {
+        "Lfo": {
+          "shape": "Square",
+          "rate": {
+            "Beats": 16.0
+          },
+          "phase": 0.0,
+          "bipolar": false
         }
       },
       "amount": 1.0,

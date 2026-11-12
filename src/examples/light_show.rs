@@ -123,10 +123,20 @@ pub fn light_show_world(pattern: crate::graph::NodeId, spiral: crate::graph::Nod
         w.add("speaker", t, Kind::Mesh(mesh));
     }
 
-    // Smoke that curls.
+    // Smoke that curls; the fog machine at the stage's left edge, low, blowing across the stage
+    // under the heads (its output is a control, pulsed in bursts), and the hazer turned down so
+    // the fog stands out.
     for o in &mut w.objects {
-        if let Kind::Air(a) = &mut o.kind {
-            *a = Air { swirl: 0.8, glow: 0.4, ..*a };
+        match &mut o.kind {
+            Kind::Air(a) => *a = Air { swirl: 0.8, glow: 0.4, ..*a },
+            Kind::Emitter(e) if e.kind == world::EmitterKind::Fog => {
+                o.transform = Transform { position: [-4.6, 0.9, -1.6], rotation: [-90.0, 2.0, 0.0], ..Default::default() };
+                e.output = 0.0;
+                e.speed = 3.0;
+                e.size = 0.3;
+            }
+            Kind::Emitter(e) if e.kind == world::EmitterKind::Hazer => e.output = 0.25,
+            _ => {}
         }
     }
     // Start on the dolly.
@@ -147,7 +157,9 @@ pub fn light_show() -> Graph {
 
     // Controls on the world: the haze (breathing with a slow LFO), which camera, and the rig's
     // dimmer.
-    let haze = param(&mut g, ControlKind::Knob, "haze", [0.3, 0.0], [0.0, 1.0], Scope::Nodes(vec![stage]));
+    let haze = param(&mut g, ControlKind::Knob, "haze", [0.12, 0.0], [0.0, 1.0], Scope::Nodes(vec![stage]));
+    let fog = param(&mut g, ControlKind::Knob, "fog", [0.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![stage]));
+    let machine = g.node(stage).and_then(|n| n.world.as_ref()).and_then(|w| w.objects.iter().find(|o| matches!(&o.kind, Kind::Emitter(e) if e.kind == world::EmitterKind::Fog))).map(|o| o.id).unwrap();
     let camera = param(&mut g, ControlKind::Knob, "camera", [2.0, 0.0], [0.0, 2.0], Scope::Nodes(vec![stage]));
     let rig = param(&mut g, ControlKind::Knob, "rig", [1.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![stage]));
     let group = g.node(stage).and_then(|n| n.world.as_ref()).and_then(|w| w.objects.iter().find(|o| matches!(o.kind, Kind::Group(_)))).map(|o| o.id).unwrap();
@@ -155,11 +167,17 @@ pub fn light_show() -> Graph {
         w.bindings.push(world::Binding { object: 0, prop: Prop::Haze, param: haze });
         w.bindings.push(world::Binding { object: 0, prop: Prop::Camera, param: camera });
         w.bindings.push(world::Binding { object: group, prop: Prop::Brightness, param: rig });
+        w.bindings.push(world::Binding { object: machine, prop: Prop::Output, param: fog });
     }
     let breath = g.add_modulator(ModKind::Lfo(Lfo { shape: crate::modulation::Shape::Sine, rate: Rate::Beats(32.0), phase: 0.0, bipolar: true }), [320.0, 360.0]);
     g.modulator_mut(breath).unwrap().name = "breath".into();
     g.add_route(breath, haze, 0, 0);
-    g.param_mut(haze).unwrap().mods[0].depth = 0.15;
+    g.param_mut(haze).unwrap().mods[0].depth = 0.06;
+    // The fog machine's button: eight beats on, eight off.
+    let bursts = g.add_modulator(ModKind::Lfo(Lfo { shape: crate::modulation::Shape::Square, rate: Rate::Beats(16.0), phase: 0.0, bipolar: false }), [600.0, 360.0]);
+    g.modulator_mut(bursts).unwrap().name = "fog bursts".into();
+    g.add_route(bursts, fog, 0, 0);
+    g.param_mut(fog).unwrap().mods[0].depth = 1.0;
     g
 }
 
