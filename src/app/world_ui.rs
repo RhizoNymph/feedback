@@ -8,7 +8,7 @@
 use glam::Vec3;
 
 use crate::graph::{ControlKind, NodeId, Scope};
-use crate::world::{self, Fixture, FixtureKind, Kind, LaserPattern, LightKind, Mesh, ObjectId, Orbit, PathKey, Prop, Shape, StripColors, Transform, World};
+use crate::world::{self, EmitterKind, Fixture, FixtureKind, Kind, LaserPattern, LightKind, Mesh, ObjectId, Orbit, PathKey, Prop, Shape, StripColors, Transform, World};
 
 use super::*;
 
@@ -39,6 +39,13 @@ pub(super) enum WField {
     EndColor(usize),
     /// Where a node-coloured strip samples its node: 0, 1 the start's u, v; 2, 3 the end's.
     Line(usize),
+    /// The air's size along x, y, z (its scale).
+    AirSize(usize),
+    /// The air's smoke lifetime (s) and rise (m/s).
+    Lifetime,
+    Rise,
+    /// An emitter's size (radius, m).
+    EmitSize,
 }
 
 impl WField {
@@ -52,6 +59,9 @@ impl WField {
             WField::Prop(Prop::Scale) => 0.01,
             WField::Bars | WField::StartBar => 0.05,
             WField::Beams | WField::Pixels => 0.2,
+            WField::AirSize(_) => 0.05,
+            WField::Lifetime => 0.2,
+            WField::Rise | WField::EmitSize => 0.005,
             WField::Length => 0.02,
             _ => 0.004,
         }
@@ -290,6 +300,13 @@ impl FeedbackApp {
                 },
                 _ => 0.0,
             },
+            WField::AirSize(i) => o.map_or(0.0, |o| o.transform.scale[i.min(2)]),
+            WField::Lifetime | WField::Rise | WField::EmitSize => match o.map(|o| &o.kind) {
+                Some(Kind::Air(a)) if field == WField::Lifetime => a.lifetime,
+                Some(Kind::Air(a)) if field == WField::Rise => a.rise,
+                Some(Kind::Emitter(e)) if field == WField::EmitSize => e.size,
+                _ => 0.0,
+            },
             WField::Bars | WField::StartBar => match o.map(|o| &o.kind) {
                 Some(Kind::Camera(world::Camera { rig: Some(r), .. })) => if field == WField::Bars { r.bars } else { r.start_bar },
                 _ => 0.0,
@@ -326,6 +343,10 @@ impl FeedbackApp {
                     (WField::Prop(p), _) => o.set(p, v),
                     (WField::Roughness, Kind::Mesh(m)) => m.roughness = v.clamp(0.0, 1.0),
                     (WField::Range, Kind::Light(l)) => l.range = v.max(0.1),
+                    (WField::AirSize(i), Kind::Air(_)) => o.transform.scale[i.min(2)] = v.max(0.5),
+                    (WField::Lifetime, Kind::Air(a)) => a.lifetime = v.max(0.5),
+                    (WField::Rise, Kind::Air(a)) => a.rise = v.clamp(-2.0, 2.0),
+                    (WField::EmitSize, Kind::Emitter(e)) => e.size = v.clamp(0.05, 5.0),
                     (_, Kind::Fixture(f)) => match (&mut f.kind, field) {
                         (FixtureKind::Beam { softness, .. }, WField::Softness) => *softness = v.clamp(0.0, 1.0),
                         (FixtureKind::Laser { beams, .. }, WField::Beams) => *beams = v.round().clamp(1.0, 64.0) as u32,
@@ -445,6 +466,20 @@ impl FeedbackApp {
                 let t = Transform { position: [target.x, 2.0, target.z], scale: [3.2, 1.8, 1.0], ..Default::default() };
                 let source = self_node_source;
                 w.add("screen", t, Kind::Fixture(Fixture { kind: FixtureKind::Screen { source }, color: [1.0; 3], dimmer: 1.0, strobe: 0.0 }))
+            }
+            "air" => {
+                let t = Transform { position: [target.x, 3.0, target.z], scale: [12.0, 6.0, 12.0], ..Default::default() };
+                w.add("air", t, Kind::Air(world::Air::default()))
+            }
+            "fog machine" | "hazer" | "fan" => {
+                let kind = EmitterKind::ALL.into_iter().find(|k| k.label() == what).unwrap_or(EmitterKind::Fog);
+                let t = Transform { position: [target.x, 0.5, target.z], rotation: [0.0, 10.0, 0.0], ..Default::default() };
+                let base = match kind {
+                    EmitterKind::Fog => "fog",
+                    EmitterKind::Hazer => "hazer",
+                    EmitterKind::Fan => "fan",
+                };
+                w.add(base, t, Kind::Emitter(world::Emitter::new(kind)))
             }
             "group" => {
                 let members = w.objects.iter().filter(|o| matches!(o.kind, Kind::Fixture(Fixture { kind: FixtureKind::Beam { .. }, .. }))).map(|o| o.id).collect();
@@ -686,6 +721,31 @@ impl FeedbackApp {
                                 }
                             }
                         }
+                        Kind::Air(_) => {
+                            // The smoke box.
+                            let size = Vec3::from(o.transform.scale) * 0.5;
+                            let col = if sel { 0x9fb4ffff } else { 0x9fb4ff50 };
+                            let corner = |x: f32, y: f32, z: f32| p + size * Vec3::new(x, y, z);
+                            for (a, b) in [
+                                ((-1., -1., -1.), (1., -1., -1.)), ((-1., 1., -1.), (1., 1., -1.)), ((-1., -1., 1.), (1., -1., 1.)), ((-1., 1., 1.), (1., 1., 1.)),
+                                ((-1., -1., -1.), (-1., 1., -1.)), ((1., -1., -1.), (1., 1., -1.)), ((-1., -1., 1.), (-1., 1., 1.)), ((1., -1., 1.), (1., 1., 1.)),
+                                ((-1., -1., -1.), (-1., -1., 1.)), ((1., -1., -1.), (1., -1., 1.)), ((-1., 1., -1.), (-1., 1., 1.)), ((1., 1., -1.), (1., 1., 1.)),
+                            ] {
+                                line(corner(a.0, a.1, a.2), corner(b.0, b.1, b.2), col, 1.0);
+                            }
+                            continue;
+                        }
+                        Kind::Emitter(e) => {
+                            let col = match e.kind {
+                                EmitterKind::Fan => 0xa0e0ffff,
+                                _ => 0xe0e0e0ff,
+                            };
+                            let w = if sel { 2.0 } else { 1.0 };
+                            for d in [Vec3::X, Vec3::Z] {
+                                line(p - d * 0.2, p + d * 0.2, col, w);
+                            }
+                            line(p, p + o.transform.forward() * (0.6 + e.speed * 0.15), col, w);
+                        }
                         Kind::Group(g) => {
                             // Lines from the selected group to its members.
                             if sel {
@@ -742,7 +802,7 @@ impl FeedbackApp {
         let selected = self.world_ui.selected.get(&id).copied().filter(|s| world.object(*s).is_some());
 
         let section = |title: &'static str| div().mt_2().px_2().text_xs().text_color(rgb(colors::MUTED)).child(title);
-        let adds = div().px_2().flex().flex_wrap().gap_1().children(["box", "plane", "sphere", "cylinder", "point light", "sun", "camera", "path", "beam", "wash", "laser", "LED strip", "LED screen", "group"].into_iter().map(|what| {
+        let adds = div().px_2().flex().flex_wrap().gap_1().children(["box", "plane", "sphere", "cylinder", "point light", "sun", "camera", "path", "beam", "wash", "laser", "LED strip", "LED screen", "group", "air", "fog machine", "hazer", "fan"].into_iter().map(|what| {
             chip(format!("w-add-{what}"), format!("+ {what}"), false).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -992,6 +1052,30 @@ impl FeedbackApp {
             }
             if let Kind::Fixture(f) = &o.kind {
                 d = d.child(self.fixture_rows(id, oid, f, &world, cx));
+            }
+            if matches!(o.kind, Kind::Air(_)) {
+                for (label, f) in [("width m", WField::AirSize(0)), ("height m", WField::AirSize(1)), ("depth m", WField::AirSize(2)), ("lifetime s", WField::Lifetime), ("rise m/s", WField::Rise)] {
+                    d = d.child(field(label.into(), Some(oid), f, None, cx));
+                }
+            }
+            if let Kind::Emitter(e) = &o.kind {
+                let current = e.kind;
+                d = d
+                    .child(div().flex().gap_1().children(EmitterKind::ALL.into_iter().map(|k| {
+                        chip(format!("w-em-{oid}-{}", k.label()), k.label().into(), k == current).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.checkpoint();
+                                if let Some(Kind::Emitter(e)) = this.world_mut(id).and_then(|w| w.object_mut(oid)).map(|o| &mut o.kind) {
+                                    e.kind = k;
+                                }
+                                this.push_scene();
+                                cx.notify();
+                            }),
+                        )
+                    })))
+                    .child(field("size m".into(), Some(oid), WField::EmitSize, None, cx));
             }
             if let Kind::Group(g) = &o.kind {
                 let fixtures: Vec<(ObjectId, String)> = world.objects.iter().filter(|x| matches!(x.kind, Kind::Fixture(_))).map(|x| (x.id, x.name.clone())).collect();

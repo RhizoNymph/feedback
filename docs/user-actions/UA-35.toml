@@ -1,0 +1,15 @@
+id = 35
+title = "Fire the fog machine into the beams"
+phase = "14"
+blocking = false
+why = """The solver is checked by a GPU test (a fog jet makes a beam visible in clear air) and runs in the starter at 60 fps, but how the smoke looks and moves is yours to judge."""
+steps = [
+  "Library → 3D → World: stage, with Glow after it as the background. Set haze to 0 and let the transport play: the fog machine on the stage and the hazer should fill the air, showing the beams and lasers where the smoke drifts.",
+  "Select fog1, aim it (yaw, pitch) through the beams, raise blow; ◇ its output and map it to a pad: hit it on the drop.",
+  "Add a fan blowing across the stage and watch the smoke move.",
+  "Press restart (⇤): the air should clear and fill again the same way.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

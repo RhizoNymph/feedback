@@ -17,6 +17,10 @@
 //! them. A fixture faces along its -Z like a camera, so its pan is the yaw and its tilt the
 //! pitch. Beams and lasers show in the world's haze (`World::haze`); strips and screens can
 //! take their colours from any node's picture.
+//!
+//! Smoke (W4): an `Air` volume holds simulated smoke, fed by `Emitter`s (fog machines, hazers,
+//! fans). The renderer runs the simulation on the GPU, stepped from the transport, and beams
+//! and lasers show it on top of the even haze.
 
 use std::sync::Arc;
 
@@ -101,6 +105,68 @@ pub enum Kind {
     Path(Path),
     Fixture(Fixture),
     Group(Group),
+    /// The box smoke lives in: centred on its position, its size its scale (metres).
+    Air(Air),
+    Emitter(Emitter),
+}
+
+/// Simulated air (one per world; the first counts).
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Air {
+    /// Seconds for smoke to fade to a third.
+    pub lifetime: f32,
+    /// How fast smoke sinks (negative) or rises, metres per second.
+    pub rise: f32,
+}
+
+impl Default for Air {
+    fn default() -> Self {
+        Self { lifetime: 30.0, rise: -0.05 }
+    }
+}
+
+/// Something that puts smoke or wind into the air, along its facing (-Z).
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Emitter {
+    pub kind: EmitterKind,
+    /// 0 off .. 1 full (a fog machine's button, a fan's speed).
+    pub output: f32,
+    /// How fast it blows, metres per second.
+    pub speed: f32,
+    /// The radius of what it puts out, metres.
+    pub size: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum EmitterKind {
+    /// A jet of thick smoke.
+    Fog,
+    /// A slow, even fill of fine haze.
+    Hazer,
+    /// Wind, no smoke.
+    Fan,
+}
+
+impl EmitterKind {
+    pub const ALL: [EmitterKind; 3] = [EmitterKind::Fog, EmitterKind::Hazer, EmitterKind::Fan];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            EmitterKind::Fog => "fog machine",
+            EmitterKind::Hazer => "hazer",
+            EmitterKind::Fan => "fan",
+        }
+    }
+}
+
+impl Emitter {
+    pub fn new(kind: EmitterKind) -> Self {
+        match kind {
+            EmitterKind::Fog => Self { kind, output: 0.6, speed: 4.0, size: 0.25 },
+            EmitterKind::Hazer => Self { kind, output: 0.5, speed: 0.6, size: 0.6 },
+            EmitterKind::Fan => Self { kind, output: 0.5, speed: 3.0, size: 0.5 },
+        }
+    }
 }
 
 impl Kind {
@@ -121,6 +187,8 @@ impl Kind {
                 FixtureKind::Screen { .. } => "LED screen",
             },
             Kind::Group(_) => "group",
+            Kind::Air(_) => "air",
+            Kind::Emitter(e) => e.kind.label(),
         }
     }
 }
@@ -484,6 +552,10 @@ pub enum Prop {
     ChasePhase,
     /// The world's haze (object 0).
     Haze,
+    /// An emitter's output (fog machine button, fan speed), 0..1.
+    Output,
+    /// An emitter's speed, metres per second.
+    Speed2,
 }
 
 impl Prop {
@@ -512,6 +584,8 @@ impl Prop {
             Prop::Chase => "chase",
             Prop::ChasePhase => "chase phase",
             Prop::Haze => "haze",
+            Prop::Output => "output",
+            Prop::Speed2 => "blow",
         }
     }
 
@@ -531,6 +605,8 @@ impl Prop {
                 FixtureKind::Screen { .. } => &[X, Y, Z, Yaw, Pitch, Roll, Brightness],
             },
             Kind::Group(_) => &[Yaw, Pitch, PanSpread, TiltSpread, Brightness, Red, Green, Blue, Chase, ChasePhase],
+            Kind::Air(_) => &[X, Y, Z],
+            Kind::Emitter(_) => &[X, Y, Z, Yaw, Pitch, Output, Speed2],
         }
     }
 
@@ -552,7 +628,8 @@ impl Prop {
             Prop::Spread => (0.0, 120.0),
             Prop::PanSpread => (-90.0, 90.0),
             Prop::TiltSpread => (-60.0, 60.0),
-            Prop::Chase | Prop::ChasePhase | Prop::Haze => (0.0, 1.0),
+            Prop::Chase | Prop::ChasePhase | Prop::Haze | Prop::Output => (0.0, 1.0),
+            Prop::Speed2 => (0.0, 10.0),
         }
     }
 }
@@ -572,7 +649,7 @@ impl Object {
             Kind::Light(l) => l.color[i],
             Kind::Fixture(f) => f.color[i],
             Kind::Group(g) => g.tint[i],
-            Kind::Camera(_) | Kind::Path(_) => 0.0,
+            Kind::Camera(_) | Kind::Path(_) | Kind::Air(_) | Kind::Emitter(_) => 0.0,
         };
         match (prop, &self.kind) {
             (Prop::Yaw, Kind::Group(g)) => g.pan,
@@ -601,6 +678,8 @@ impl Object {
             (Prop::TiltSpread, Kind::Group(g)) => g.tilt_spread,
             (Prop::Chase, Kind::Group(g)) => g.chase,
             (Prop::ChasePhase, Kind::Group(g)) => g.chase_phase,
+            (Prop::Output, Kind::Emitter(e)) => e.output,
+            (Prop::Speed2, Kind::Emitter(e)) => e.speed,
             _ => 0.0,
         }
     }
@@ -624,7 +703,7 @@ impl Object {
                     Kind::Light(l) => l.color[i] = v,
                     Kind::Fixture(f) => f.color[i] = v,
                     Kind::Group(g) => g.tint[i] = v,
-                    Kind::Camera(_) | Kind::Path(_) => {}
+                    Kind::Camera(_) | Kind::Path(_) | Kind::Air(_) | Kind::Emitter(_) => {}
                 }
             }
             (Prop::Brightness, Kind::Mesh(m)) => m.emissive = v.max(0.0),
@@ -641,6 +720,8 @@ impl Object {
             (Prop::TiltSpread, Kind::Group(g)) => g.tilt_spread = v,
             (Prop::Chase, Kind::Group(g)) => g.chase = v.clamp(0.0, 1.0),
             (Prop::ChasePhase, Kind::Group(g)) => g.chase_phase = v,
+            (Prop::Output, Kind::Emitter(e)) => e.output = v.clamp(0.0, 1.0),
+            (Prop::Speed2, Kind::Emitter(e)) => e.speed = v.max(0.0),
             // The world's own (`Camera`, `Haze`) are set on the world.
             _ => {}
         }
@@ -907,6 +988,14 @@ impl World {
             let kind = FixtureKind::Strip { length: 3.6, pixels: 144, colors: StripColors::Gradient([0.2, 0.4, 1.0]) };
             w.add("strip", Transform::at([x, 0.62, 0.02]), Kind::Fixture(Fixture { kind, color: [1.0, 0.1, 0.5], dimmer: 1.0, strobe: 0.0 }));
         }
+        // Simulated smoke over the stage and the front of the audience: a fog machine at the
+        // front of the stage blowing back across it, and a hazer at the side.
+        let air = Transform { position: [0.0, 3.5, 0.5], scale: [14.0, 7.0, 11.0], ..Default::default() };
+        w.add("air", air, Kind::Air(Air::default()));
+        let fog = Transform { position: [-3.0, 0.75, 0.5], rotation: [-30.0, 5.0, 0.0], ..Default::default() };
+        w.add("fog", fog, Kind::Emitter(Emitter::new(EmitterKind::Fog)));
+        let hazer = Transform { position: [5.5, 1.0, -2.5], rotation: [70.0, 10.0, 0.0], ..Default::default() };
+        w.add("hazer", hazer, Kind::Emitter(Emitter::new(EmitterKind::Hazer)));
         // A dolly: a sweep across the front of the stage, an 8-bar loop.
         let key = |position: [f32; 3], yaw: f32, pitch: f32, fov: f32| PathKey { position, rotation: [yaw, pitch, 0.0], fov };
         let sweep = Path {
@@ -1004,6 +1093,14 @@ impl World {
                 }
             }
         }
+    }
+
+    /// The air the world's smoke lives in (the first `Air`), and where it is.
+    pub fn air(&self) -> Option<(Air, Transform)> {
+        self.objects.iter().find_map(|o| match &o.kind {
+            Kind::Air(a) => Some((*a, o.transform)),
+            _ => None,
+        })
     }
 
     /// The nodes whose pictures this world shows (LED strips and screens).

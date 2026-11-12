@@ -18,6 +18,7 @@ use crate::shaders::{self, Globals, ParamDecl};
 mod export;
 mod gpu_profile;
 mod probe;
+mod smoke;
 mod world;
 pub use export::{Command, ExportEvent, ExportJob, ExportOutput, ExportPerformance, ImageFormat, VideoCodec, find_ffmpeg};
 
@@ -910,6 +911,8 @@ impl Renderer {
                     beat: time.clock.beat,
                     beats_per_bar: time.tempo.beats_per_bar,
                     picture: &picture,
+                    smoke: *id as u64,
+                    step_smoke: true,
                 };
                 self.world.borrow_mut().encode(
                     &self.device,
@@ -1189,7 +1192,8 @@ impl Renderer {
                     let nodes = &self.nodes;
                     let picture = |n: crate::world::NodeRef| nodes.get(&n).filter(|g| g.pipeline.is_some()).map(|g| &g.textures[g.current]);
                     let clock = self.clock_now;
-                    let moment = world::Moment { seconds: clock.0, beat: clock.1, beats_per_bar: scene.transport.tempo.beats_per_bar, picture: &picture };
+                    // The node's own smoke, as its render left it this frame.
+                    let moment = world::Moment { seconds: clock.0, beat: clock.1, beats_per_bar: scene.transport.tempo.beats_per_bar, picture: &picture, smoke: req.node as u64, step_smoke: false };
                     self.world.borrow_mut().encode(&self.device, &self.queue, &mut encoder, view_key(*slot), &w, &eye, &self.world_views[slot].0, size, NODE_FORMAT, &moment);
                     &self.world_views[slot].0
                 }
@@ -1893,6 +1897,30 @@ mod world_checks {
         assert!((dim(0) - 0.5).abs() < 1e-5 && dim(1) < dim(0) && dim(2) < dim(0), "{} {} {}", dim(0), dim(1), dim(2));
     }
 
+    #[test]
+    fn smoke_from_a_fog_machine_shows_a_beam_in_clear_air() {
+        let lum = |p: [u8; 4]| p[0] as u32 + p[1] as u32 + p[2] as u32;
+        let mut seen = Vec::new();
+        for fog_on in [true, false] {
+            let mut g = Graph { resolution: [480, 270], ..Default::default() };
+            // No haze: the beam only shows where smoke is.
+            let mut w = beam_world(0.0, 1.0);
+            let air = crate::world::Transform { position: [0.0, 2.5, 0.0], scale: [8.0, 5.0, 4.0], ..Default::default() };
+            w.add("air", air, crate::world::Kind::Air(crate::world::Air::default()));
+            // A fog machine blowing across the beam at its middle, toward +x.
+            let t = crate::world::Transform { position: [-2.0, 2.5, 0.0], rotation: [-90.0, 0.0, 0.0], ..Default::default() };
+            let output = if fog_on { 1.0 } else { 0.0 };
+            w.add("fog", t, crate::world::Kind::Emitter(crate::world::Emitter { output, size: 0.5, ..crate::world::Emitter::new(crate::world::EmitterKind::Fog) }));
+            let id = g.add_world_node("world", [0.0; 2], w.clone());
+            let views = HashMap::from([(ViewSlot::Background, ViewRequest { node: id, max_size: [480, 270], cover: false, eye: None })]);
+            // About two seconds of transport, for the jet to reach the beam.
+            let (px, wd, h, _) = picture(scene_of(&g, views), ViewSlot::Background, 120);
+            let mid = w.eye().project(glam::Vec3::new(0.0, 2.5, 0.0), wd as f32, h as f32).unwrap();
+            seen.push(lum(at(&px, wd, h, mid)));
+        }
+        assert!(seen[0] > 30 && seen[0] > seen[1] + 20, "the beam in the smoke {} vs clear air {}", seen[0], seen[1]);
+    }
+
     /// Writes a project with the starter world feeding Glow, to try in the app:
     /// `WORLD_PROJECT=<dir> cargo test write_world_project -- --ignored`.
     #[test]
@@ -1912,7 +1940,6 @@ mod world_checks {
     #[test]
     #[ignore]
     fn bench_world_200_objects_1080p() {
-        let mut g = Graph { resolution: [1920, 1080], ..Default::default() };
         let mut world = World::starter();
         for i in 0..190 {
             let shape = crate::world::Shape::ALL[i % 4];
@@ -1924,12 +1951,18 @@ mod world_checks {
             world.add("light", crate::world::Transform::at([i as f32 * 3.0 - 6.0, 4.0, 2.0]), crate::world::Kind::Light(l));
         }
         let meshes = world.objects.iter().filter(|o| matches!(o.kind, crate::world::Kind::Mesh(_))).count();
-        let id = g.add_world_node("world", [0.0; 2], world);
-        let views = HashMap::from([(ViewSlot::Background, ViewRequest { node: id, max_size: [1920, 1080], cover: false, eye: None })]);
-        let (_, _, _, mut work) = picture(scene_of(&g, views), ViewSlot::Background, 240);
-        let mut steady = work.split_off(60);
-        steady.sort_by(f32::total_cmp);
-        println!("{meshes} meshes at 1080p: render work median {:.2} ms, p95 {:.2} ms", steady[steady.len() / 2], steady[steady.len() * 95 / 100]);
+        // The whole stage, then without its smoke, then without its fixtures as well.
+        let no_smoke = { let mut w = world.clone(); w.objects.retain(|o| !matches!(o.kind, crate::world::Kind::Air(_) | crate::world::Kind::Emitter(_))); w };
+        let bare = { let mut w = no_smoke.clone(); w.objects.retain(|o| !matches!(o.kind, crate::world::Kind::Fixture(_) | crate::world::Kind::Group(_))); w };
+        for (what, w) in [("everything", world), ("no smoke", no_smoke), ("no smoke or fixtures", bare)] {
+            let mut g = Graph { resolution: [1920, 1080], ..Default::default() };
+            let id = g.add_world_node("world", [0.0; 2], w);
+            let views = HashMap::from([(ViewSlot::Background, ViewRequest { node: id, max_size: [1920, 1080], cover: false, eye: None })]);
+            let (_, _, _, mut work) = picture(scene_of(&g, views), ViewSlot::Background, 240);
+            let mut steady = work.split_off(60);
+            steady.sort_by(f32::total_cmp);
+            println!("{meshes} meshes at 1080p, {what}: render work median {:.2} ms, p95 {:.2} ms", steady[steady.len() / 2], steady[steady.len() * 95 / 100]);
+        }
     }
 }
 

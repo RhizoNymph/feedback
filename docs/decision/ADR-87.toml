@@ -1,0 +1,54 @@
+id = 87
+title = "Smoke (W4): a stable-fluids solver on a 96x48x96 grid in compute passes, stepped from the transport, fed by fog machines, hazers and fans; beams and lasers show it"
+status = "accepted"
+date = "2026-11-11"
+phase = "14"
+context = """W4 of ADR-83: fog machines, hazers and fans filling the air with smoke that beams and lasers show, in the lean tier the user chose (headroom for the rest of the graph)."""
+decision = """**Model.**
+- `Kind::Air` is the box smoke lives in (its transform's position and scale), with a lifetime and a rise speed. The first one counts.
+- `Kind::Emitter` is a fog machine, hazer or fan, with output, speed and size, blowing along its facing. Output (`Prop::Output`) and speed (`Prop::Speed2`, shown as "blow") are bindable.
+
+**Solver** (`src/renderer/smoke.rs`).
+- Each World node has its own smoke. The grid is 96x48x96 (the lean tier) over the air box, so cells are as big as the box needs and needn't be cubes.
+- Fields: velocity and density in one RGBA16F volume, ping-ponged; pressure (R32F, ping-ponged and warm-started) and divergence.
+- Each step is four compute passes with 4x4x4 workgroups:
+  1. **Advect and inject.** Semi-Lagrangian with trilinear sampling. Smoke fades over the air's lifetime, and velocity is damped a little. Smoke sinks or rises toward the air's rise speed. Then the emitters:
+     - a fog machine is a jet from its nozzle that sets the air's velocity and adds thick smoke
+     - a hazer is a slow, wide fill drifting the way it faces
+     - a fan blows a column of wind with no smoke
+  2. **Divergence.** No flow through the walls and floor; the top is open.
+  3. **Twelve Jacobi iterations for the pressure.** Neumann at the walls and floor, zero above the open top.
+  4. **Projection.** The pressure gradient comes off the velocity, normal flow is zeroed at the walls, and nothing flows down through the floor.
+- **Stepping.** 30 steps per second of transport, at most 4 a frame to catch up. A jump ahead of more than a second skips; a jump back clears the air. The same take therefore gives the same smoke on the same GPU, and export (which starts from its own beginning) starts with clear air.
+- The node's own render steps it; editor views of the node read it as that render left it.
+
+**Drawing.**
+- The world's bind group gains the smoke volume and a sampler; the frame uniform carries the box.
+- Beams add the smoke's density to the even haze at each step through the cone. Beams are now drawn whenever there's haze or an air box.
+- Lasers sample the smoke along their ribbon, so a laser shows where smoke is. Their haze and smoke response moved from the CPU into the shader for this.
+
+**Editor.**
+- **ADD**: air, fog machine, hazer, fan.
+- **Overlay**: the air box's outline, and emitters with their direction (longer for faster).
+- **Inspector**: the air's width/height/depth, lifetime and rise; an emitter's kind and size, plus output and blow as properties (bindable).
+- The stage starter gains an air box over the stage and front of house, a fog machine on the stage and a hazer at the side.
+
+**Checked:**
+- A GPU test: a beam in air with no haze shows where a fog machine's jet crosses it after two seconds of transport, and not with the machine off.
+- The earlier world tests pass.
+- In the app: the starter stage at 1280x720 through Glow, 60.00 fps over 10 s with no late frames.
+- Cost at 1080p on the RTX 3050 Ti (render work, median over 180 frames):
+  - the stage with about 200 objects, its rig and its smoke: 1.21 ms
+  - without the smoke: 1.11 ms
+  - without smoke or fixtures: 1.05 ms
+  So the solver costs about 0.1 ms a frame. (With FEEDBACK_GPU_PROFILE on, the same run read 9 ms: the timestamp queries' overhead, not the scene.)"""
+alternatives = """- **Particles for smoke.** They look like sprites in beams and don't fill a room evenly.
+- **A finer grid** (128x64x128) or more pressure iterations. That's the full tier, for when there's headroom.
+- **Read-write storage textures** (one volume per field). They need a feature not every adapter has; ping-ponging works everywhere.
+- **Vorticity confinement.** It keeps more swirl at this resolution. It's left out of the lean tier; the projection already keeps the flow from bunching."""
+consequences = """- Smoke is only seen through beams and lasers: there's no ambient scattering of the smoke itself (froxel haze is left out of the lean tier).
+- The smoke doesn't flow around objects inside the box (no voxelised obstacles yet), and beams aren't dimmed by thick smoke between the lamp and where they're seen, and aren't shadowed.
+- A fresh world, or one opened mid-song, starts with clear air; there's no pre-roll for exports yet.
+- Smoke differs in detail between GPUs and drivers."""
+overruled = false
+overrule_notes = ""

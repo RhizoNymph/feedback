@@ -506,11 +506,23 @@ two cameras) or **World: empty** (just a camera). Units are metres, with Y up.
     a wash, two lasers and two LED strips along the stage front, in light haze.
   - Light from the world is high dynamic range, so a Glow node after the World node blooms
     the beams and lasers.
+- **Smoke** (ADR-87): **+ air** adds the box smoke lives in (**width**, **height**, **depth**;
+  smoke fades over its **lifetime** and sinks or rises at **rise**).
+  - **+ fog machine** blows a jet of thick smoke, **+ hazer** a slow, even fill, **+ fan** wind
+    without smoke, each along its facing, at its **output** (0..1, the fog button), **blow**
+    (speed, m/s) and **size**.
+  - The air is simulated on the GPU: smoke drifts, swirls around and fills the room, stopped by
+    the floor and walls of the box and open at the top. Beams and lasers show it on top of the
+    even **haze**, so a fog burst lights up where the beams cross it.
+  - It's stepped 30 times a second from the transport: it starts again when the transport goes
+    back to the start, and the same take gives the same smoke. Make **output** a control (◇) to
+    fire the fog machine on the beat or from MIDI.
+  - The stage starter has an air box with a fog machine on the stage and a hazer at the side.
 - The world is saved inside `project.json` with its node, and undo covers it.
 - **Cost:** about 200 objects with 8 lights at 1080p take 1.2 ms of render work (median, RTX
   3050 Ti), with 4x anti-aliasing.
-- **Coming next** (ADR-83): simulated smoke (fog machines, hazers, fans) and output to real
-  lights.
+- **Coming next** (ADR-83): output to real lights (the LED strips first), then model import and
+  light scripts.
 
 ## Audio engine and instruments
 

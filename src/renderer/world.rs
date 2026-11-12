@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use glam::{Mat3, Mat4, Quat, Vec3};
 use wgpu::util::DeviceExt;
 
+use super::smoke;
 use crate::world::{Eye, FixtureKind, Kind, LaserPattern, LightKind, NodeRef, Shape, StripColors, World};
 
 const SAMPLES: u32 = 4;
@@ -46,9 +47,22 @@ struct Frame {
     // rgb: ambient; w: haze.
     ambient: vec4<f32>,
     counts: vec4<u32>,
+    // The smoke box: xyz its lowest corner, w 1 when there is smoke; xyz its size.
+    smoke_min: vec4<f32>,
+    smoke_size: vec4<f32>,
     lights: array<LightU, 32>,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(2) var smoke_tex: texture_3d<f32>;
+@group(0) @binding(3) var smoke_sampler: sampler;
+
+// Simulated smoke at a point (0 outside the box or without one).
+fn smoke_at(x: vec3<f32>) -> f32 {
+    if (frame.smoke_min.w < 0.5) { return 0.0; }
+    let uvw = (x - frame.smoke_min.xyz) / frame.smoke_size.xyz;
+    if (any(uvw < vec3<f32>(0.0)) || any(uvw > vec3<f32>(1.0))) { return 0.0; }
+    return max(textureSampleLevel(smoke_tex, smoke_sampler, uvw, 0.0).a, 0.0);
+}
 "#;
 
 const SURFACE: &str = r#"
@@ -266,7 +280,7 @@ fn fs(i: BOut) -> @location(0) vec4<f32> {
         let across = 1.0 - smoothstep(1.0 - soft, 1.0, radial / max(edge, 1e-4));
         // The light spreads over the beam's cross-section as it travels.
         let area = 3.14159 * edge * edge + 0.01;
-        let density = haze * (0.55 + 0.9 * noise3(x * 0.8 + vec3<f32>(0.0, time * 0.15, time * 0.07)));
+        let density = haze * (0.55 + 0.9 * noise3(x * 0.8 + vec3<f32>(0.0, time * 0.15, time * 0.07))) + smoke_at(x);
         sum = sum + across * density / area;
     }
     let light = i.color.rgb * sum * step * phase * 0.015;
@@ -276,21 +290,24 @@ fn fs(i: BOut) -> @location(0) vec4<f32> {
 
 const LASER: &str = r#"
 struct LIn { @location(0) pos: vec3<f32>, @location(1) color: vec4<f32> };
-struct LOut { @builtin(position) clip: vec4<f32>, @location(0) color: vec4<f32> };
+struct LOut { @builtin(position) clip: vec4<f32>, @location(0) color: vec4<f32>, @location(1) world: vec3<f32> };
 
 @vertex
 fn vs(v: LIn) -> LOut {
     var o: LOut;
     o.clip = frame.view_proj * vec4<f32>(v.pos, 1.0);
     o.color = v.color;
+    o.world = v.pos;
     return o;
 }
 
 @fragment
 fn fs(i: LOut) -> @location(0) vec4<f32> {
-    // a: -1..1 across the ribbon: bright core, soft sides.
+    // a: -1..1 across the ribbon: bright core, soft sides. A beam shows where there's haze or
+    // smoke to catch it.
     let across = 1.0 - abs(i.color.a);
-    return vec4<f32>(i.color.rgb * across * across, 0.0);
+    let caught = 0.08 + 0.9 * (frame.ambient.w + smoke_at(i.world));
+    return vec4<f32>(i.color.rgb * across * across * caught, 0.0);
 }
 "#;
 
@@ -354,6 +371,8 @@ struct FrameU {
     eye: [f32; 4],
     ambient: [f32; 4],
     counts: [u32; 4],
+    smoke_min: [f32; 4],
+    smoke_size: [f32; 4],
     lights: [LightU; MAX_LIGHTS],
 }
 
@@ -396,7 +415,6 @@ struct MeshGpu {
 /// One render's buffers and targets.
 struct Slot {
     uniforms: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
     instances: wgpu::Buffer,
     capacity: usize,
     size: [u32; 2],
@@ -420,6 +438,10 @@ pub struct WorldRenderer {
     screen_layout: wgpu::BindGroupLayout,
     sample_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    solver: smoke::Solver,
+    /// Each World node's smoke, by node.
+    smokes: HashMap<u64, smoke::Smoke>,
+    no_smoke: wgpu::TextureView,
     meshes: Vec<MeshGpu>,
     cone: MeshGpu,
     slots: HashMap<u64, Slot>,
@@ -433,6 +455,9 @@ pub struct Moment<'a> {
     pub beats_per_bar: u32,
     /// Node pictures (for strips and screens).
     pub picture: &'a dyn Fn(NodeRef) -> Option<&'a wgpu::TextureView>,
+    /// Whose smoke this is (the World node), and whether this render moves it on.
+    pub smoke: u64,
+    pub step_smoke: bool,
 }
 
 fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
@@ -479,7 +504,21 @@ impl WorldRenderer {
         let both = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("world"),
-            entries: &[uniform_entry(0, both), texture_entry(1, wgpu::ShaderStages::VERTEX, false)],
+            entries: &[
+                uniform_entry(0, both),
+                texture_entry(1, wgpu::ShaderStages::VERTEX, false),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                sampler_entry(3),
+            ],
         });
         let screen_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("world screen"),
@@ -652,6 +691,9 @@ impl WorldRenderer {
             screen_layout,
             sample_layout,
             sampler,
+            solver: smoke::Solver::new(device),
+            smokes: HashMap::new(),
+            no_smoke: smoke::empty(device),
             meshes,
             cone,
             slots: HashMap::new(),
@@ -709,6 +751,8 @@ impl WorldRenderer {
         let per_px = 2.0 * (eye.fov.to_radians() * 0.5).tan() / size[1].max(1) as f32;
         let mut lights = [LightU::default(); MAX_LIGHTS];
         let mut count = 0;
+        // Beams show in haze, or in simulated smoke.
+        let in_air = world.air().is_some();
         for o in &world.objects {
             match &o.kind {
                 Kind::Mesh(m) => push(&mut groups, m.shape, o.transform.matrix(), [m.color[0], m.color[1], m.color[2], m.emissive], [m.roughness, 0.0, 0.0, 0.0]),
@@ -740,7 +784,7 @@ impl WorldRenderer {
                                 };
                                 count += 1;
                             }
-                            if level > 0.0 && world.haze > 0.0 {
+                            if level > 0.0 && (world.haze > 0.0 || in_air) {
                                 let c = f.color.map(|c| c * level * BEAM_POWER);
                                 beams.push(BeamInstance {
                                     apex: [pos.x, pos.y, pos.z, half.tan()],
@@ -752,7 +796,8 @@ impl WorldRenderer {
                         }
                         FixtureKind::Laser { pattern, beams: n, spread, speed } => {
                             let turn = (moment.beat / moment.beats_per_bar.max(1) as f64 * *speed as f64) as f32;
-                            let c = f.color.map(|c| c * level * (0.08 + world.haze * 0.9));
+                            // Haze and smoke are added in the shader, along the beam.
+                            let c = f.color.map(|c| c * level);
                             for dir in laser_directions(*pattern, *n, *spread, turn, o.transform.rotation_quat()) {
                                 laser_ribbon(&mut laser_verts, pos, pos + dir * throw(pos, dir), eye.position, per_px, c);
                             }
@@ -806,7 +851,31 @@ impl WorldRenderer {
         let total: usize = groups.iter().map(Vec::len).sum();
 
         self.ensure_slot(device, key, size, total, led_len.max(1), format);
+        let air = world.air();
+        let has_smoke = air.is_some();
+        match air {
+            Some(air) if moment.step_smoke => {
+                let smoke = self.smokes.entry(moment.smoke).or_insert_with(|| self.solver.create(device));
+                self.solver.advance(device, queue, encoder, smoke, world, air, moment.seconds);
+            }
+            Some(_) => {}
+            None => {
+                self.smokes.remove(&moment.smoke);
+            }
+        }
+        let (smoke_min, smoke_size) = air.map_or((Vec3::ZERO, Vec3::ONE), |(_, t)| smoke::bounds(&t));
+        let smoke_view = self.smokes.get(&moment.smoke).filter(|_| has_smoke).map_or(&self.no_smoke, |s| s.view());
         let slot = &self.slots[&key];
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("world"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: slot.uniforms.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&slot.light_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(smoke_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
 
         // The light texture: each node-coloured strip's line, sampled from its node.
         for (line, node) in lines.iter().zip(&line_sources) {
@@ -845,6 +914,8 @@ impl WorldRenderer {
             eye: [eye.position.x, eye.position.y, eye.position.z, moment.seconds as f32],
             ambient: [world.ambient[0], world.ambient[1], world.ambient[2], world.haze],
             counts: [count as u32, 0, 0, 0],
+            smoke_min: [smoke_min.x, smoke_min.y, smoke_min.z, if has_smoke { 1.0 } else { 0.0 }],
+            smoke_size: [smoke_size.x, smoke_size.y, smoke_size.z, 0.0],
             lights,
         };
         queue.write_buffer(&slot.uniforms, 0, bytemuck::bytes_of(&u));
@@ -892,7 +963,7 @@ impl WorldRenderer {
             ..Default::default()
         });
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &slot.bind_group, &[]);
+        pass.set_bind_group(0, &bind_group, &[]);
         let mut first = 0u32;
         for (shape, group) in groups.iter().enumerate() {
             if group.is_empty() {
@@ -907,7 +978,7 @@ impl WorldRenderer {
         }
         if !screen_binds.is_empty() {
             pass.set_pipeline(&self.screen_pipeline);
-            pass.set_bind_group(0, &slot.bind_group, &[]);
+            pass.set_bind_group(0, &bind_group, &[]);
             for bind in &screen_binds {
                 pass.set_bind_group(1, bind, &[]);
                 pass.draw(0..6, 0..1);
@@ -915,7 +986,7 @@ impl WorldRenderer {
         }
         if let Some(buffer) = &beam_buffer {
             pass.set_pipeline(&self.beam_pipeline);
-            pass.set_bind_group(0, &slot.bind_group, &[]);
+            pass.set_bind_group(0, &bind_group, &[]);
             pass.set_vertex_buffer(0, self.cone.vertices.slice(..));
             pass.set_vertex_buffer(1, buffer.slice(..));
             pass.set_index_buffer(self.cone.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -923,7 +994,7 @@ impl WorldRenderer {
         }
         if let Some(buffer) = &laser_buffer {
             pass.set_pipeline(&self.laser_pipeline);
-            pass.set_bind_group(0, &slot.bind_group, &[]);
+            pass.set_bind_group(0, &bind_group, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..laser_verts.len() as u32, 0..1);
         }
@@ -939,12 +1010,10 @@ impl WorldRenderer {
                 mapped_at_creation: false,
             });
             let (light, light_view) = light_texture(device, 64);
-            let bind_group = self.bind_group(device, &uniforms, &light_view);
             let (color, depth) = targets(device, size, format);
             let capacity = instances.max(64);
             self.slots.insert(key, Slot {
                 uniforms,
-                bind_group,
                 instances: instance_buffer(device, capacity),
                 capacity,
                 size,
@@ -962,9 +1031,8 @@ impl WorldRenderer {
         };
         if layout_needs {
             let (light, light_view) = light_texture(device, leds.next_power_of_two());
-            let bind_group = self.bind_group(device, &self.slots[&key].uniforms, &light_view);
             let slot = self.slots.get_mut(&key).unwrap();
-            (slot.light, slot.light_view, slot.bind_group) = (light, light_view, bind_group);
+            (slot.light, slot.light_view) = (light, light_view);
         }
         let slot = self.slots.get_mut(&key).unwrap();
         slot.light_len = leds;
@@ -977,17 +1045,6 @@ impl WorldRenderer {
             slot.instances = instance_buffer(device, slot.capacity);
         }
         slot.used = frame;
-    }
-
-    fn bind_group(&self, device: &wgpu::Device, uniforms: &wgpu::Buffer, light: &wgpu::TextureView) -> wgpu::BindGroup {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("world"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(light) },
-            ],
-        })
     }
 }
 
