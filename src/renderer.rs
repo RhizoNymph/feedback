@@ -1952,11 +1952,11 @@ mod world_checks {
         let red = g.add_node("red", [0.0; 2], "void mainImage(out vec4 c, in vec2 p) { c = vec4(1.0, 0.0, 0.0, 1.0); }");
         let mut w = beam_world(0.5, 0.0);
         let strip = crate::world::FixtureKind::Strip { length: 4.0, pixels: 16, colors: crate::world::StripColors::Node { node: red, from: [0.0, 0.5], to: [1.0, 0.5] } };
-        w.add("strip", crate::world::Transform::at([0.0, 1.0, 0.0]), crate::world::Kind::Fixture(crate::world::Fixture { kind: strip, color: [0.0, 0.0, 1.0], dimmer: 1.0, strobe: 0.0, patch: None }));
+        w.add("strip", crate::world::Transform::at([0.0, 1.0, 0.0]), crate::world::Kind::Fixture(crate::world::Fixture { kind: strip, color: [0.0, 0.0, 1.0], dimmer: 1.0, strobe: 0.0, patch: None, gobo: None }));
         // A laser beam straight up, off to the left.
         let laser = crate::world::FixtureKind::Laser { pattern: crate::world::LaserPattern::Fan, beams: 1, spread: 0.0, speed: 0.0 };
         let t = crate::world::Transform { position: [-3.0, 0.5, 0.0], rotation: [0.0, 90.0, 0.0], ..Default::default() };
-        w.add("laser", t, crate::world::Kind::Fixture(crate::world::Fixture { kind: laser, color: [0.0, 1.0, 0.0], dimmer: 1.0, strobe: 0.0, patch: None }));
+        w.add("laser", t, crate::world::Kind::Fixture(crate::world::Fixture { kind: laser, color: [0.0, 1.0, 0.0], dimmer: 1.0, strobe: 0.0, patch: None, gobo: None }));
         let id = g.add_world_node("world", [0.0; 2], w.clone());
         let (px, wd, h) = render_world(&g, id);
         let eye = w.eye();
@@ -2022,9 +2022,9 @@ mod world_checks {
         // Strip 1: a gradient from green to blue, 4 pixels. Strip 2: the red node, 3 pixels.
         let gradient = FixtureKind::Strip { length: 1.0, pixels: 4, colors: StripColors::Gradient([0.0, 0.0, 1.0]) };
         let patch = |strip| Some(Patch { output: 1, strip, start: 0, reverse: false, head: None });
-        w.add("a", Transform::default(), Kind::Fixture(Fixture { kind: gradient, color: [0.0, 1.0, 0.0], dimmer: 1.0, strobe: 0.0, patch: patch(1) }));
+        w.add("a", Transform::default(), Kind::Fixture(Fixture { kind: gradient, color: [0.0, 1.0, 0.0], dimmer: 1.0, strobe: 0.0, patch: patch(1), gobo: None }));
         let from_node = FixtureKind::Strip { length: 1.0, pixels: 3, colors: StripColors::Node { node: red, from: [0.0, 0.5], to: [1.0, 0.5] } };
-        w.add("b", Transform::default(), Kind::Fixture(Fixture { kind: from_node, color: [0.0, 0.0, 1.0], dimmer: 0.5, strobe: 0.0, patch: patch(2) }));
+        w.add("b", Transform::default(), Kind::Fixture(Fixture { kind: from_node, color: [0.0, 0.0, 1.0], dimmer: 0.5, strobe: 0.0, patch: patch(2), gobo: None }));
         let id = g.add_world_node("world", [0.0; 2], w);
         let views = HashMap::from([(ViewSlot::Background, ViewRequest { node: id, max_size: [320, 180], cover: false, eye: None })]);
         let handle = spawn(scene_of(&g, views));
@@ -2109,6 +2109,42 @@ mod world_checks {
         assert!(left[1] > 80 && left[0] < 20 && left[2] < 20, "green on the left: {left:?}");
         assert!(right[2] > 80 && right[0] < 20 && right[1] < 20, "blue on the right: {right:?}");
         let _ = std::fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn a_gobo_cuts_its_pattern_into_the_spot_on_the_floor() {
+        use crate::world::{Gobo, GoboPattern, Kind, Mesh, Shape, Transform};
+        let lum = |p: [u8; 4]| p[0] as u32 + p[1] as u32 + p[2] as u32;
+        // Seen from above: the spot on the floor, 0.52 m across from a 12 degree head 5 m up.
+        let shot = |gobo: Option<Gobo>, with_node: bool| {
+            let mut g = Graph { resolution: [320, 320], ..Default::default() };
+            let mut w = beam_world(0.0, 1.0);
+            let cam = w.camera.unwrap();
+            w.object_mut(cam).unwrap().transform = Transform { position: [0.0, 3.0, 0.0], rotation: [0.0, -90.0, 0.0], ..Default::default() };
+            let head = w.objects.last().unwrap().id;
+            w.add("floor", Transform { scale: [10.0, 1.0, 10.0], ..Default::default() }, Kind::Mesh(Mesh { color: [0.8; 3], ..Mesh::new(Shape::Plane, [0.8; 3]) }));
+            let mut gobo = gobo;
+            if with_node {
+                // A black picture: no light gets through.
+                let black = g.add_node("black", [0.0; 2], "void mainImage(out vec4 c, in vec2 p) { c = vec4(0.0, 0.0, 0.0, 1.0); }");
+                gobo = Some(Gobo { pattern: GoboPattern::Node(black), spin: 0.0 });
+            }
+            if let Some(Kind::Fixture(f)) = w.object_mut(head).map(|o| &mut o.kind) {
+                f.gobo = gobo;
+            }
+            let id = g.add_world_node("world", [0.0; 2], w.clone());
+            let views = HashMap::from([(ViewSlot::Background, ViewRequest { node: id, max_size: [320, 320], cover: false, eye: None })]);
+            let (px, wd, h, _) = picture(scene_of(&g, views), ViewSlot::Background, 20);
+            let at_r = |r: f32| lum(at(&px, wd, h, w.eye().project(glam::Vec3::new(r, 0.0, 0.0), wd as f32, h as f32).unwrap()));
+            (at_r(0.0), at_r(0.31))
+        };
+        let open = shot(None, false);
+        let ring = shot(Some(Gobo { pattern: GoboPattern::Ring, spin: 0.0 }), false);
+        let node = shot(None, true);
+        assert!(open.0 > 60, "the open spot is lit in the middle: {open:?}");
+        assert!(ring.0 < open.0 / 4, "the ring gobo darkens the middle: {ring:?} vs {open:?}");
+        assert!(ring.1 > open.1 / 2, "and lets the ring through: {ring:?} vs {open:?}");
+        assert!(node.0 < open.0 / 4 && node.1 < open.1 / 4, "a black node gobo blocks it: {node:?}");
     }
 
     #[test]

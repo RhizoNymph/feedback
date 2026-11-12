@@ -217,6 +217,55 @@ pub struct Fixture {
     /// Where the real fixture is reached (L1); `None`: drawn only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch: Option<Patch>,
+    /// A beam's gobo: the pattern cut into its light, in the haze and where it lands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gobo: Option<Gobo>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Gobo {
+    pub pattern: GoboPattern,
+    /// Turns per bar; negative the other way.
+    #[serde(default)]
+    pub spin: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum GoboPattern {
+    Dots,
+    Breakup,
+    Lines,
+    Star,
+    Ring,
+    /// A node's picture, by its brightness (up to four node gobos per world).
+    Node(NodeRef),
+}
+
+impl GoboPattern {
+    pub const BUILT_IN: [GoboPattern; 5] = [GoboPattern::Dots, GoboPattern::Breakup, GoboPattern::Lines, GoboPattern::Star, GoboPattern::Ring];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GoboPattern::Dots => "dots",
+            GoboPattern::Breakup => "breakup",
+            GoboPattern::Lines => "lines",
+            GoboPattern::Star => "star",
+            GoboPattern::Ring => "ring",
+            GoboPattern::Node(_) => "node",
+        }
+    }
+
+    /// The shader's number for a built-in pattern (node gobos are 6 and up, by layer).
+    pub fn code(self) -> f32 {
+        match self {
+            GoboPattern::Dots => 1.0,
+            GoboPattern::Breakup => 2.0,
+            GoboPattern::Lines => 3.0,
+            GoboPattern::Star => 4.0,
+            GoboPattern::Ring => 5.0,
+            GoboPattern::Node(_) => 0.0,
+        }
+    }
 }
 
 /// Where a real fixture is reached: an output, and its place on it.
@@ -558,7 +607,7 @@ impl Default for Group {
 
 impl Fixture {
     pub fn beam(zoom: f32, color: [f32; 3]) -> Self {
-        Self { kind: FixtureKind::Beam { zoom, softness: 0.3 }, color, dimmer: 1.0, strobe: 0.0, patch: None }
+        Self { kind: FixtureKind::Beam { zoom, softness: 0.3 }, color, dimmer: 1.0, strobe: 0.0, patch: None, gobo: None }
     }
 }
 
@@ -829,6 +878,8 @@ pub enum Prop {
     Output,
     /// An emitter's speed, metres per second.
     Speed2,
+    /// A beam's gobo turns per bar.
+    GoboSpin,
 }
 
 impl Prop {
@@ -859,6 +910,7 @@ impl Prop {
             Prop::Haze => "haze",
             Prop::Output => "output",
             Prop::Speed2 => "blow",
+            Prop::GoboSpin => "gobo spin",
         }
     }
 
@@ -872,7 +924,7 @@ impl Prop {
             Kind::Light(_) => &[X, Y, Z, Yaw, Pitch, Red, Green, Blue, Brightness],
             Kind::Path(_) => &[],
             Kind::Fixture(f) => match f.kind {
-                FixtureKind::Beam { .. } => &[X, Y, Z, Yaw, Pitch, Red, Green, Blue, Brightness, Zoom, Strobe],
+                FixtureKind::Beam { .. } => &[X, Y, Z, Yaw, Pitch, Red, Green, Blue, Brightness, Zoom, Strobe, GoboSpin],
                 FixtureKind::Laser { .. } => &[X, Y, Z, Yaw, Pitch, Red, Green, Blue, Brightness, Spread, Speed, Strobe],
                 FixtureKind::Strip { .. } => &[X, Y, Z, Yaw, Pitch, Roll, Red, Green, Blue, Brightness, Strobe],
                 FixtureKind::Screen { .. } => &[X, Y, Z, Yaw, Pitch, Roll, Brightness],
@@ -903,6 +955,7 @@ impl Prop {
             Prop::TiltSpread => (-60.0, 60.0),
             Prop::Chase | Prop::ChasePhase | Prop::Haze | Prop::Output => (0.0, 1.0),
             Prop::Speed2 => (0.0, 10.0),
+            Prop::GoboSpin => (-4.0, 4.0),
         }
     }
 }
@@ -953,6 +1006,7 @@ impl Object {
             (Prop::ChasePhase, Kind::Group(g)) => g.chase_phase,
             (Prop::Output, Kind::Emitter(e)) => e.output,
             (Prop::Speed2, Kind::Emitter(e)) => e.speed,
+            (Prop::GoboSpin, Kind::Fixture(Fixture { gobo: Some(g), .. })) => g.spin,
             _ => 0.0,
         }
     }
@@ -995,6 +1049,7 @@ impl Object {
             (Prop::ChasePhase, Kind::Group(g)) => g.chase_phase = v,
             (Prop::Output, Kind::Emitter(e)) => e.output = v.clamp(0.0, 1.0),
             (Prop::Speed2, Kind::Emitter(e)) => e.speed = v.max(0.0),
+            (Prop::GoboSpin, Kind::Fixture(Fixture { gobo: Some(g), .. })) => g.spin = v.clamp(-16.0, 16.0),
             // The world's own (`Camera`, `Haze`) are set on the world.
             _ => {}
         }
@@ -1256,11 +1311,11 @@ impl World {
         for (x, yaw) in [(-3.5f32, 20.0f32), (3.5, -20.0)] {
             let t = Transform { position: [x, 0.7, 0.2], rotation: [yaw + 180.0, 8.0, 0.0], ..Default::default() };
             let kind = FixtureKind::Laser { pattern: LaserPattern::Fan, beams: 9, spread: 50.0, speed: 0.25 };
-            w.add("laser", t, Kind::Fixture(Fixture { kind, color: [0.1, 1.0, 0.25], dimmer: 0.8, strobe: 0.0, patch: None }));
+            w.add("laser", t, Kind::Fixture(Fixture { kind, color: [0.1, 1.0, 0.25], dimmer: 0.8, strobe: 0.0, patch: None, gobo: None }));
         }
         for x in [-2.0f32, 2.0] {
             let kind = FixtureKind::Strip { length: 3.6, pixels: 144, colors: StripColors::Gradient([0.2, 0.4, 1.0]) };
-            w.add("strip", Transform::at([x, 0.62, 0.02]), Kind::Fixture(Fixture { kind, color: [1.0, 0.1, 0.5], dimmer: 1.0, strobe: 0.0, patch: None }));
+            w.add("strip", Transform::at([x, 0.62, 0.02]), Kind::Fixture(Fixture { kind, color: [1.0, 0.1, 0.5], dimmer: 1.0, strobe: 0.0, patch: None, gobo: None }));
         }
         // Simulated smoke over the stage and the front of the audience: a fog machine at the
         // front of the stage blowing back across it, and a hazer at the side.
@@ -1386,6 +1441,9 @@ impl World {
                     FixtureKind::Strip { colors: StripColors::Node { node, .. }, .. } => out.push(*node),
                     FixtureKind::Screen { source: Some(node) } => out.push(*node),
                     _ => {}
+                }
+                if let Some(Gobo { pattern: GoboPattern::Node(node), .. }) = f.gobo {
+                    out.push(node);
                 }
             }
         }

@@ -66,6 +66,26 @@ const LIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const BEAM_POWER: f32 = 60.0;
 /// Beams and lasers end on the floor, or this far away.
 const THROW: f32 = 40.0;
+/// Node gobos: how many a world can use, and their size.
+const GOBO_LAYERS: u32 = 4;
+const GOBO_SIZE: u32 = 128;
+
+/// A node's picture drawn into a gobo layer.
+const GOBO_BLIT: &str = r#"
+@group(0) @binding(0) var picture: texture_2d<f32>;
+@group(0) @binding(1) var picture_sampler: sampler;
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4<f32>(textureSampleLevel(picture, picture_sampler, p.xy / 128.0, 0.0).rgb, 1.0);
+}
+"#;
 
 const COMMON: &str = r#"
 struct LightU { pos: vec4<f32>, color: vec4<f32>, dir: vec4<f32>, spot: vec4<f32> };
@@ -91,6 +111,64 @@ fn smoke_at(x: vec3<f32>) -> f32 {
     let uvw = (x - frame.smoke_min.xyz) / frame.smoke_size.xyz;
     if (any(uvw < vec3<f32>(0.0)) || any(uvw > vec3<f32>(1.0))) { return 0.0; }
     return max(textureSampleLevel(smoke_tex, smoke_sampler, uvw, 0.0).a, 0.0);
+}
+
+fn hash3(p: vec3<f32>) -> f32 {
+    let q = fract(p * 0.3183099 + vec3<f32>(0.1, 0.2, 0.3));
+    let r = q * 17.0;
+    return fract(r.x * r.y * r.z * (r.x + r.y + r.z));
+}
+
+fn noise3(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(mix(hash3(i), hash3(i + vec3(1.0, 0.0, 0.0)), u.x), mix(hash3(i + vec3(0.0, 1.0, 0.0)), hash3(i + vec3(1.0, 1.0, 0.0)), u.x), u.y),
+        mix(mix(hash3(i + vec3(0.0, 0.0, 1.0)), hash3(i + vec3(1.0, 0.0, 1.0)), u.x), mix(hash3(i + vec3(0.0, 1.0, 1.0)), hash3(i + vec3(1.0, 1.0, 1.0)), u.x), u.y),
+        u.z);
+}
+
+@group(0) @binding(4) var gobo_tex: texture_2d_array<f32>;
+
+// A beam's pattern across its cross-section, `uv0` in the unit disk, turned by `angle`:
+// 0 open, 1 dots, 2 breakup, 3 lines, 4 star, 5 ring, 6 and up a node's picture (layer - 6).
+fn gobo(pattern: f32, angle: f32, uv0: vec2<f32>) -> f32 {
+    let p = i32(pattern + 0.5);
+    if (p <= 0) { return 1.0; }
+    let c = cos(angle);
+    let s = sin(angle);
+    let uv = vec2<f32>(c * uv0.x - s * uv0.y, s * uv0.x + c * uv0.y);
+    let r = length(uv);
+    if (p == 1) {
+        let g = fract(uv * 2.5 + 0.5) - 0.5;
+        return 1.0 - smoothstep(0.2, 0.28, length(g));
+    }
+    if (p == 2) {
+        return smoothstep(0.42, 0.58, noise3(vec3<f32>(uv * 3.0, 0.5)));
+    }
+    if (p == 3) {
+        return smoothstep(0.35, 0.5, abs(fract(uv.x * 2.5) - 0.5) * 2.0);
+    }
+    if (p == 4) {
+        let a = atan2(uv.y, uv.x);
+        return max(smoothstep(0.85, 0.93, abs(cos(a * 3.0))), 1.0 - smoothstep(0.08, 0.12, r));
+    }
+    if (p == 5) {
+        return 1.0 - smoothstep(0.07, 0.12, abs(r - 0.6));
+    }
+    let t = textureSampleLevel(gobo_tex, smoke_sampler, uv * 0.5 + 0.5, p - 6, 0.0).rgb;
+    return clamp(dot(t, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+}
+
+// The gobo at `rel` (from the apex) in a cone along `axis` whose half angle has tangent `k`.
+fn gobo_at(pattern: f32, angle: f32, axis: vec3<f32>, rel: vec3<f32>, k: f32) -> f32 {
+    if (pattern < 0.5) { return 1.0; }
+    let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(axis.y) > 0.99);
+    let x = normalize(cross(up, axis));
+    let y = cross(axis, x);
+    let along = max(dot(rel, axis), 1e-4);
+    return gobo(pattern, angle, vec2<f32>(dot(rel, x), dot(rel, y)) / (along * max(k, 1e-4)));
 }
 "#;
 
@@ -121,6 +199,11 @@ fn shade(world: vec3<f32>, normal: vec3<f32>, albedo: vec3<f32>, roughness: f32,
                 // A spot: inside its cone, softly to the edge.
                 let c = dot(-dir, l.dir.xyz);
                 falloff = falloff * smoothstep(l.dir.w, l.spot.x, c);
+                if (l.spot.y > 0.5) {
+                    let ch = l.dir.w;
+                    let k = sqrt(max(1.0 - ch * ch, 0.0)) / max(ch, 1e-4);
+                    falloff = falloff * gobo_at(l.spot.y, l.spot.z, l.dir.xyz, world - l.pos.xyz, k);
+                }
             }
         }
         let diffuse = max(dot(n, dir), 0.0);
@@ -270,6 +353,8 @@ struct BOut {
     @location(1) apex: vec4<f32>,
     @location(2) axis: vec4<f32>,
     @location(3) color: vec4<f32>,
+    // x: gobo; y: its turn.
+    @location(4) side: vec4<f32>,
 };
 
 @vertex
@@ -287,23 +372,8 @@ fn vs(v: BIn) -> BOut {
     o.apex = v.apex;
     o.axis = v.axis;
     o.color = v.color;
+    o.side = v.side;
     return o;
-}
-
-fn hash3(p: vec3<f32>) -> f32 {
-    let q = fract(p * 0.3183099 + vec3<f32>(0.1, 0.2, 0.3));
-    let r = q * 17.0;
-    return fract(r.x * r.y * r.z * (r.x + r.y + r.z));
-}
-
-fn noise3(p: vec3<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    return mix(
-        mix(mix(hash3(i), hash3(i + vec3(1.0, 0.0, 0.0)), u.x), mix(hash3(i + vec3(0.0, 1.0, 0.0)), hash3(i + vec3(1.0, 1.0, 0.0)), u.x), u.y),
-        mix(mix(hash3(i + vec3(0.0, 0.0, 1.0)), hash3(i + vec3(1.0, 0.0, 1.0)), u.x), mix(hash3(i + vec3(0.0, 1.0, 1.0)), hash3(i + vec3(1.0, 1.0, 1.0)), u.x), u.y),
-        u.z);
 }
 
 @fragment
@@ -360,7 +430,7 @@ fn fs(i: BOut) -> @location(0) vec4<f32> {
         let radial = length(x - a - v * along);
         let edge = along * k;
         let soft = max(i.color.a, 0.02);
-        let across = 1.0 - smoothstep(1.0 - soft, 1.0, radial / max(edge, 1e-4));
+        let across = (1.0 - smoothstep(1.0 - soft, 1.0, radial / max(edge, 1e-4))) * gobo_at(i.side.x, i.side.y, v, x - a, k);
         // The light spreads over the beam's cross-section as it travels.
         let area = 3.14159 * edge * edge + 0.01;
         let density = haze * (0.55 + 0.9 * noise3(x * 0.8 + vec3<f32>(0.0, time * 0.15, time * 0.07))) + smoke_at(x);
@@ -574,6 +644,11 @@ pub struct WorldRenderer {
     glow_pipeline: wgpu::RenderPipeline,
     textured_pipeline: wgpu::RenderPipeline,
     texture_layout: wgpu::BindGroupLayout,
+    /// Node gobos: each frame's node pictures, drawn into the layers of one texture.
+    gobo_pipeline: wgpu::RenderPipeline,
+    _gobo_texture: wgpu::Texture,
+    gobo_view: wgpu::TextureView,
+    gobo_layers: Vec<wgpu::TextureView>,
     sample_pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     screen_layout: wgpu::BindGroupLayout,
@@ -666,6 +741,16 @@ impl WorldRenderer {
                     count: None,
                 },
                 sampler_entry(3),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let screen_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -804,6 +889,44 @@ impl WorldRenderer {
             multiview_mask: None,
             cache: None,
         });
+        let gobo_blit = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("world gobo"), source: wgpu::ShaderSource::Wgsl(GOBO_BLIT.into()) });
+        let gobo_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("world gobo"),
+            layout: Some(&pipeline_layout(&[Some(&texture_layout)])),
+            vertex: wgpu::VertexState { module: &gobo_blit, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            fragment: Some(wgpu::FragmentState {
+                module: &gobo_blit,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: LIGHT_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let gobo_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("world gobos"),
+            size: wgpu::Extent3d { width: GOBO_SIZE, height: GOBO_SIZE, depth_or_array_layers: GOBO_LAYERS },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: LIGHT_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let gobo_view = gobo_texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let gobo_layers = (0..GOBO_LAYERS)
+            .map(|l| {
+                gobo_texture.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: l,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
         let glow = module("world smoke glow", GLOW);
         let glow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("world smoke glow"),
@@ -891,6 +1014,10 @@ impl WorldRenderer {
             glow_pipeline,
             textured_pipeline,
             texture_layout,
+            gobo_pipeline,
+            _gobo_texture: gobo_texture,
+            gobo_view,
+            gobo_layers,
             sample_pipeline,
             layout,
             screen_layout,
@@ -963,6 +1090,8 @@ impl WorldRenderer {
         let mut screens: Vec<(ScreenU, NodeRef)> = Vec::new();
         let mut beams: Vec<BeamInstance> = Vec::new();
         let mut laser_verts: Vec<LaserVertex> = Vec::new();
+        // Node gobos this frame, by layer.
+        let mut gobo_nodes: Vec<NodeRef> = Vec::new();
         let per_px = 2.0 * (eye.fov.to_radians() * 0.5).tan() / size[1].max(1) as f32;
         let mut lights = [LightU::default(); MAX_LIGHTS];
         let mut count = 0;
@@ -1010,13 +1139,32 @@ impl WorldRenderer {
                                 }
                             }
                             let half = (zoom * 0.5).to_radians().clamp(0.002, 1.4);
+                            let (gobo, turn) = match f.gobo {
+                                Some(g) => {
+                                    let code = match g.pattern {
+                                        crate::world::GoboPattern::Node(n) if (moment.picture)(n).is_some() => match gobo_nodes.iter().position(|m| *m == n) {
+                                            Some(l) => 6.0 + l as f32,
+                                            None if gobo_nodes.len() < GOBO_LAYERS as usize => {
+                                                gobo_nodes.push(n);
+                                                5.0 + gobo_nodes.len() as f32
+                                            }
+                                            None => 0.0,
+                                        },
+                                        crate::world::GoboPattern::Node(_) => 0.0,
+                                        p => p.code(),
+                                    };
+                                    let turns = moment.beat / moment.beats_per_bar.max(1) as f64 * g.spin as f64;
+                                    (code, (turns.fract() * std::f64::consts::TAU) as f32)
+                                }
+                                None => (0.0, 0.0),
+                            };
                             if count < MAX_LIGHTS {
                                 let c = f.color.map(|c| c * level * BEAM_POWER);
                                 lights[count] = LightU {
                                     pos: [pos.x, pos.y, pos.z, 2.0],
                                     color: [c[0], c[1], c[2], THROW],
                                     dir: [axis.x, axis.y, axis.z, half.cos()],
-                                    spot: [(half * (1.0 - softness.clamp(0.0, 1.0) * 0.8)).cos(), 0.0, 0.0, 0.0],
+                                    spot: [(half * (1.0 - softness.clamp(0.0, 1.0) * 0.8)).cos(), gobo, turn, 0.0],
                                 };
                                 count += 1;
                             }
@@ -1026,7 +1174,7 @@ impl WorldRenderer {
                                     apex: [pos.x, pos.y, pos.z, half.tan()],
                                     axis: [axis.x, axis.y, axis.z, throw(pos, axis)],
                                     color: [c[0], c[1], c[2], *softness],
-                                    side: [0.0; 4],
+                                    side: [gobo, turn, 0.0, 0.0],
                                 });
                             }
                         }
@@ -1201,8 +1349,35 @@ impl WorldRenderer {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&slot.light_view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(smoke_view) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&self.gobo_view) },
             ],
         });
+
+        // Node gobos: each picture into its layer.
+        for (layer, node) in gobo_nodes.iter().enumerate() {
+            let Some(picture) = (moment.picture)(*node) else { continue };
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("gobo"),
+                layout: &self.texture_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(picture) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                ],
+            });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("gobo"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.gobo_layers[layer],
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.gobo_pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
 
         // The light texture: each node-coloured strip's line, sampled from its node.
         for (line, node) in lines.iter().zip(&line_sources) {

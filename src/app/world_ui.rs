@@ -31,6 +31,8 @@ pub(super) enum WField {
     Haze,
     /// A beam's soft edge.
     Softness,
+    /// A beam's gobo turns per bar.
+    GoboSpin,
     /// A laser's number of beams.
     Beams,
     /// An LED strip's length (m) and pixel count.
@@ -308,6 +310,7 @@ impl FeedbackApp {
                 Some(c) => self.modulated.get(&c.name).map_or(c.value[0], |v| v[0]),
                 None => w.haze,
             },
+            WField::GoboSpin => o.map_or(0.0, |o| o.get(Prop::GoboSpin)),
             WField::Softness | WField::Beams | WField::Length | WField::Pixels | WField::EndColor(_) | WField::Line(_) => match o.map(|o| &o.kind) {
                 Some(Kind::Fixture(f)) => match (&f.kind, field) {
                     (FixtureKind::Beam { softness, .. }, WField::Softness) => *softness,
@@ -517,16 +520,16 @@ impl FeedbackApp {
             "laser" => {
                 let t = Transform { position: [target.x, 4.0, target.z], rotation: [0.0, -10.0, 0.0], ..Default::default() };
                 let kind = FixtureKind::Laser { pattern: LaserPattern::Fan, beams: 7, spread: 60.0, speed: 0.25 };
-                w.add("laser", t, Kind::Fixture(Fixture { kind, color: [0.1, 1.0, 0.2], dimmer: 1.0, strobe: 0.0, patch: None }))
+                w.add("laser", t, Kind::Fixture(Fixture { kind, color: [0.1, 1.0, 0.2], dimmer: 1.0, strobe: 0.0, patch: None, gobo: None }))
             }
             "LED strip" => {
                 let kind = FixtureKind::Strip { length: 1.0, pixels: 144, colors: StripColors::Gradient([0.1, 0.3, 1.0]) };
-                w.add("strip", Transform::at([target.x, 1.0, target.z]), Kind::Fixture(Fixture { kind, color: [1.0, 0.1, 0.5], dimmer: 1.0, strobe: 0.0, patch: None }))
+                w.add("strip", Transform::at([target.x, 1.0, target.z]), Kind::Fixture(Fixture { kind, color: [1.0, 0.1, 0.5], dimmer: 1.0, strobe: 0.0, patch: None, gobo: None }))
             }
             "LED screen" => {
                 let t = Transform { position: [target.x, 2.0, target.z], scale: [3.2, 1.8, 1.0], ..Default::default() };
                 let source = self_node_source;
-                w.add("screen", t, Kind::Fixture(Fixture { kind: FixtureKind::Screen { source }, color: [1.0; 3], dimmer: 1.0, strobe: 0.0, patch: None }))
+                w.add("screen", t, Kind::Fixture(Fixture { kind: FixtureKind::Screen { source }, color: [1.0; 3], dimmer: 1.0, strobe: 0.0, patch: None, gobo: None }))
             }
             "air" => {
                 let t = Transform { position: [target.x, 3.0, target.z], scale: [12.0, 6.0, 12.0], ..Default::default() };
@@ -1387,7 +1390,37 @@ impl FeedbackApp {
         let nodes: Vec<(NodeId, String)> = self.graph.nodes.iter().filter(|n| n.id != id && n.world.is_none()).map(|n| (n.id, n.name.clone())).collect();
         let mut d = div().flex().flex_col().gap_1();
         match &f.kind {
-            FixtureKind::Beam { .. } => d = d.child(scrub("softness", WField::Softness, cx)).child(self.patch_rows(id, oid, f, cx)),
+            FixtureKind::Beam { .. } => {
+                let current = f.gobo.map(|g| g.pattern);
+                let chip_for = |key: String, label: String, pattern: Option<world::GoboPattern>, cx: &mut Context<Self>| {
+                    chip(key, label.into(), current == pattern).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.checkpoint();
+                            if let Some(Kind::Fixture(fx)) = this.world_mut(id).and_then(|w| w.object_mut(oid)).map(|o| &mut o.kind) {
+                                let spin = fx.gobo.map_or(0.0, |g| g.spin);
+                                fx.gobo = pattern.map(|pattern| world::Gobo { pattern, spin });
+                            }
+                            this.push_scene();
+                            cx.notify();
+                        }),
+                    )
+                };
+                let mut chips = div().flex().flex_wrap().gap_1().child(div().w(px(70.)).text_xs().text_color(rgb(colors::MUTED)).child("gobo"));
+                chips = chips.child(chip_for(format!("w-gobo-open-{oid}"), "open".into(), None, cx));
+                for p in world::GoboPattern::BUILT_IN {
+                    chips = chips.child(chip_for(format!("w-gobo-{oid}-{}", p.label()), p.label().into(), Some(p), cx));
+                }
+                for (nid, name) in nodes.iter().cloned() {
+                    chips = chips.child(chip_for(format!("w-gobo-{oid}-n{nid}"), format!("from {name}"), Some(world::GoboPattern::Node(nid)), cx));
+                }
+                d = d.child(scrub("softness", WField::Softness, cx)).child(chips);
+                if f.gobo.is_some() {
+                    d = d.child(scrub("gobo spin", WField::GoboSpin, cx));
+                }
+                d = d.child(self.patch_rows(id, oid, f, cx));
+            }
             FixtureKind::Laser { pattern, .. } => {
                 let current = *pattern;
                 d = d
