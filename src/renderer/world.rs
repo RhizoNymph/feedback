@@ -706,6 +706,7 @@ impl WorldRenderer {
         let mut screens: Vec<(ScreenU, NodeRef)> = Vec::new();
         let mut beams: Vec<BeamInstance> = Vec::new();
         let mut laser_verts: Vec<LaserVertex> = Vec::new();
+        let per_px = 2.0 * (eye.fov.to_radians() * 0.5).tan() / size[1].max(1) as f32;
         let mut lights = [LightU::default(); MAX_LIGHTS];
         let mut count = 0;
         for o in &world.objects {
@@ -753,7 +754,7 @@ impl WorldRenderer {
                             let turn = (moment.beat / moment.beats_per_bar.max(1) as f64 * *speed as f64) as f32;
                             let c = f.color.map(|c| c * level * (0.08 + world.haze * 0.9));
                             for dir in laser_directions(*pattern, *n, *spread, turn, o.transform.rotation_quat()) {
-                                laser_ribbon(&mut laser_verts, pos, pos + dir * throw(pos, dir), eye.position, c);
+                                laser_ribbon(&mut laser_verts, pos, pos + dir * throw(pos, dir), eye.position, per_px, c);
                             }
                         }
                         FixtureKind::Strip { length, pixels, colors } => {
@@ -1030,13 +1031,14 @@ pub fn laser_directions(pattern: LaserPattern, beams: u32, spread: f32, turn: f3
 }
 
 /// A thin ribbon from `a` to `b`, turned to face the eye, with -1..1 across it in alpha.
-fn laser_ribbon(out: &mut Vec<LaserVertex>, a: Vec3, b: Vec3, eye: Vec3, color: [f32; 3]) {
+/// `per_px` is a pixel's size one metre from the eye, so the ribbon is about two pixels wide
+/// at any distance and resolution.
+fn laser_ribbon(out: &mut Vec<LaserVertex>, a: Vec3, b: Vec3, eye: Vec3, per_px: f32, color: [f32; 3]) {
     let along = (b - a).normalize_or_zero();
     let mid = (a + b) * 0.5;
     let side = along.cross(eye - mid).normalize_or_zero();
-    // Wider far from the eye so a beam doesn't thin to nothing (about two pixels).
-    let wa = 0.002 + 0.0008 * (a - eye).length();
-    let wb = 0.002 + 0.0008 * (b - eye).length();
+    let wa = 1.2 * per_px * (a - eye).length().max(0.1);
+    let wb = 1.2 * per_px * (b - eye).length().max(0.1);
     let v = |p: Vec3, edge: f32| LaserVertex { pos: p.into(), color: [color[0], color[1], color[2], edge] };
     let (a0, a1, b0, b1) = (a - side * wa, a + side * wa, b - side * wb, b + side * wb);
     out.extend([v(a0, -1.0), v(a1, 1.0), v(b1, 1.0), v(a0, -1.0), v(b1, 1.0), v(b0, -1.0)]);

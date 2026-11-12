@@ -30,8 +30,6 @@ pub type ObjectId = u32;
 /// A node in the graph (an LED strip or screen's picture comes from one).
 pub type NodeRef = crate::graph::NodeId;
 
-/// Lights a world can have; more are ignored (the first ones by list order count).
-pub const MAX_LIGHTS: usize = 16;
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct World {

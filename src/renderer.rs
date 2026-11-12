@@ -1874,7 +1874,9 @@ mod world_checks {
         let eye = w.eye();
         let led = at(&px, wd, h, eye.project(glam::Vec3::new(0.3, 1.0, 0.0), wd as f32, h as f32).unwrap());
         assert!(led[0] > 150 && led[2] < 60, "the strip shows the node's red, not its own blue: {led:?}");
-        let beam = at(&px, wd, h, eye.project(glam::Vec3::new(-3.0, 3.0, 0.0), wd as f32, h as f32).unwrap());
+        // The beam is about two pixels wide: the greenest pixel within a few either side.
+        let c = eye.project(glam::Vec3::new(-3.0, 3.0, 0.0), wd as f32, h as f32).unwrap();
+        let beam = (-4..=4).map(|dx| at(&px, wd, h, [c[0] + dx as f32, c[1]])).max_by_key(|p| p[1]).unwrap();
         assert!(beam[1] > 60 && beam[1] > beam[0] + 40, "the green laser: {beam:?}");
     }
 
