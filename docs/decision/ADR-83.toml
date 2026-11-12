@@ -1,6 +1,6 @@
 id = 83
 title = "3D world: a World node that renders a stage (objects, cameras on paths, lights, lasers, LED, simulated smoke) from its active camera into the graph"
-status = "proposed"
+status = "accepted"
 date = "2026-11-11"
 phase = "14"
 context = """The user wants 3D: place objects in a world, design a camera path, move through it as part of the scene, and render video from the currently active camera. The first concrete use is a stage: beam lights, lasers, fog machines and LED strips, with smoke and light simulated.
