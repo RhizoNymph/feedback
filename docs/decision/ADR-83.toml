@@ -10,7 +10,11 @@ What the app is today (read for this design):
 - **Consumers of a node's picture.** Other nodes' `iChannel`s, previews, BG/PANE/OUT views, NDI, probes, segmentation, tracks and export all read a node's texture and nothing else.
 - **Control.** Everything that moves is a control (`Param`) driven by modulators, MIDI, scripts, audio, takes and scenes, on one beat clock that can follow Live.
 - **Export.** It replays takes frame by frame and is deterministic.
-- **Budget.** 60 fps on an RTX 3050 Ti laptop (4 GB). The 38-node 1080p benchmark uses about 4 ms of a 16.6 ms frame."""
+- **Budget.** 60 fps on an RTX 3050 Ti laptop (4 GB). The 38-node 1080p benchmark uses about 4 ms of a 16.6 ms frame.
+
+The user's answers to the first draft's open choices (2026-11-11):
+- **Real lights: yes.** The world must drive real fixtures, not only draw them. The first real target is six LED strips the user has built, once their control boards are finished.
+- **Headroom over realism.** By default the world leaves room for the rest of the graph."""
 decision = """Proposed. Nothing here is built or measured; costs are estimates to be checked by the first phase.
 
 **1. Shape: a World node.**
@@ -31,9 +35,19 @@ decision = """Proposed. Nothing here is built or measured; costs are estimates t
   - LED strip: a polyline with N pixels per metre; colours solid, gradient, or sampled along a line of a node's picture (pixel mapping).
   - LED screen: a quad showing a node.
   - Strobe / blinder.
+- **Patch (real lights).** A fixture's properties are the single source of truth: the same values are drawn in the world and encoded for the real fixture. Each fixture has an optional patch: an output, a universe, a start address and a channel profile (RGB or RGBW pixels with their colour order; dimmer; 8- or 16-bit pan and tilt; and so on). Generic profiles are built in; real moving heads come from GDTF files later. An unpatched fixture is virtual only.
 - **Everything targets controls.** Any object property can be bound to a control, as audio parameters are (`Param::audio`). A new `Param::world` binding names the object and property. Modulators, MIDI, audio bands, takes, scenes, Live (CC send) then drive lights and cameras with nothing new.
 - **Groups with spreads.** Fixtures are selected into groups. A group property is one control plus a spread across the group: value_i = base + spread x (i/(n-1) - 0.5), and a phase offset per index for chases. Eight moving heads fan out or chase from two or three controls instead of eighty.
-- **Colour from a node.** A group can take colour and dimmer from a node's picture at each fixture's mapped position. It's sampled on the GPU into the light buffer, with no readback. Any shader then plays the rig.
+- **Colour from a node.** A group can take colour and dimmer from a node's picture at each fixture's mapped position. It's sampled on the GPU into a small light texture (one texel per fixture or LED pixel), which the world draws from. Any shader then plays the rig.
+  - For patched fixtures that texture is also read back with the frame's other readbacks (a few hundred bytes, one frame late, as probes are) and sent to the real lights. So the drawn strip and the real strip show the same thing by construction.
+
+**2b. Output to real lights** (`src/lights/`).
+- **Universes**: the DMX model, 512 channels each. LED pixels span as many universes as they need.
+- **Sender**: a thread of its own sends the latest values at a fixed rate (44 per second for DMX-style fixtures, up to 60 for pixels), so a slow UI or render frame never stalls the lights.
+- **Protocols over the network**: Art-Net, sACN (E1.31) and DDP (the compact pixel protocol WLED boards speak). USB DMX interfaces and plain serial come later, once the user's boards say what they need.
+- **Per output**: colour order, gamma, white balance, a brightness limit (a power cap for home-built strips), and a delay in milliseconds to line the lights up with the sound and the screen.
+- **Blackout**: one control that zeroes every output, and the sender zeroes them when the app closes.
+- **Input later**: Art-Net/sACN in, so a lighting console can play the drawn rig.
 
 **3. Cameras and paths.**
 - **Path**: a spline object (Catmull-Rom through position keys, reparameterised by arc length so speed is even). Each key has position, orientation or look-at, field of view, roll and easing.
@@ -77,16 +91,24 @@ decision = """Proposed. Nothing here is built or measured; costs are estimates t
 - Lasers and LED: under 0.5 ms.
 - Froxel haze: about 1 ms.
 - Fluid at 96x48x96 with 12 Jacobi iterations: about 1 ms (128x64x128: 2 to 3 ms, or stepped at 30 Hz).
-- Total target: under 8 ms, leaving the rest of the frame for the 2D graph.
-- Quality tiers (draft / live / export) scale the beam steps, shadow count, grid sizes and the world's render scale. Export uses the top tier, since it isn't real-time.
+- That's the full tier, about 8 ms in all. The user chose headroom, so the default is leaner.
+- **Lean (default)**, target 4 to 5 ms for the whole world at 1080p:
+  - the world renders at 75% scale and is upsampled
+  - beams take 8 steps at half resolution
+  - shadows for the 4 most important lights
+  - smoke on the 96x48x96 grid stepped 30 times a second
+  - no froxel haze (ambient glow is approximated)
+- **Full** and **export** tiers are opt-in per world. Export always uses the top tier, since it isn't real-time.
+- **The world yields first.** When a frame's render work passes 80% of the frame (the trigger ADR-49 uses to halve preview rates), the world lowers its own render scale and beam steps before any 2D node is throttled, and raises them again when there's room.
 - VRAM: volumes and G-buffer come to roughly 150 MB.
 
-**8. Phases** (one branch each):
+**8. Phases** (one branch each). L1 doesn't need the 3D world, so it can be built first or alongside W1, in time for the user's strips:
+- **L1 LED output**: strips as objects with a pixel count and a patch; each strip mapped as a line over a node's picture in a 2D editor; the sender with Art-Net, sACN and DDP; the per-output settings and blackout. Gate: a test receiver decodes all three protocols and gets the colours the node shows; six 300-pixel strips cost under 0.2 ms a frame. The same strip objects later get a place in the world (W3), where they're drawn as well as sent.
 - **W1 world core**: the model, mesh renderer with primitives and simple lights, cameras, the World node in the graph, the editor pane, save/load. Gate: a 200-object scene at 1080p under 2 ms; picture reaches BG/OUT/export.
 - **W2 camera paths**: splines, timing by beats or control, key-from-view, the active camera as control, take event and scene part; export test that a path renders the same twice.
 - **W3 stage light**: fixtures, beams in even haze, lasers, LED strips and screens from nodes, groups with spreads, bindings to controls, bloom. Gate: the starter stage at 60 fps with the 2D benchmark's headroom intact.
 - **W4 smoke**: the fluid simulation, emitters and fans, froxel haze, shadowed beams.
-- **W5 rigs**: glTF import; light scripts (a `light(i, n)` function per fixture in the script language of ADR-56); and, if wanted, Art-Net/sACN in and out and GDTF/MVR import, which turn the app into a visualiser for a real rig.
+- **W5 rigs**: glTF import; light scripts (a `light(i, n)` function per fixture in the script language of ADR-56); patched beam, spot and wash fixtures out to DMX; GDTF/MVR import; Art-Net/sACN in.
 
 **New dependencies**: `glam` (maths) and later `gltf`, both MIT/Apache."""
 alternatives = """- **Everything as one ray-marched SDF shader** (the Shadertoy way, and closest to the app as it is). It needs no mesh pipeline, but every placed object adds cost to every pixel, imported models are out, and editing objects in a 3D editor would mean generating shader code. An SDF object type can be added to the world later for people who want it.
@@ -99,10 +121,11 @@ consequences = """- The renderer gains what it has never had: meshes, depth, com
 - A 3D editor is the largest UI addition so far (viewport navigation, outliner, inspector, path editing).
 - While the editor pane is open the world renders twice.
 - Simulated smoke is deterministic only on the same GPU and driver; an export on another machine can differ in detail.
-- A stage with many shadowed lights and a large smoke grid can use most of the frame; tiers and the render scale are how it stays at 60 fps.
-- Open choices for the user:
-  - whether real rigs (DMX/Art-Net, GDTF/MVR) matter, which would shape fixtures as channel lists from the start
-  - whether realism or headroom wins by default
-  - which model formats matter first"""
+- By default the world looks softer than it could (75% scale, fewer shadows, coarser smoke); the fuller tiers are a setting away.
+- Real lights are one frame (about 17 ms) plus the network behind the control values; the per-output delay is there to line everything up.
+- Sending to real lights can't be checked here without hardware: protocols are tested against a decoder, and the strips themselves are the user's to try.
+- Still open:
+  - what the strips' control boards speak (WLED/DDP, Art-Net, sACN, serial, something custom), which decides L1's first protocol
+  - which model formats matter first (glTF assumed)"""
 overruled = false
 overrule_notes = ""

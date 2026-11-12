@@ -510,6 +510,9 @@ Decision: ADR-83 (proposed). Nothing is built or measured yet; the costs in it a
 A World node renders a 3D scene from its active camera into the graph like any other node, so
 everything downstream (effects, feedback, tracks, OUT, NDI, export) works on it unchanged.
 
+- Phase L1, LED output (needs no 3D, so it can come first): real LED strips mapped over a
+  node's picture and sent by Art-Net, sACN or DDP, with gamma, colour order, a brightness
+  limit and a delay per output. The same strips are later placed and drawn in the world.
 - Phase W1, world core: the data model, a mesh renderer for primitives, cameras, the World
   node, and an editor pane (fly/orbit, outliner, inspector).
 - Phase W2, camera paths: splines keyed on the beat timeline, key-from-view, the active
@@ -518,7 +521,11 @@ everything downstream (effects, feedback, tracks, OUT, NDI, export) works on it 
   by nodes), even haze, fixture groups with spreads, bloom.
 - Phase W4, smoke: a fluid simulation on a 3D grid with fog machines, hazers and fans; beams
   and lasers read its density; shadowed beams.
-- Phase W5, rigs: glTF models, light scripts, and (if wanted) DMX/Art-Net and GDTF/MVR.
+- Phase W5, rigs: glTF models, light scripts, patched moving lights out to DMX, GDTF/MVR
+  import, Art-Net/sACN in.
+- Decided with the user (2026-11-11): the world drives real lights, starting with their six
+  LED strips; and it leans toward headroom, with a lean default tier that gives way before the
+  2D graph does.
 
 ### Projects: the File menu
 
