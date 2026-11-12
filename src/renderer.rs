@@ -2148,6 +2148,31 @@ mod world_checks {
     }
 
     #[test]
+    fn something_in_a_beam_shadows_the_floor_and_cuts_the_beam() {
+        use crate::world::{Kind, Mesh, Shape, Transform};
+        let lum = |p: [u8; 4]| p[0] as u32 + p[1] as u32 + p[2] as u32;
+        let shot = |blocked: bool| {
+            let mut g = Graph { resolution: [480, 270], ..Default::default() };
+            let mut w = beam_world(0.6, 1.0);
+            w.add("floor", Transform { scale: [10.0, 1.0, 10.0], ..Default::default() }, Kind::Mesh(Mesh { color: [0.8; 3], ..Mesh::new(Shape::Plane, [0.8; 3]) }));
+            if blocked {
+                // A board across the beam halfway down, seen edge on.
+                w.add("board", Transform { position: [0.0, 2.5, 0.0], scale: [1.0, 0.02, 1.0], ..Default::default() }, Kind::Mesh(Mesh { color: [0.0; 3], ..Mesh::new(Shape::Box, [0.0; 3]) }));
+            }
+            let id = g.add_world_node("world", [0.0; 2], w.clone());
+            let (px, wd, h) = render_world(&g, id);
+            let at_p = |p: glam::Vec3| lum(at(&px, wd, h, w.eye().project(p, wd as f32, h as f32).unwrap()));
+            (at_p(glam::Vec3::new(0.0, 4.0, 0.0)), at_p(glam::Vec3::new(0.0, 1.2, 0.0)), at_p(glam::Vec3::new(0.0, 0.0, 0.1)))
+        };
+        let open = shot(false);
+        let blocked = shot(true);
+        assert!(open.1 > 20 && open.2 > 40, "the beam and its spot without the board: {open:?}");
+        assert!(blocked.0 + 10 > open.0, "above the board the beam is as it was: {blocked:?} vs {open:?}");
+        assert!(blocked.1 < open.1 / 3, "below it the beam is cut: {blocked:?} vs {open:?}");
+        assert!(blocked.2 < open.2 / 3, "and the floor is in its shadow: {blocked:?} vs {open:?}");
+    }
+
+    #[test]
     fn smoke_glows_in_the_room_light_without_beams() {
         let lum = |p: [u8; 4]| p[0] as u32 + p[1] as u32 + p[2] as u32;
         let mut seen = Vec::new();

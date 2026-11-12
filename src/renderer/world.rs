@@ -66,6 +66,21 @@ const LIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const BEAM_POWER: f32 = 60.0;
 /// Beams and lasers end on the floor, or this far away.
 const THROW: f32 = 40.0;
+/// Spots with shadows: the brightest few, each with a depth map this size.
+const SHADOWS: usize = 4;
+const SHADOW_SIZE: u32 = 512;
+
+/// The scene's depth from a spot.
+const SHADOW_DEPTH: &str = r#"
+struct S { m: mat4x4<f32> };
+@group(0) @binding(0) var<uniform> light: S;
+
+@vertex
+fn vs(@location(0) pos: vec3<f32>, @location(2) m0: vec4<f32>, @location(3) m1: vec4<f32>, @location(4) m2: vec4<f32>, @location(5) m3: vec4<f32>) -> @builtin(position) vec4<f32> {
+    return light.m * (mat4x4<f32>(m0, m1, m2, m3) * vec4<f32>(pos, 1.0));
+}
+"#;
+
 /// Node gobos: how many a world can use, and their size.
 const GOBO_LAYERS: u32 = 4;
 const GOBO_SIZE: u32 = 128;
@@ -100,8 +115,24 @@ struct Frame {
     smoke_min: vec4<f32>,
     smoke_size: vec4<f32>,
     lights: array<LightU, 32>,
+    // World to clip space for the shadowed spots' depth maps.
+    shadows: array<mat4x4<f32>, 4>,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(5) var shadow_tex: texture_depth_2d_array;
+@group(0) @binding(6) var shadow_sampler: sampler_comparison;
+
+// How much of shadowed spot `layer` (1 and up; 0 not shadowed) reaches `x`: 1 lit, 0 blocked.
+fn shadow(layer: f32, x: vec3<f32>) -> f32 {
+    let l = i32(layer + 0.5) - 1;
+    if (l < 0) { return 1.0; }
+    let c = frame.shadows[l] * vec4<f32>(x, 1.0);
+    if (c.w <= 1e-4) { return 1.0; }
+    let n = c.xyz / c.w;
+    let uv = vec2<f32>(n.x * 0.5 + 0.5, 0.5 - n.y * 0.5);
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || n.z > 1.0) { return 1.0; }
+    return textureSampleCompareLevel(shadow_tex, shadow_sampler, uv, l, n.z - 0.0002);
+}
 @group(0) @binding(2) var smoke_tex: texture_3d<f32>;
 @group(0) @binding(3) var smoke_sampler: sampler;
 
@@ -199,6 +230,7 @@ fn shade(world: vec3<f32>, normal: vec3<f32>, albedo: vec3<f32>, roughness: f32,
                 // A spot: inside its cone, softly to the edge.
                 let c = dot(-dir, l.dir.xyz);
                 falloff = falloff * smoothstep(l.dir.w, l.spot.x, c);
+                falloff = falloff * shadow(l.spot.w, world + n * 0.02);
                 if (l.spot.y > 0.5) {
                     let ch = l.dir.w;
                     let k = sqrt(max(1.0 - ch * ch, 0.0)) / max(ch, 1e-4);
@@ -430,7 +462,7 @@ fn fs(i: BOut) -> @location(0) vec4<f32> {
         let radial = length(x - a - v * along);
         let edge = along * k;
         let soft = max(i.color.a, 0.02);
-        let across = (1.0 - smoothstep(1.0 - soft, 1.0, radial / max(edge, 1e-4))) * gobo_at(i.side.x, i.side.y, v, x - a, k);
+        let across = (1.0 - smoothstep(1.0 - soft, 1.0, radial / max(edge, 1e-4))) * gobo_at(i.side.x, i.side.y, v, x - a, k) * shadow(i.side.z, x);
         // The light spreads over the beam's cross-section as it travels.
         let area = 3.14159 * edge * edge + 0.01;
         let density = haze * (0.55 + 0.9 * noise3(x * 0.8 + vec3<f32>(0.0, time * 0.15, time * 0.07))) + smoke_at(x);
@@ -582,6 +614,7 @@ struct FrameU {
     smoke_min: [f32; 4],
     smoke_size: [f32; 4],
     lights: [LightU; MAX_LIGHTS],
+    shadows: [[[f32; 4]; 4]; SHADOWS],
 }
 
 #[repr(C)]
@@ -644,6 +677,13 @@ pub struct WorldRenderer {
     glow_pipeline: wgpu::RenderPipeline,
     textured_pipeline: wgpu::RenderPipeline,
     texture_layout: wgpu::BindGroupLayout,
+    /// Shadowed spots: the scene's depth from each, for plain and textured vertices.
+    shadow_pipelines: [wgpu::RenderPipeline; 2],
+    shadow_layout: wgpu::BindGroupLayout,
+    _shadow_texture: wgpu::Texture,
+    shadow_view: wgpu::TextureView,
+    shadow_layers: Vec<wgpu::TextureView>,
+    shadow_sampler: wgpu::Sampler,
     /// Node gobos: each frame's node pictures, drawn into the layers of one texture.
     gobo_pipeline: wgpu::RenderPipeline,
     _gobo_texture: wgpu::Texture,
@@ -749,6 +789,22 @@ impl WorldRenderer {
                         view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
             ],
@@ -927,6 +983,69 @@ impl WorldRenderer {
                 })
             })
             .collect();
+        let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("world shadow"),
+            entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX)],
+        });
+        let shadow_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("world shadow"), source: wgpu::ShaderSource::Wgsl(SHADOW_DEPTH.into()) });
+        let shadow_instance_attrs = wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4];
+        let shadow_pos_attrs = wgpu::vertex_attr_array![0 => Float32x3];
+        // One for plain vertices and one for textured ones (a wider stride).
+        let shadow_pipelines = [size_of::<Vertex>(), size_of::<TexVertex>()].map(|stride| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("world shadow"),
+                layout: Some(&pipeline_layout(&[Some(&shadow_layout)])),
+                vertex: wgpu::VertexState {
+                    module: &shadow_module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[
+                        Some(wgpu::VertexBufferLayout { array_stride: stride as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &shadow_pos_attrs }),
+                        Some(wgpu::VertexBufferLayout { array_stride: size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &shadow_instance_attrs }),
+                    ],
+                },
+                fragment: None,
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+                }),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+        let shadow_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("world shadows"),
+            size: wgpu::Extent3d { width: SHADOW_SIZE, height: SHADOW_SIZE, depth_or_array_layers: SHADOWS as u32 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let shadow_view = shadow_texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let shadow_layers = (0..SHADOWS as u32)
+            .map(|l| {
+                shadow_texture.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: l,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("world shadows"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
         let glow = module("world smoke glow", GLOW);
         let glow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("world smoke glow"),
@@ -1014,6 +1133,12 @@ impl WorldRenderer {
             glow_pipeline,
             textured_pipeline,
             texture_layout,
+            shadow_pipelines,
+            shadow_layout,
+            _shadow_texture: shadow_texture,
+            shadow_view,
+            shadow_layers,
+            shadow_sampler,
             gobo_pipeline,
             _gobo_texture: gobo_texture,
             gobo_view,
@@ -1090,6 +1215,8 @@ impl WorldRenderer {
         let mut screens: Vec<(ScreenU, NodeRef)> = Vec::new();
         let mut beams: Vec<BeamInstance> = Vec::new();
         let mut laser_verts: Vec<LaserVertex> = Vec::new();
+        // Spots that could have shadows: how bright, its light, its beam, and its view.
+        let mut shadow_candidates: Vec<(f32, usize, Option<usize>, Mat4)> = Vec::new();
         // Node gobos this frame, by layer.
         let mut gobo_nodes: Vec<NodeRef> = Vec::new();
         let per_px = 2.0 * (eye.fov.to_radians() * 0.5).tan() / size[1].max(1) as f32;
@@ -1166,6 +1293,14 @@ impl WorldRenderer {
                                     dir: [axis.x, axis.y, axis.z, half.cos()],
                                     spot: [(half * (1.0 - softness.clamp(0.0, 1.0) * 0.8)).cos(), gobo, turn, 0.0],
                                 };
+                                if level > 0.0 {
+                                    let up = if axis.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
+                                    let view = Mat4::look_to_rh(pos, axis, up);
+                                    let proj = Mat4::perspective_rh((half * 2.0 * 1.15).min(3.0), 1.0, 0.1, THROW * 1.5);
+                                    let score = level * (f.color[0] + f.color[1] + f.color[2]);
+                                    let beam = (level > 0.0 && (world.haze > 0.0 || in_air)).then_some(beams.len());
+                                    shadow_candidates.push((score, count, beam, proj * view));
+                                }
                                 count += 1;
                             }
                             if level > 0.0 && (world.haze > 0.0 || in_air) {
@@ -1325,6 +1460,18 @@ impl WorldRenderer {
         }
         let total: usize = groups.iter().map(Vec::len).sum::<usize>() + model_instances.len();
 
+        // The brightest spots get shadows.
+        shadow_candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+        shadow_candidates.truncate(SHADOWS);
+        let mut shadow_mats = [[[0.0f32; 4]; 4]; SHADOWS];
+        for (layer, (_, light, beam, m)) in shadow_candidates.iter().enumerate() {
+            lights[*light].spot[3] = layer as f32 + 1.0;
+            if let Some(b) = beam.and_then(|b| beams.get_mut(b)) {
+                b.side[2] = layer as f32 + 1.0;
+            }
+            shadow_mats[layer] = m.to_cols_array_2d();
+        }
+
         self.ensure_slot(device, key, size, total, led_len.max(1), format);
         let air = world.air();
         let has_smoke = air.is_some();
@@ -1350,6 +1497,8 @@ impl WorldRenderer {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(smoke_view) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&self.gobo_view) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.shadow_view) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.shadow_sampler) },
             ],
         });
 
@@ -1419,11 +1568,55 @@ impl WorldRenderer {
             smoke_min: [smoke_min.x, smoke_min.y, smoke_min.z, if has_smoke { 1.0 } else { 0.0 }],
             smoke_size: [smoke_size.x, smoke_size.y, smoke_size.z, air.map_or(0.0, |(a, _)| a.glow)],
             lights,
+            shadows: shadow_mats,
         };
         queue.write_buffer(&slot.uniforms, 0, bytemuck::bytes_of(&u));
         let flat: Vec<Instance> = groups.iter().flatten().copied().chain(model_instances.iter().copied()).collect();
         if !flat.is_empty() {
             queue.write_buffer(&slot.instances, 0, bytemuck::cast_slice(&flat));
+        }
+
+        // Each shadowed spot's depth map: every shape and model, seen from the spot.
+        for (layer, (_, _, _, m)) in shadow_candidates.iter().enumerate() {
+            let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("shadow"), contents: bytemuck::bytes_of(&m.to_cols_array_2d()), usage: wgpu::BufferUsages::UNIFORM });
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("shadow"),
+                layout: &self.shadow_layout,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }],
+            });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_layers[layer],
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_bind_group(0, &bind, &[]);
+            pass.set_vertex_buffer(1, slot.instances.slice(..));
+            pass.set_pipeline(&self.shadow_pipelines[0]);
+            let mut first = 0u32;
+            for (shape, group) in groups.iter().enumerate() {
+                if group.is_empty() {
+                    continue;
+                }
+                let mesh = &self.meshes[shape];
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.count, 0, first..first + group.len() as u32);
+                first += group.len() as u32;
+            }
+            for (path, part, count) in &model_draws {
+                let Some(Some(parts)) = self.models.get(path) else { continue };
+                let (mesh, _, texture) = &parts[*part];
+                pass.set_pipeline(&self.shadow_pipelines[usize::from(texture.is_some())]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.count, 0, first..first + count);
+                first += count;
+            }
         }
         let beam_buffer = (!beams.is_empty()).then(|| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("beams"), contents: bytemuck::cast_slice(&beams), usage: wgpu::BufferUsages::VERTEX })
