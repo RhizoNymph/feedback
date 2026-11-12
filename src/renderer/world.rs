@@ -43,6 +43,19 @@ pub enum StripSource {
     Texture { start: u32, count: u32 },
 }
 
+/// What a world render hands the real lights: its patched strips and heads.
+#[derive(Default)]
+pub struct LightPlans {
+    pub strips: Vec<StripPlan>,
+    pub dmx: Vec<crate::lights::DmxFrame>,
+}
+
+impl LightPlans {
+    pub fn is_empty(&self) -> bool {
+        self.strips.is_empty() && self.dmx.is_empty()
+    }
+}
+
 const SAMPLES: u32 = 4;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Lights in the surface shader: point lights, suns, and beam fixtures as spots.
@@ -744,8 +757,9 @@ impl WorldRenderer {
         size: [u32; 2],
         format: wgpu::TextureFormat,
         moment: &Moment,
-    ) -> Vec<StripPlan> {
+    ) -> LightPlans {
         let mut plans = Vec::new();
+        let mut dmx = Vec::new();
         // Surfaces: meshes by shape, then LED pixels as small boxes.
         let mut groups: Vec<Vec<Instance>> = vec![Vec::new(); Shape::ALL.len()];
         let col = |v: Vec3| [v.x, v.y, v.z, 0.0];
@@ -789,6 +803,14 @@ impl WorldRenderer {
                     let axis = o.transform.forward();
                     match &f.kind {
                         FixtureKind::Beam { zoom, softness } => {
+                            // Patched with a DMX layout to Art-Net or sACN: the real head moves too.
+                            if let Some((patch, head)) = f.patch.and_then(|p| p.head.map(|h| (p, h))) {
+                                if let Some(out) = world.outputs.iter().find(|o| o.id == patch.output && o.enabled) {
+                                    let universe = out.universe.saturating_add(patch.strip as u16);
+                                    let bytes = head.dmx(o.transform.rotation[0], o.transform.rotation[1], f, out.limit);
+                                    dmx.push(crate::lights::DmxFrame { output: out.clone(), universe, start: patch.start.clamp(1, 512) as u16, bytes });
+                                }
+                            }
                             let half = (zoom * 0.5).to_radians().clamp(0.002, 1.4);
                             if count < MAX_LIGHTS {
                                 let c = f.color.map(|c| c * level * BEAM_POWER);
@@ -1033,7 +1055,7 @@ impl WorldRenderer {
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..laser_verts.len() as u32, 0..1);
         }
-        plans
+        LightPlans { strips: plans, dmx }
     }
 
     fn ensure_slot(&mut self, device: &wgpu::Device, key: u64, size: [u32; 2], instances: usize, leds: u32, format: wgpu::TextureFormat) {

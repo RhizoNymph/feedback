@@ -49,9 +49,12 @@ pub(super) enum WField {
     EmitSize,
     /// A light output's setting: 0 universe, 1 gamma, 2 limit, 3 delay (ms).
     Out(u32, usize),
-    /// A strip's patch: its strip id (or universe offset), and its DDP start pixel.
+    /// A strip's patch: its strip id (or universe offset), and its DDP start pixel (a head's DMX
+    /// address).
     PatchStrip,
     PatchStart,
+    /// A head's calibration: 0 home pan, 1 home tilt, 2 pan range, 3 tilt range.
+    Head(usize),
 }
 
 impl WField {
@@ -71,6 +74,7 @@ impl WField {
             WField::Out(_, 0) | WField::PatchStrip => 0.1,
             WField::Out(_, 3) => 0.5,
             WField::PatchStart => 0.5,
+            WField::Head(_) => 0.5,
             WField::Out(..) => 0.004,
             WField::Length => 0.02,
             _ => 0.004,
@@ -321,6 +325,10 @@ impl FeedbackApp {
                 2 => x.limit,
                 _ => x.delay_ms,
             }),
+            WField::Head(k) => match o.map(|o| &o.kind) {
+                Some(Kind::Fixture(Fixture { patch: Some(world::Patch { head: Some(h), .. }), .. })) => [h.home_pan, h.home_tilt, h.pan_range, h.tilt_range][k.min(3)],
+                _ => 0.0,
+            },
             WField::PatchStrip | WField::PatchStart => match o.map(|o| &o.kind) {
                 Some(Kind::Fixture(Fixture { patch: Some(p), .. })) => if field == WField::PatchStrip { p.strip as f32 } else { p.start as f32 },
                 _ => 0.0,
@@ -383,7 +391,15 @@ impl FeedbackApp {
                     (WField::Rise, Kind::Air(a)) => a.rise = v.clamp(-2.0, 2.0),
                     (WField::EmitSize, Kind::Emitter(e)) => e.size = v.clamp(0.05, 5.0),
                     (WField::PatchStrip, Kind::Fixture(Fixture { patch: Some(p), .. })) => p.strip = v.round().clamp(0.0, 255.0) as u8,
-                    (WField::PatchStart, Kind::Fixture(Fixture { patch: Some(p), .. })) => p.start = v.round().max(0.0) as u32,
+                    (WField::PatchStart, Kind::Fixture(Fixture { patch: Some(p), .. })) => {
+                        p.start = if p.head.is_some() { v.round().clamp(1.0, 512.0) as u32 } else { v.round().max(0.0) as u32 };
+                    }
+                    (WField::Head(k), Kind::Fixture(Fixture { patch: Some(world::Patch { head: Some(h), .. }), .. })) => match k {
+                        0 => h.home_pan = v,
+                        1 => h.home_tilt = v,
+                        2 => h.pan_range = v.clamp(10.0, 720.0),
+                        _ => h.tilt_range = v.clamp(10.0, 360.0),
+                    },
                     (_, Kind::Fixture(f)) => match (&mut f.kind, field) {
                         (FixtureKind::Beam { softness, .. }, WField::Softness) => *softness = v.clamp(0.0, 1.0),
                         (FixtureKind::Laser { beams, .. }, WField::Beams) => *beams = v.round().clamp(1.0, 64.0) as u32,
@@ -1333,7 +1349,7 @@ impl FeedbackApp {
         let nodes: Vec<(NodeId, String)> = self.graph.nodes.iter().filter(|n| n.id != id && n.world.is_none()).map(|n| (n.id, n.name.clone())).collect();
         let mut d = div().flex().flex_col().gap_1();
         match &f.kind {
-            FixtureKind::Beam { .. } => d = d.child(scrub("softness", WField::Softness, cx)),
+            FixtureKind::Beam { .. } => d = d.child(scrub("softness", WField::Softness, cx)).child(self.patch_rows(id, oid, f, cx)),
             FixtureKind::Laser { pattern, .. } => {
                 let current = *pattern;
                 d = d
@@ -1640,7 +1656,11 @@ impl FeedbackApp {
     /// Which output a strip sends to, and its place there.
     fn patch_rows(&self, id: NodeId, oid: ObjectId, f: &Fixture, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         use super::modulators_ui::chip;
-        let outputs: Vec<(u32, String, Protocol)> = self.world(id).map(|w| w.outputs.iter().map(|o| (o.id, o.name.clone(), o.protocol)).collect()).unwrap_or_default();
+        let is_head = matches!(f.kind, FixtureKind::Beam { .. });
+        let outputs: Vec<(u32, String, Protocol)> = self
+            .world(id)
+            .map(|w| w.outputs.iter().filter(|o| !is_head || matches!(o.protocol, Protocol::ArtNet | Protocol::Sacn)).map(|o| (o.id, o.name.clone(), o.protocol)).collect())
+            .unwrap_or_default();
         let patch = f.patch;
         let set_patch = move |this: &mut Self, p: Option<world::Patch>, cx: &mut Context<Self>| {
             this.checkpoint();
@@ -1671,7 +1691,8 @@ impl FeedbackApp {
                             cx.stop_propagation();
                             let p = match patch {
                                 Some(p) => world::Patch { output: out, ..p },
-                                None => world::Patch { output: out, strip: 0, start: 0, reverse: false },
+                                None if is_head => world::Patch { output: out, strip: 0, start: 1, reverse: false, head: Some(world::Head::default()) },
+                                None => world::Patch { output: out, strip: 0, start: 0, reverse: false, head: None },
                             };
                             set_patch(this, Some(p), cx);
                         }),
@@ -1711,6 +1732,25 @@ impl FeedbackApp {
                             ),
                     )
             };
+            if let Some(head) = p.head {
+                d = d
+                    .child(scrub("+ universe", WField::PatchStrip, cx))
+                    .child(scrub("DMX address", WField::PatchStart, cx))
+                    .child(div().flex().flex_wrap().gap_1().children(world::Profile::ALL.into_iter().map(|profile| {
+                        chip(format!("w-prof-{oid}-{}", profile.label()), profile.label().into(), profile == head.profile).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                set_patch(this, Some(world::Patch { head: Some(world::Head { profile, ..head }), ..p }), cx);
+                            }),
+                        )
+                    })))
+                    .child(scrub("home pan", WField::Head(0), cx))
+                    .child(scrub("home tilt", WField::Head(1), cx))
+                    .child(scrub("pan range", WField::Head(2), cx))
+                    .child(scrub("tilt range", WField::Head(3), cx));
+                return d;
+            }
             match protocol {
                 Some(Protocol::Ddp) => d = d.child(scrub("start pixel", WField::PatchStart, cx)),
                 Some(Protocol::ArtNet | Protocol::Sacn) => d = d.child(scrub("+ universe", WField::PatchStrip, cx)),

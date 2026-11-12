@@ -273,6 +273,8 @@ struct InFlight {
     segments: Vec<(NodeId, Readback)>,
     /// Patched LED strips, with their World node's light texture when some are node-coloured.
     leds: Vec<(Vec<world::StripPlan>, Option<Readback>)>,
+    /// Patched heads' DMX, sent with the strips.
+    dmx: Vec<crate::lights::DmxFrame>,
 }
 
 /// Readbacks for probes: measured images and shader outputs, by node.
@@ -351,7 +353,7 @@ struct Renderer {
     /// This frame's (seconds, beat), for editor views of worlds.
     clock_now: (f64, f64),
     /// Patched strips from this frame's World nodes, by node.
-    led_plans: std::cell::RefCell<Vec<(NodeId, Vec<world::StripPlan>)>>,
+    led_plans: std::cell::RefCell<Vec<(NodeId, world::LightPlans)>>,
     /// Sends to real lights.
     lights: crate::lights::Sender,
     /// Draws World nodes and editor views of them.
@@ -1237,7 +1239,10 @@ impl Renderer {
         // Patched LED strips coloured from nodes: their World node's light texture, read back
         // with the rest.
         let mut leds = Vec::new();
-        for (id, plans) in self.led_plans.get_mut().drain(..) {
+        let mut dmx = Vec::new();
+        for (id, all) in self.led_plans.get_mut().drain(..) {
+            dmx.extend(all.dmx);
+            let plans = all.strips;
             let needs = plans.iter().any(|p| matches!(p.colors, world::StripSource::Texture { .. }));
             let readback = needs
                 .then(|| {
@@ -1291,7 +1296,7 @@ impl Renderer {
 
         // 3. Read back the previous frame. The GPU works through this frame meanwhile, so it
         //    never idles waiting for the copy-out.
-        let previous = self.in_flight.replace(InFlight { submission, previews, views, measured, segments, leds });
+        let previous = self.in_flight.replace(InFlight { submission, previews, views, measured, segments, leds, dmx });
         let (preview_images, view_images) = match previous {
             Some(done) => {
                 let _ = self.device.poll(wgpu::PollType::Wait {
@@ -1322,8 +1327,8 @@ impl Renderer {
                         strips.push(crate::lights::StripFrame { output: plan.output, patch: plan.patch, pixels });
                     }
                 }
-                if !strips.is_empty() {
-                    self.lights.send(strips, scene.lights_blackout);
+                if !strips.is_empty() || !done.dmx.is_empty() {
+                    self.lights.send(strips, done.dmx, scene.lights_blackout);
                 }
                 for (id, r) in &done.segments {
                     // A picture that hasn't changed isn't copied out (reading mapped memory
@@ -2015,7 +2020,7 @@ mod world_checks {
         w.outputs.push(out);
         // Strip 1: a gradient from green to blue, 4 pixels. Strip 2: the red node, 3 pixels.
         let gradient = FixtureKind::Strip { length: 1.0, pixels: 4, colors: StripColors::Gradient([0.0, 0.0, 1.0]) };
-        let patch = |strip| Some(Patch { output: 1, strip, start: 0, reverse: false });
+        let patch = |strip| Some(Patch { output: 1, strip, start: 0, reverse: false, head: None });
         w.add("a", Transform::default(), Kind::Fixture(Fixture { kind: gradient, color: [0.0, 1.0, 0.0], dimmer: 1.0, strobe: 0.0, patch: patch(1) }));
         let from_node = FixtureKind::Strip { length: 1.0, pixels: 3, colors: StripColors::Node { node: red, from: [0.0, 0.5], to: [1.0, 0.5] } };
         w.add("b", Transform::default(), Kind::Fixture(Fixture { kind: from_node, color: [0.0, 0.0, 1.0], dimmer: 0.5, strobe: 0.0, patch: patch(2) }));

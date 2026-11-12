@@ -226,6 +226,129 @@ pub struct Patch {
     /// Send the pixels last to first (a strip wired from the other end).
     #[serde(default)]
     pub reverse: bool,
+    /// Beam, wash and par heads on Art-Net or sACN: their DMX layout. `start` is then the DMX
+    /// address (1..512) and `strip` the universe after the output's first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<Head>,
+}
+
+/// A head's DMX channels and how its movement maps onto them.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Head {
+    pub profile: Profile,
+    /// The yaw and pitch the head points at with pan and tilt in the middle of their range.
+    pub home_pan: f32,
+    pub home_tilt: f32,
+    /// Degrees the full pan and tilt range covers.
+    pub pan_range: f32,
+    pub tilt_range: f32,
+    /// The beam angles (degrees) at zoom 0 and 255.
+    pub zoom_range: [f32; 2],
+}
+
+impl Default for Head {
+    fn default() -> Self {
+        Self { profile: Profile::MovingHead16, home_pan: 0.0, home_tilt: -90.0, pan_range: 540.0, tilt_range: 270.0, zoom_range: [4.0, 40.0] }
+    }
+}
+
+/// Common DMX layouts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Profile {
+    /// Pan, pan fine, tilt, tilt fine, dimmer, strobe, red, green, blue, white, zoom.
+    MovingHead16,
+    /// Pan, tilt, dimmer, strobe, red, green, blue, white, zoom.
+    MovingHead8,
+    /// Red, green, blue, white.
+    RgbwPar,
+    /// Dimmer, red, green, blue, strobe.
+    RgbPar,
+    /// One channel: brightness.
+    Dimmer,
+}
+
+/// One DMX channel's meaning.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Channel {
+    Pan,
+    PanFine,
+    Tilt,
+    TiltFine,
+    Dimmer,
+    Strobe,
+    Red,
+    Green,
+    Blue,
+    White,
+    Zoom,
+}
+
+impl Profile {
+    pub const ALL: [Profile; 5] = [Profile::MovingHead16, Profile::MovingHead8, Profile::RgbwPar, Profile::RgbPar, Profile::Dimmer];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Profile::MovingHead16 => "moving head 16-bit (11 ch)",
+            Profile::MovingHead8 => "moving head 8-bit (9 ch)",
+            Profile::RgbwPar => "RGBW par (4 ch)",
+            Profile::RgbPar => "RGB par (5 ch)",
+            Profile::Dimmer => "dimmer (1 ch)",
+        }
+    }
+
+    pub fn channels(self) -> &'static [Channel] {
+        use Channel::*;
+        match self {
+            Profile::MovingHead16 => &[Pan, PanFine, Tilt, TiltFine, Dimmer, Strobe, Red, Green, Blue, White, Zoom],
+            Profile::MovingHead8 => &[Pan, Tilt, Dimmer, Strobe, Red, Green, Blue, White, Zoom],
+            Profile::RgbwPar => &[Red, Green, Blue, White],
+            Profile::RgbPar => &[Dimmer, Red, Green, Blue, Strobe],
+            Profile::Dimmer => &[Dimmer],
+        }
+    }
+}
+
+impl Head {
+    /// The channel values for a head pointing at `yaw`, `pitch`, with `fixture`'s settings.
+    pub fn dmx(&self, yaw: f32, pitch: f32, fixture: &Fixture, limit: f32) -> Vec<u8> {
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        // Pan and tilt as 0..1 of their range, centred on home; yaw wrapped near home.
+        let rel_yaw = (yaw - self.home_pan + 180.0).rem_euclid(360.0) - 180.0;
+        let pan = (rel_yaw / self.pan_range.max(1.0) + 0.5).clamp(0.0, 1.0);
+        let tilt = ((pitch - self.home_tilt) / self.tilt_range.max(1.0) + 0.5).clamp(0.0, 1.0);
+        let (pan16, tilt16) = ((pan * 65535.0).round() as u16, (tilt * 65535.0).round() as u16);
+        let has_dimmer = self.profile.channels().contains(&Channel::Dimmer);
+        let has_white = self.profile.channels().contains(&Channel::White);
+        // Without a dimmer channel the colour carries the brightness.
+        let level = (fixture.dimmer * limit).clamp(0.0, 1.0);
+        let mut rgb = fixture.color.map(|c| c.clamp(0.0, 1.0) * if has_dimmer { 1.0 } else { level });
+        let white = if has_white { rgb[0].min(rgb[1]).min(rgb[2]) } else { 0.0 };
+        for c in &mut rgb {
+            *c -= white;
+        }
+        let zoom = match fixture.kind {
+            FixtureKind::Beam { zoom, .. } => (zoom - self.zoom_range[0]) / (self.zoom_range[1] - self.zoom_range[0]).max(0.1),
+            _ => 0.0,
+        };
+        self.profile
+            .channels()
+            .iter()
+            .map(|c| match c {
+                Channel::Pan => (pan16 >> 8) as u8,
+                Channel::PanFine => pan16 as u8,
+                Channel::Tilt => (tilt16 >> 8) as u8,
+                Channel::TiltFine => tilt16 as u8,
+                Channel::Dimmer => byte(level),
+                // 0 open; faster flashing up to 255 at 20 a second.
+                Channel::Strobe => byte(fixture.strobe / 20.0),
+                Channel::Red => byte(rgb[0]),
+                Channel::Green => byte(rgb[1]),
+                Channel::Blue => byte(rgb[2]),
+                Channel::White => byte(white),
+                Channel::Zoom => byte(zoom),
+            })
+            .collect()
+    }
 }
 
 /// A way out to real lights.

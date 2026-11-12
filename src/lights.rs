@@ -28,6 +28,16 @@ pub struct StripFrame {
     pub pixels: Vec<[f32; 3]>,
 }
 
+/// A head's channels for one frame: on `output`, in `universe` (absolute), from `start`
+/// (1-based).
+#[derive(Clone, Debug)]
+pub struct DmxFrame {
+    pub output: LightOutput,
+    pub universe: u16,
+    pub start: u16,
+    pub bytes: Vec<u8>,
+}
+
 /// A pixel ready for the wire: three colour bytes in the strip's order and a 5-bit level.
 fn wire_pixel(out: &LightOutput, c: [f32; 3]) -> ([u8; 3], u8) {
     let c = c.map(|v| (v.max(0.0) * out.limit.clamp(0.0, 1.0)).min(1.0).powf(out.gamma.max(0.1)));
@@ -85,18 +95,8 @@ pub fn packets(frame: &StripFrame, seq: u8) -> Vec<(SocketAddr, Vec<u8>)> {
                 .enumerate()
                 .map(|(i, chunk)| {
                     let universe = (first + i as u32) as u16;
-                    let mut data: Vec<u8> = chunk.iter().flat_map(|(c, _)| *c).collect();
-                    if data.len() % 2 == 1 {
-                        data.push(0);
-                    }
-                    let mut b = Vec::with_capacity(18 + data.len());
-                    b.extend_from_slice(b"Art-Net\0");
-                    b.extend_from_slice(&0x5000u16.to_le_bytes());
-                    b.extend_from_slice(&[0, 14, seq, 0]);
-                    b.extend_from_slice(&[(universe & 0xff) as u8, ((universe >> 8) & 0x7f) as u8]);
-                    b.extend_from_slice(&(data.len() as u16).to_be_bytes());
-                    b.extend_from_slice(&data);
-                    (to, b)
+                    let data: Vec<u8> = chunk.iter().flat_map(|(c, _)| *c).collect();
+                    (to, artdmx(universe, seq, &data))
                 })
                 .collect()
         }
@@ -139,6 +139,42 @@ pub fn packets(frame: &StripFrame, seq: u8) -> Vec<(SocketAddr, Vec<u8>)> {
     }
 }
 
+/// An ArtDmx packet for `universe` carrying `data` (padded to an even length).
+fn artdmx(universe: u16, seq: u8, data: &[u8]) -> Vec<u8> {
+    let mut data = data.to_vec();
+    if data.len() % 2 == 1 {
+        data.push(0);
+    }
+    let mut b = Vec::with_capacity(18 + data.len());
+    b.extend_from_slice(b"Art-Net\0");
+    b.extend_from_slice(&0x5000u16.to_le_bytes());
+    b.extend_from_slice(&[0, 14, seq, 0]);
+    b.extend_from_slice(&[(universe & 0xff) as u8, ((universe >> 8) & 0x7f) as u8]);
+    b.extend_from_slice(&(data.len() as u16).to_be_bytes());
+    b.extend_from_slice(&data);
+    b
+}
+
+/// A whole universe (512 channels) on an Art-Net or sACN output.
+pub fn universe_packet(output: &LightOutput, universe: u16, data: &[u8; 512], seq: u8) -> Option<(SocketAddr, Vec<u8>)> {
+    let addr = |default_port: u16| -> Option<SocketAddr> {
+        let a = output.address.trim();
+        if a.is_empty() {
+            return None;
+        }
+        let with_port = if a.contains(':') { a.to_string() } else { format!("{a}:{default_port}") };
+        with_port.to_socket_addrs().ok()?.next()
+    };
+    match output.protocol {
+        Protocol::ArtNet => Some((addr(6454)?, artdmx(universe, seq, data))),
+        Protocol::Sacn => {
+            let to = addr(5568).or_else(|| format!("239.255.{}.{}:5568", universe >> 8, universe & 0xff).parse().ok())?;
+            Some((to, sacn_packet(universe, seq, data)))
+        }
+        _ => None,
+    }
+}
+
 /// An E1.31 data packet for `universe` carrying `data` (starting at channel 1).
 fn sacn_packet(universe: u16, seq: u8, data: &[u8]) -> Vec<u8> {
     let n = data.len();
@@ -169,8 +205,15 @@ fn sacn_packet(universe: u16, seq: u8, data: &[u8]) -> Vec<u8> {
 }
 
 enum Message {
-    Frame { at: Instant, strips: Vec<StripFrame>, blackout: bool },
+    Frame { at: Instant, strips: Vec<StripFrame>, dmx: Vec<DmxFrame>, blackout: bool },
     Stop,
+}
+
+/// Something waiting to be sent.
+enum Item {
+    Strip(StripFrame),
+    /// A whole universe on an output.
+    Universe(LightOutput, u16, Box<[u8; 512]>),
 }
 
 /// Sends strips from a thread of its own. Dropping it blacks out what it has lit.
@@ -189,10 +232,11 @@ impl Sender {
         Self { tx: Some(tx), thread }
     }
 
-    /// Queues a frame's strips (dropped if the thread is behind: the next frame replaces it).
-    pub fn send(&self, strips: Vec<StripFrame>, blackout: bool) {
+    /// Queues a frame's strips and heads (dropped if the thread is behind: the next frame
+    /// replaces it).
+    pub fn send(&self, strips: Vec<StripFrame>, dmx: Vec<DmxFrame>, blackout: bool) {
         if let Some(tx) = &self.tx {
-            let _ = tx.try_send(Message::Frame { at: Instant::now(), strips, blackout });
+            let _ = tx.try_send(Message::Frame { at: Instant::now(), strips, dmx, blackout });
         }
     }
 }
@@ -212,27 +256,48 @@ fn run(rx: flume::Receiver<Message>) {
     let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else { return };
     let _ = socket.set_broadcast(true);
     let mut seq: u8 = 1;
-    // Frames waiting out their output's delay: (due, strip).
-    let mut pending: Vec<(Instant, StripFrame)> = Vec::new();
-    // Every strip lit so far, to black out at the end: by (output id, strip, start).
-    let mut lit: HashMap<(u32, u8, u32), StripFrame> = HashMap::new();
-    let send = |socket: &UdpSocket, f: &StripFrame, seq: u8| {
-        for (to, bytes) in packets(f, seq) {
-            let _ = socket.send_to(&bytes, to);
+    // Waiting out their output's delay: (due, item).
+    let mut pending: Vec<(Instant, Item)> = Vec::new();
+    // Every strip and universe lit so far, to black out at the end.
+    let mut lit_strips: HashMap<(u32, u8, u32), StripFrame> = HashMap::new();
+    let mut lit_universes: HashMap<(u32, u16), LightOutput> = HashMap::new();
+    let send = |socket: &UdpSocket, item: &Item, seq: u8| match item {
+        Item::Strip(f) => {
+            for (to, bytes) in packets(f, seq) {
+                let _ = socket.send_to(&bytes, to);
+            }
+        }
+        Item::Universe(out, universe, data) => {
+            if let Some((to, bytes)) = universe_packet(out, *universe, data, seq) {
+                let _ = socket.send_to(&bytes, to);
+            }
         }
     };
     let dark = |f: &StripFrame| StripFrame { pixels: vec![[0.0; 3]; f.pixels.len()], ..f.clone() };
     loop {
         let wait = pending.iter().map(|(due, _)| due.saturating_duration_since(Instant::now())).min().unwrap_or(Duration::from_millis(100));
         match rx.recv_timeout(wait) {
-            Ok(Message::Frame { at, strips, blackout }) => {
-                for f in strips {
-                    if !f.output.enabled {
-                        continue;
-                    }
+            Ok(Message::Frame { at, strips, dmx, blackout }) => {
+                let due = |out: &LightOutput| at + Duration::from_secs_f32(out.delay_ms.max(0.0) / 1000.0);
+                for f in strips.into_iter().filter(|f| f.output.enabled) {
                     let f = if blackout { dark(&f) } else { f };
-                    let due = at + Duration::from_secs_f32(f.output.delay_ms.max(0.0) / 1000.0);
-                    pending.push((due, f));
+                    pending.push((due(&f.output), Item::Strip(f)));
+                }
+                // Heads merge into whole universes per output.
+                let mut universes: HashMap<(u32, u16), (LightOutput, Box<[u8; 512]>)> = HashMap::new();
+                for d in dmx.into_iter().filter(|d| d.output.enabled) {
+                    let entry = universes.entry((d.output.id, d.universe)).or_insert_with(|| (d.output.clone(), Box::new([0u8; 512])));
+                    if !blackout {
+                        let start = (d.start.max(1) - 1) as usize;
+                        for (i, b) in d.bytes.iter().enumerate() {
+                            if let Some(slot) = entry.1.get_mut(start + i) {
+                                *slot = *b;
+                            }
+                        }
+                    }
+                }
+                for ((_, universe), (out, data)) in universes {
+                    pending.push((due(&out), Item::Universe(out, universe, data)));
                 }
             }
             Ok(Message::Stop) | Err(flume::RecvTimeoutError::Disconnected) => break,
@@ -241,15 +306,25 @@ fn run(rx: flume::Receiver<Message>) {
         let now = Instant::now();
         let (due, later): (Vec<_>, Vec<_>) = pending.into_iter().partition(|(d, _)| *d <= now);
         pending = later;
-        for (_, f) in due {
-            send(&socket, &f, seq);
-            lit.insert((f.output.id, f.patch.strip, f.patch.start), f);
+        for (_, item) in due {
+            send(&socket, &item, seq);
+            match item {
+                Item::Strip(f) => {
+                    lit_strips.insert((f.output.id, f.patch.strip, f.patch.start), f);
+                }
+                Item::Universe(out, universe, _) => {
+                    lit_universes.insert((out.id, universe), out);
+                }
+            }
         }
         seq = seq.wrapping_add(1).max(1);
     }
     // Lights out.
-    for f in lit.values() {
-        send(&socket, &dark(f), seq);
+    for f in lit_strips.values() {
+        send(&socket, &Item::Strip(dark(f)), seq);
+    }
+    for ((_, universe), out) in lit_universes {
+        send(&socket, &Item::Universe(out, universe, Box::new([0u8; 512])), seq);
     }
 }
 
@@ -262,7 +337,7 @@ mod tests {
         let mut output = LightOutput::new(1, protocol);
         output.address = address;
         output.limit = 1.0;
-        StripFrame { output, patch: Patch { output: 1, strip: 3, start: 0, reverse: false }, pixels }
+        StripFrame { output, patch: Patch { output: 1, strip: 3, start: 0, reverse: false, head: None }, pixels }
     }
 
     #[test]
@@ -327,6 +402,50 @@ mod tests {
     }
 
     #[test]
+    fn heads_map_their_aim_and_colour_onto_dmx_channels() {
+        use crate::world::{Fixture, Head, Profile};
+        let head = Head::default();
+        let f = Fixture { dimmer: 0.5, strobe: 0.0, ..Fixture::beam(22.0, [1.0, 0.5, 0.5]) };
+        // Pointing straight down (home): pan and tilt mid-range.
+        let b = head.dmx(0.0, -90.0, &f, 1.0);
+        assert_eq!(b.len(), 11);
+        assert_eq!((b[0], b[2]), (0x80, 0x80));
+        // Dimmer 0.5; white takes the common part (0.5), leaving red 0.5.
+        assert_eq!(b[4], 128);
+        assert_eq!(&b[6..10], &[128, 0, 0, 128]);
+        // Zoom 22 of 4..40 is half way.
+        assert_eq!(b[10], 128);
+        // A quarter turn of pan is 90 of 540 degrees: +1/6 of the range.
+        let p = head.dmx(90.0, -90.0, &f, 1.0);
+        let pan = (p[0] as u32) << 8 | p[1] as u32;
+        assert!((pan as f32 / 65535.0 - (0.5 + 1.0 / 6.0)).abs() < 1e-3);
+        // A par without a dimmer channel carries the dimmer in its colour; the output's cap applies.
+        let par = Head { profile: Profile::RgbwPar, ..head };
+        // Dimmer 0.5 x cap 0.8 = 0.4: red 0.4, white 0.2, so 0.2 red over white is 51.
+        assert_eq!(par.dmx(0.0, 0.0, &f, 0.8), vec![51, 0, 0, 51]);
+    }
+
+    #[test]
+    fn heads_on_one_universe_go_out_as_one_packet() {
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut out = LightOutput::new(5, Protocol::ArtNet);
+        out.address = rx.local_addr().unwrap().to_string();
+        let a = DmxFrame { output: out.clone(), universe: 2, start: 1, bytes: vec![10, 20] };
+        let b = DmxFrame { output: out.clone(), universe: 2, start: 100, bytes: vec![30] };
+        let sender = Sender::spawn();
+        sender.send(Vec::new(), vec![a, b], false);
+        let mut buf = [0u8; 1024];
+        let n = rx.recv(&mut buf).unwrap();
+        assert_eq!(n, 18 + 512);
+        assert_eq!((buf[14], buf[15]), (2, 0));
+        assert_eq!((buf[18], buf[19], buf[18 + 99]), (10, 20, 30));
+        drop(sender);
+        let n = rx.recv(&mut buf).unwrap();
+        assert!(buf[18..n].iter().all(|v| *v == 0), "dark at the end");
+    }
+
+    #[test]
     fn the_sender_delays_frames_and_blacks_out_when_dropped() {
         let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
         rx.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -334,7 +453,7 @@ mod tests {
         f.output.delay_ms = 80.0;
         let sender = Sender::spawn();
         let sent = Instant::now();
-        sender.send(vec![f], false);
+        sender.send(vec![f], Vec::new(), false);
         let mut buf = [0u8; 2048];
         let n = rx.recv(&mut buf).unwrap();
         assert!(sent.elapsed() >= Duration::from_millis(75), "held back by the delay: {:?}", sent.elapsed());
