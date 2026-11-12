@@ -6,7 +6,7 @@
 > - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-31, each
 >   with a `done` field).
 > - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-65).
-> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-82, each with an
+> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-83, each with an
 >   `overruled` field).
 > - **Performance (2026-10-31):** on the RTX 3050 Ti laptop, the heavy benchmark (38 nodes at
 >   1080p plus a 9-node audio chain) holds 60.00 fps over 95 s with a 2560×1440 output window
@@ -501,6 +501,24 @@ crash on the visual side can't take Live down.
 - Phase 3, the app's sound in Live: an instrument version that runs the app's audio graph
   (synths, effects, plugins) inside Live, so it's recorded, frozen and bounced like any
   instrument. Needs the engine split into its own crate.
+
+### 3D world: stage, cameras, lights and smoke
+
+Status (2026-11-11): **proposed, not started** (branch `world-3d-design` holds only the design).
+Decision: ADR-83 (proposed). Nothing is built or measured yet; the costs in it are estimates.
+
+A World node renders a 3D scene from its active camera into the graph like any other node, so
+everything downstream (effects, feedback, tracks, OUT, NDI, export) works on it unchanged.
+
+- Phase W1, world core: the data model, a mesh renderer for primitives, cameras, the World
+  node, and an editor pane (fly/orbit, outliner, inspector).
+- Phase W2, camera paths: splines keyed on the beat timeline, key-from-view, the active
+  camera as a control and in takes and scenes.
+- Phase W3, stage light: beam, spot and wash fixtures, lasers, LED strips and screens (driven
+  by nodes), even haze, fixture groups with spreads, bloom.
+- Phase W4, smoke: a fluid simulation on a 3D grid with fog machines, hazers and fans; beams
+  and lasers read its density; shadowed beams.
+- Phase W5, rigs: glTF models, light scripts, and (if wanted) DMX/Art-Net and GDTF/MVR.
 
 ### Projects: the File menu
 

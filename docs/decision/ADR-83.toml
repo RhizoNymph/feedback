@@ -1,0 +1,108 @@
+id = 83
+title = "3D world: a World node that renders a stage (objects, cameras on paths, lights, lasers, LED, simulated smoke) from its active camera into the graph"
+status = "proposed"
+date = "2026-11-11"
+phase = "14"
+context = """The user wants 3D: place objects in a world, design a camera path, move through it as part of the scene, and render video from the currently active camera. The first concrete use is a stage: beam lights, lasers, fog machines and LED strips, with smoke and light simulated.
+
+What the app is today (read for this design):
+- **Renderer.** Every node is one fullscreen GLSL fragment pass (`mainImage`) into a ping-pong pair of RGBA16F textures at the project resolution, on a wgpu device owned by the render thread. There is no mesh pipeline, no depth buffer, no compute pass and no 3D texture.
+- **Consumers of a node's picture.** Other nodes' `iChannel`s, previews, BG/PANE/OUT views, NDI, probes, segmentation, tracks and export all read a node's texture and nothing else.
+- **Control.** Everything that moves is a control (`Param`) driven by modulators, MIDI, scripts, audio, takes and scenes, on one beat clock that can follow Live.
+- **Export.** It replays takes frame by frame and is deterministic.
+- **Budget.** 60 fps on an RTX 3050 Ti laptop (4 GB). The 38-node 1080p benchmark uses about 4 ms of a 16.6 ms frame."""
+decision = """Proposed. Nothing here is built or measured; costs are estimates to be checked by the first phase.
+
+**1. Shape: a World node.**
+- A world is a new kind of node. Its output is the picture from its active camera, written into the same RGBA16F ping-pong target as a shader node. So effects, feedback, tracks, BG/PANE/OUT, NDI, probes and export work on it with no changes. Alpha carries linear depth, so 2D nodes can do depth of field or depth fog.
+- Other nodes feed the world by name, not through four `iChannel`s: an LED screen shows a node's picture, a gobo is a node, an LED strip reads a line of a node, fixtures can take their colour from a node. Those references are edges for the render order, and a cycle reads last frame, as feedback does now.
+- A project can hold several worlds. Units are metres, Y up, right-handed.
+
+**2. Data model** (`src/world/`, saved in the project as `worlds/<name>.json`, models in `models/`).
+- **Object**: id, name, parent, transform, and one kind:
+  - **Mesh**: a primitive (box, plane, cylinder, sphere, truss segment) or an imported model, with a simple material (colour, roughness, metal, emissive, optional texture from a node).
+  - **Camera**: field of view, near/far, and a rig: free, on a path, or orbiting a target. Optional look-at target object.
+  - **Fixture**: a stage light of a type (below), with typed properties.
+  - **Emitter**: fog machine, hazer or fan.
+  - **Air volume**: the box the smoke lives in.
+- **Fixture types and properties.**
+  - Beam / spot / wash / PAR: dimmer, colour, pan, tilt, zoom (beam angle), softness, strobe, gobo.
+  - Laser: colour, dimmer, pattern (beam, fan, cone, tunnel, wave, or the audio waveform), size, speed.
+  - LED strip: a polyline with N pixels per metre; colours solid, gradient, or sampled along a line of a node's picture (pixel mapping).
+  - LED screen: a quad showing a node.
+  - Strobe / blinder.
+- **Everything targets controls.** Any object property can be bound to a control, as audio parameters are (`Param::audio`). A new `Param::world` binding names the object and property. Modulators, MIDI, audio bands, takes, scenes, Live (CC send) then drive lights and cameras with nothing new.
+- **Groups with spreads.** Fixtures are selected into groups. A group property is one control plus a spread across the group: value_i = base + spread x (i/(n-1) - 0.5), and a phase offset per index for chases. Eight moving heads fan out or chase from two or three controls instead of eighty.
+- **Colour from a node.** A group can take colour and dimmer from a node's picture at each fixture's mapped position. It's sampled on the GPU into the light buffer, with no readback. Any shader then plays the rig.
+
+**3. Cameras and paths.**
+- **Path**: a spline object (Catmull-Rom through position keys, reparameterised by arc length so speed is even). Each key has position, orientation or look-at, field of view, roll and easing.
+- **Timing**, one of:
+  - by beats: a length in bars, looping or one-shot from when it's launched
+  - by a control: position along the path 0..1 is a control, so a knob, an LFO, the timeline's keyframe lanes or Live can drive or scrub it
+- **Authoring**: fly the editor camera and press a key to drop a path key at the current pose (and beat). Keys are draggable in the 3D editor; the path and each key's frustum are drawn.
+- **Active camera**: one per world, exposed as a stepped control. A cut is a take event (`RecEvent::Camera`) and part of a performance scene (`perform::Scene`), so launching a scene can cut to a camera and start its path, quantised to the beat or bar like any scene. Optional blend over N beats instead of a cut. Export replays it exactly.
+
+**4. Rendering** (`src/renderer/world/`, its own struct beside the node renderer; internal passes in WGSL).
+- **Geometry**: a real mesh pipeline. Opaque objects are rasterised into a G-buffer (depth, normal, colour/roughness, emissive). Not ray-marched SDFs: placed objects and imported models scale with rasterisation, and the picture stays cheap when the stage is full.
+- **Surface light**: deferred, looping over the fixtures as spot lights with gobo textures. Shadow maps for the K most important lights (K = 8 to start, 512 px each in an atlas); the rest are unshadowed.
+- **Beams** (the heart of the stage look): each beam fixture draws its cone's bounding mesh. The fragment shader finds where the view ray enters and leaves the cone and marches that interval (8 to 16 steps), adding in-scattered light: fixture intensity x cone falloff x gobo x fog density x a forward-scattering phase function (Henyey-Greenstein, so beams brighten when they point toward the camera), cut off at the scene depth. Rendered at half resolution and upsampled depth-aware. This is how stage visualisers draw beams; froxel grids alone alias on narrow beams.
+- **Lasers**: scan patterns are polylines from the projector. Each segment is drawn as a thin sheet or line whose brightness is the fog density integrated along it; they're additive HDR, so the existing Glow or a built-in bloom makes them bloom.
+- **LED strips and screens**: emissive geometry with the colours above, plus a glow halo scaled by the local fog density.
+- **Ambient haze**: a frustum-aligned grid (froxels, about 160x90x64) for the soft scattering of wash lights and LED glow, with temporal reprojection. Added in phase W4.
+- **Editor view**: a second, cheaper render of the same world from the editor camera, only while the editor pane is open. Selection boxes, gizmo handles, paths and fixture icons are drawn by the UI over the picture by projecting points (the UI has the matrices). Picking is a ray against object bounds on the UI thread. No GPU readback is involved.
+
+**5. Smoke.**
+- **Phase W3: even haze.** One density everywhere (a hazer level), with slowly drifting 3D noise so beams have texture. It needs no simulation and is the cheap tier forever.
+- **Phase W4: simulation.** A fluid on a 3D grid over the air volume (96x48x96 to 128x64x128), in compute passes. Fields are density, temperature and velocity in RGBA16F volumes. Steps:
+  1. inject from emitters (a fog machine is a jet with velocity and heat; a hazer fills slowly; a fan pushes)
+  2. advect
+  3. buoyancy
+  4. vorticity confinement (keeps the curls)
+  5. pressure solve (Jacobi iterations)
+  6. fade
+- Floor and walls are closed, the top is open. Beams, lasers and LED glow sample this density.
+- **Fixed step**: the simulation steps at a fixed rate from the transport, 30 or 60 per second. Live and export then give the same smoke for the same take (on the same GPU), and it restarts with the transport. Export can pre-roll a few bars so the room is hazed at frame one.
+- **Later**: voxelised obstacles (truss, people), light dimmed by thick smoke between the lamp and the beam, shadowed beams for the top K lights.
+
+**6. Editor** (`src/app/world_ui.rs`). A new pane kind beside Graph, View and Editor:
+- a viewport with fly/orbit navigation, perspective and top/front/side views
+- an outliner (objects, groups, cameras, paths)
+- an inspector: transform fields, properties, "make control" beside each property, as the audio nodes have
+- Library gets a Stage section: fixtures, emitters, primitives and a starter stage (floor, truss, 8 beams, 2 lasers, strips, hazer).
+
+**7. Cost plan** (estimates for 1080p on the 3050 Ti, to be measured in W1 and W3):
+- G-buffer + surface light + 8 shadow maps: 1.5 to 2.5 ms.
+- 24 beams at half resolution: 1 to 2 ms.
+- Lasers and LED: under 0.5 ms.
+- Froxel haze: about 1 ms.
+- Fluid at 96x48x96 with 12 Jacobi iterations: about 1 ms (128x64x128: 2 to 3 ms, or stepped at 30 Hz).
+- Total target: under 8 ms, leaving the rest of the frame for the 2D graph.
+- Quality tiers (draft / live / export) scale the beam steps, shadow count, grid sizes and the world's render scale. Export uses the top tier, since it isn't real-time.
+- VRAM: volumes and G-buffer come to roughly 150 MB.
+
+**8. Phases** (one branch each):
+- **W1 world core**: the model, mesh renderer with primitives and simple lights, cameras, the World node in the graph, the editor pane, save/load. Gate: a 200-object scene at 1080p under 2 ms; picture reaches BG/OUT/export.
+- **W2 camera paths**: splines, timing by beats or control, key-from-view, the active camera as control, take event and scene part; export test that a path renders the same twice.
+- **W3 stage light**: fixtures, beams in even haze, lasers, LED strips and screens from nodes, groups with spreads, bindings to controls, bloom. Gate: the starter stage at 60 fps with the 2D benchmark's headroom intact.
+- **W4 smoke**: the fluid simulation, emitters and fans, froxel haze, shadowed beams.
+- **W5 rigs**: glTF import; light scripts (a `light(i, n)` function per fixture in the script language of ADR-56); and, if wanted, Art-Net/sACN in and out and GDTF/MVR import, which turn the app into a visualiser for a real rig.
+
+**New dependencies**: `glam` (maths) and later `gltf`, both MIT/Apache."""
+alternatives = """- **Everything as one ray-marched SDF shader** (the Shadertoy way, and closest to the app as it is). It needs no mesh pipeline, but every placed object adds cost to every pixel, imported models are out, and editing objects in a 3D editor would mean generating shader code. An SDF object type can be added to the world later for people who want it.
+- **Froxels only for all volumetric light** (the game-engine way). It's cheap and handles any number of lights, but narrow beams and lasers are thinner than a froxel and smear or flicker. Per-beam cone marching is sharp; froxels are kept for the soft ambient part.
+- **Particles for smoke.** They're cheaper than a fluid grid, but look like sprites in beams and don't fill a room evenly. The grid gives the continuous density beams need.
+- **Path tracing or hardware ray tracing.** It's the most realistic, but not at 60 fps on this GPU beside the 2D graph.
+- **Embedding an existing engine** (Bevy's renderer, Godot). It brings its own scheduler, asset system and frame loop, which fight the render thread's pacing, the pipelined readback and deterministic export. The stage needs a narrow set of passes, and wgpu is already here.
+- **Camera animation only as control keyframes** (six lanes per camera). It reuses the timeline but makes paths impossible to shape in space. A spline in the world with one position control keeps both."""
+consequences = """- The renderer gains what it has never had: meshes, depth, compute passes and 3D textures. That's a second renderer beside the node renderer, sharing its device, targets and frame.
+- A 3D editor is the largest UI addition so far (viewport navigation, outliner, inspector, path editing).
+- While the editor pane is open the world renders twice.
+- Simulated smoke is deterministic only on the same GPU and driver; an export on another machine can differ in detail.
+- A stage with many shadowed lights and a large smoke grid can use most of the frame; tiers and the render scale are how it stays at 60 fps.
+- Open choices for the user:
+  - whether real rigs (DMX/Art-Net, GDTF/MVR) matter, which would shape fixtures as channel lists from the start
+  - whether realism or headroom wins by default
+  - which model formats matter first"""
+overruled = false
+overrule_notes = ""
