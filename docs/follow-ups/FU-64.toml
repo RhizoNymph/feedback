@@ -1,0 +1,7 @@
+id = 64
+title = "Iterate node: run a feedback loop N times within one frame, stepping controls per pass"
+phase = "13"
+priority = "low"
+why = """ADR-80 steps controls once per frame, which suits trails that grow over time. A still stack of N layers in a single frame (N scaled copies, each with the next hue) needs the loop to run N times per frame."""
+details = """An Iterate node (or a setting on a feedback node) that renders its loop N times per frame, passing the pass index as a uniform and stepping controls per pass instead of per frame."""
+status = "open"

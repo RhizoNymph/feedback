@@ -537,6 +537,8 @@ impl Renderer {
         // Advances only while the transport plays.
         let mut clock = Clock::default();
         let mut restart = 0;
+        // Feedback passes since the last restart (one per frame), for controls' steps.
+        let (mut passes, mut passes_restart) = (0u64, 0);
         let mut deadline = Instant::now();
 
         loop {
@@ -587,6 +589,12 @@ impl Renderer {
             let (values, mod_outputs) =
                 modulation::evaluate(&scene.params, &scene.modulators, &scene.mix_levels, clock, &scene.band_levels, &scene.script_outputs);
             scene.param_values = values;
+            if scene.transport.restart != passes_restart {
+                passes_restart = scene.transport.restart;
+                passes = 0;
+            }
+            modulation::apply_steps(&scene.params, &mut scene.param_values, passes);
+            passes += 1;
             scene.param_values.extend(scene.extra_values.iter().cloned());
             let compiled = self.sync_nodes(&scene);
             let time = FrameTime { dt: dt as f32, fps, clock, tempo: transport.tempo };

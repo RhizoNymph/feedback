@@ -245,6 +245,17 @@ Ctrl over it) and it becomes a knob, ready for modulators:
 - Any other number becomes a knob named after what it's assigned to (`col_k`), or `k`.
 - The range is 0 to about twice the value; change it on the control card.
 
+**Stepping per feedback pass (ADR-80):** ✎ on a knob, slider or XY pad has a **step** field.
+The step is added to the control's value on every feedback pass, wrapping around within its
+min..max (a pass is a frame: each frame, every feedback loop reads its last output once more).
+For example, a silhouette goes through an HSV node with a hue control `h` (0..1) into a feedback
+node that scales its last frame up. With `h`'s step at 0.012, every new layer of the trail gets
+the next hue, so the silhouettes come out as a rainbow. The step adds on top of modulation,
+starts again at ⇤ (restart), and runs once per frame in exports too, so they match. The card
+shows the stepped value.
+- If the HSV node is inside the feedback loop instead, a fixed hue shift already compounds on
+  every pass (older layers are shifted more times), with no step needed.
+
 **Arranging controls (ADR-77):**
 - **Moving:** drag a card by its name to move it within the bar, into a group, or onto a node
   in control mode.

@@ -224,6 +224,15 @@ pub struct Param {
     /// ties it to any parameter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send: Option<CcSend>,
+    /// Added to the value on every feedback pass (every frame: each frame, every feedback loop
+    /// reads its last output once more), wrapping around within min..max. A hue with a step
+    /// gives each layer of a feedback trail its own colour.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub step: f32,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 /// Where a control's value goes as MIDI CC. An XY pad uses `cc` and `cc + 1`; 14-bit sends
@@ -565,6 +574,7 @@ impl Graph {
             text: String::new(),
             home: None,
             send: None,
+            step: 0.0,
         });
         self.migrate_audio_param(id);
         id

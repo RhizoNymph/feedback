@@ -1,0 +1,29 @@
+id = 80
+title = "A control can step by a fixed amount on every feedback pass, wrapping within its range"
+status = "accepted"
+date = "2026-11-11"
+phase = "13"
+context = """The user layers a silhouette by feedback: a node scales its last frame up and puts the new silhouette on top. They wanted the feedback to change a control on each iteration, for example stepping an HSV node's hue so that the layers come out as a rainbow. In this app a feedback loop runs one pass per frame: each frame, every node wired into itself (or into a cycle) reads its previous output once."""
+decision = """**The step.**
+- `Param::step`, in the control's own units, is added once per feedback pass: value = (value after modulation) + step × passes, wrapped into min..max.
+- Wrapping suits hue, angles and phases. A positive step climbs and wraps to the bottom; a negative one goes the other way.
+- It's computed from the pass count each frame rather than added up, so it doesn't drift.
+
+**Where it's applied.**
+- In `modulation::apply_steps`, after modulation, on the render thread with its own pass counter. The counter goes back to 0 at a transport restart. It counts every rendered frame, including while stopped, because the feedback loops keep running then too.
+- Exports apply it with the exported frame's index, so an export steps once per exported frame, like its feedback.
+- The stepped value is what the shaders get. It's also what the card shows and what a CC send to Live sends.
+
+**Editing.** A **step** field sits after min and max in the card's edit panel, for knobs, sliders, XY pads (both axes) and audio controls.
+
+**Checked:**
+- A test of the step arithmetic: wrapping both ways, a full cycle, and a million passes without drift.
+- In the app, a three-node project like the user's: a silhouette, an HSV node with `h` stepping 0.012 per pass, and a feedback node scaling its last frame up 3.5% per pass. The trail came out as bands of hue, from blue at the newest layer through cyan and green to yellow, at 60 fps with 0.85 ms of render work."""
+alternatives = """- **Several passes of a loop within one frame** (an "iterate N times" node with the control stepped per pass). It would give a still stack of N layers instead of a trail that grows over time. It would need a new kind of node and multi-pass rendering, so it's a bigger change; worth doing if still stacks are wanted (FU-64).
+- **A ramp modulator.** It's tied to beats or seconds, not to passes, so layers would get uneven hue steps whenever the frame rate dips.
+- **Adding the step to the stored value every frame.** It's simpler, but drifts, gets saved half-way, and fights MIDI and undo."""
+consequences = """- A stepping control's card shows its moving value.
+- The step depends on the frame rate: at 30 fps it climbs half as fast per second, as the feedback itself does.
+- Audio parameters bound to a control don't step (the audio thread evaluates its own modulation)."""
+overruled = false
+overrule_notes = ""

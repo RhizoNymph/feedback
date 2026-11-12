@@ -819,6 +819,24 @@ pub fn modulated(p: &Param, mut value: impl FnMut(&ModRoute) -> Option<f32>) -> 
     t.map(|t| p.min + (p.max - p.min) * t.clamp(0.0, 1.0))
 }
 
+/// Adds each control's step (`Param::step`) times `passes`, the feedback passes so far,
+/// wrapping within its range. Applied after modulation, so a modulated hue keeps stepping.
+pub fn apply_steps(params: &[Param], values: &mut HashMap<String, [f32; 2]>, passes: u64) {
+    for p in params.iter().filter(|p| p.step != 0.0 && p.kind.has_range()) {
+        let (lo, hi) = (p.min.min(p.max) as f64, p.min.max(p.max) as f64);
+        let span = hi - lo;
+        if span <= 0.0 {
+            continue;
+        }
+        let Some(v) = values.get_mut(&p.name) else { continue };
+        let offset = (p.step as f64 * passes as f64).rem_euclid(span);
+        for a in 0..p.kind.axes() {
+            let x = v[a] as f64 + offset;
+            v[a] = (lo + (x - lo).rem_euclid(span)) as f32;
+        }
+    }
+}
+
 /// Evaluates every modulator, then every param and track opacity. Returns the final uniform
 /// values by name and each modulator's output.
 pub fn evaluate(
@@ -993,6 +1011,27 @@ mod tests {
 
     fn modulator(kind: ModKind) -> Modulator {
         Modulator::new(7, "m".into(), [0.0; 2], kind)
+    }
+
+    #[test]
+    fn steps_add_per_pass_and_wrap_within_the_range() {
+        let mut g = Graph::default();
+        let h = g.add_param(ControlKind::Knob, Scope::All);
+        let p = g.param_mut(h).unwrap();
+        (p.name, p.min, p.max, p.value, p.step) = ("h".into(), 0.0, 1.0, [0.9, 0.0], 0.25);
+        let at = |g: &Graph, passes| {
+            let mut values = HashMap::from([("h".to_string(), [0.9, 0.0])]);
+            apply_steps(&g.params, &mut values, passes);
+            values["h"][0]
+        };
+        assert_eq!(at(&g, 0), 0.9);
+        assert!((at(&g, 1) - 0.15).abs() < 1e-6, "0.9 + 0.25 wraps to 0.15: {}", at(&g, 1));
+        assert!((at(&g, 4) - 0.9).abs() < 1e-6, "four quarter steps go all the way round");
+        // Far along, still exact (no drift from adding up floats).
+        assert!((at(&g, 1_000_001) - 0.15).abs() < 1e-5);
+        // Negative steps wrap the other way.
+        g.param_mut(h).unwrap().step = -0.5;
+        assert!((at(&g, 1) - 0.4).abs() < 1e-6);
     }
 
     #[test]

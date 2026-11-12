@@ -1,0 +1,14 @@
+id = 29
+title = "Give a hue control a step on your layered-silhouette patch"
+phase = "13"
+blocking = false
+why = """I checked the step on a stand-in patch (a drawn silhouette, an HSV tint and a scaling feedback node): it gave rainbow layers at 60 fps. Typing into the edit panel couldn't be driven from here."""
+steps = [
+  "On the HSV node's hue control, click ✎ and type a step, say 0.01 (hue running 0..1): each new layer of the trail should take the next hue.",
+  "Try a negative step, and a bigger one (0.05) for sharper bands. ⇤ restarts the cycle from the control's own value.",
+  "If your HSV node sits inside the feedback loop, a fixed hue shift already compounds per pass; the step is for a node feeding the loop.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

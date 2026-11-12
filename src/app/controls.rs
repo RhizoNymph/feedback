@@ -52,6 +52,8 @@ pub(super) struct ParamEdit {
     max: Entity<InputState>,
     /// The CC number of its send to Live.
     cc: Entity<InputState>,
+    /// Added per feedback pass.
+    step: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -605,8 +607,21 @@ impl FeedbackApp {
                 }
             }
         });
-        let subs = vec![rename, range(&min, true, cx), range(&max, false, cx), cc_sub];
-        self.param_edit = Some(ParamEdit { id: param, name, min, max, cc, _subscriptions: subs });
+        let step = field(if p.step == 0.0 { String::new() } else { fmt_num(p.step) }, window, cx);
+        let step_sub = cx.subscribe(&step, move |this, input, ev: &InputEvent, cx| {
+            if !matches!(ev, InputEvent::Change) {
+                return;
+            }
+            let text = input.read(cx).value().trim().to_string();
+            let v = if text.is_empty() { 0.0 } else if let Ok(v) = text.parse::<f32>() { v } else { return };
+            if let Some(p) = this.graph.param_mut(param) {
+                p.step = v;
+                this.push_scene();
+                cx.notify();
+            }
+        });
+        let subs = vec![rename, range(&min, true, cx), range(&max, false, cx), cc_sub, step_sub];
+        self.param_edit = Some(ParamEdit { id: param, name, min, max, cc, step, _subscriptions: subs });
         cx.notify();
     }
 
@@ -909,7 +924,19 @@ impl FeedbackApp {
                             .flex()
                             .gap_1()
                             .child(labeled("min", Input::new(&edit.min).xsmall()))
-                            .child(labeled("max", Input::new(&edit.max).xsmall())),
+                            .child(labeled("max", Input::new(&edit.max).xsmall()))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("step-{id}")))
+                                    .flex_1()
+                                    .child(labeled("step", Input::new(&edit.step).xsmall()))
+                                    .tooltip(|window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            "Added on every feedback pass (each frame), wrapping within min..max: a hue with a step colours each layer of a feedback trail differently",
+                                        )
+                                        .build(window, cx)
+                                    }),
+                            ),
                     )
                 })
                 .when(p.kind.is_uniform(), |d| d.child(self.render_cc_send(p, &edit.cc, cx)))
@@ -1147,9 +1174,9 @@ impl FeedbackApp {
         }, cx);
     }
 
-    /// The value after modulation, when the control is modulated.
+    /// The value after modulation (and steps), when the control is modulated or steps.
     pub(super) fn modulated_value(&self, p: &Param) -> Option<[f32; 2]> {
-        if p.mods.is_empty() {
+        if p.mods.is_empty() && p.step == 0.0 {
             return None;
         }
         self.modulated.get(&p.name).copied()
