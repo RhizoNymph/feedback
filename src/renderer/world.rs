@@ -94,6 +94,44 @@ fn smoke_at(x: vec3<f32>) -> f32 {
 }
 "#;
 
+/// Lighting for surfaces: ambient, then every light (point, sun, spot), then emissive.
+const LIGHTING: &str = r#"
+fn shade(world: vec3<f32>, normal: vec3<f32>, albedo: vec3<f32>, roughness: f32, emissive: f32) -> vec3<f32> {
+    let view = normalize(frame.eye.xyz - world);
+    // Two-sided: a surface seen from behind (a plane from below) is lit as its near side.
+    var n = normalize(normal);
+    if (dot(n, view) < 0.0) { n = -n; }
+    let rough = clamp(roughness, 0.02, 1.0);
+    let shininess = mix(256.0, 4.0, rough);
+    let spec_amount = mix(0.6, 0.03, rough);
+    var lit = frame.ambient.rgb * albedo;
+    for (var k = 0u; k < frame.counts.x; k = k + 1u) {
+        let l = frame.lights[k];
+        var dir: vec3<f32>;
+        var falloff = 1.0;
+        if (l.pos.w > 0.5 && l.pos.w < 1.5) {
+            dir = normalize(l.pos.xyz);
+        } else {
+            let to = l.pos.xyz - world;
+            let d = length(to);
+            dir = to / max(d, 1e-4);
+            let f = clamp(1.0 - pow(d / max(l.color.w, 1e-3), 4.0), 0.0, 1.0);
+            falloff = f * f / (d * d + 1.0);
+            if (l.pos.w > 1.5) {
+                // A spot: inside its cone, softly to the edge.
+                let c = dot(-dir, l.dir.xyz);
+                falloff = falloff * smoothstep(l.dir.w, l.spot.x, c);
+            }
+        }
+        let diffuse = max(dot(n, dir), 0.0);
+        let h = normalize(dir + view);
+        let spec = select(0.0, pow(max(dot(n, h), 0.0), shininess) * spec_amount, diffuse > 0.0);
+        lit = lit + l.color.rgb * falloff * (albedo * diffuse + vec3<f32>(spec));
+    }
+    return lit + albedo * emissive;
+}
+"#;
+
 const SURFACE: &str = r#"
 @group(0) @binding(1) var light_tex: texture_2d<f32>;
 
@@ -138,40 +176,56 @@ fn vs(v: VIn) -> VOut {
 
 @fragment
 fn fs(i: VOut) -> @location(0) vec4<f32> {
-    let view = normalize(frame.eye.xyz - i.world);
-    // Two-sided: a surface seen from behind (a plane from below) is lit as its near side.
-    var n = normalize(i.normal);
-    if (dot(n, view) < 0.0) { n = -n; }
-    let albedo = i.color.rgb;
-    let rough = clamp(i.material.x, 0.02, 1.0);
-    let shininess = mix(256.0, 4.0, rough);
-    let spec_amount = mix(0.6, 0.03, rough);
-    var lit = frame.ambient.rgb * albedo;
-    for (var k = 0u; k < frame.counts.x; k = k + 1u) {
-        let l = frame.lights[k];
-        var dir: vec3<f32>;
-        var falloff = 1.0;
-        if (l.pos.w > 0.5 && l.pos.w < 1.5) {
-            dir = normalize(l.pos.xyz);
-        } else {
-            let to = l.pos.xyz - i.world;
-            let d = length(to);
-            dir = to / max(d, 1e-4);
-            let f = clamp(1.0 - pow(d / max(l.color.w, 1e-3), 4.0), 0.0, 1.0);
-            falloff = f * f / (d * d + 1.0);
-            if (l.pos.w > 1.5) {
-                // A spot: inside its cone, softly to the edge.
-                let c = dot(-dir, l.dir.xyz);
-                falloff = falloff * smoothstep(l.dir.w, l.spot.x, c);
-            }
-        }
-        let diffuse = max(dot(n, dir), 0.0);
-        let h = normalize(dir + view);
-        let spec = select(0.0, pow(max(dot(n, h), 0.0), shininess) * spec_amount, diffuse > 0.0);
-        lit = lit + l.color.rgb * falloff * (albedo * diffuse + vec3<f32>(spec));
-    }
-    lit = lit + albedo * i.color.a;
-    return vec4<f32>(lit, 1.0);
+    return vec4<f32>(shade(i.world, i.normal, i.color.rgb, i.material.x, i.color.a), 1.0);
+}
+"#;
+
+/// Model parts with a base colour texture.
+const TEXTURED: &str = r#"
+@group(1) @binding(0) var base_tex: texture_2d<f32>;
+@group(1) @binding(1) var base_sampler: sampler;
+
+struct TIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(11) uv: vec2<f32>,
+    @location(2) m0: vec4<f32>,
+    @location(3) m1: vec4<f32>,
+    @location(4) m2: vec4<f32>,
+    @location(5) m3: vec4<f32>,
+    @location(6) n0: vec4<f32>,
+    @location(7) n1: vec4<f32>,
+    @location(8) n2: vec4<f32>,
+    @location(9) color: vec4<f32>,
+    @location(10) material: vec4<f32>,
+};
+struct TOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) material: vec4<f32>,
+    @location(4) uv: vec2<f32>,
+};
+
+@vertex
+fn vs(v: TIn) -> TOut {
+    let m = mat4x4<f32>(v.m0, v.m1, v.m2, v.m3);
+    let wp = m * vec4<f32>(v.pos, 1.0);
+    var o: TOut;
+    o.clip = frame.view_proj * wp;
+    o.world = wp.xyz;
+    o.normal = mat3x3<f32>(v.n0.xyz, v.n1.xyz, v.n2.xyz) * v.normal;
+    o.color = v.color;
+    o.material = v.material;
+    o.uv = v.uv;
+    return o;
+}
+
+@fragment
+fn fs(i: TOut) -> @location(0) vec4<f32> {
+    let albedo = i.color.rgb * textureSample(base_tex, base_sampler, i.uv).rgb;
+    return vec4<f32>(shade(i.world, i.normal, albedo, i.material.x, i.color.a), 1.0);
 }
 "#;
 
@@ -415,6 +469,15 @@ struct Vertex {
     normal: [f32; 3],
 }
 
+/// A model vertex with texture coordinates.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct TexVertex {
+    pos: [f32; 3],
+    normal: [f32; 3],
+    uv: [f32; 2],
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Instance {
@@ -509,19 +572,24 @@ pub struct WorldRenderer {
     beam_pipeline: wgpu::RenderPipeline,
     laser_pipeline: wgpu::RenderPipeline,
     glow_pipeline: wgpu::RenderPipeline,
+    textured_pipeline: wgpu::RenderPipeline,
+    texture_layout: wgpu::BindGroupLayout,
     sample_pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     screen_layout: wgpu::BindGroupLayout,
     sample_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// For model textures, which tile.
+    repeat_sampler: wgpu::Sampler,
     solver: smoke::Solver,
     /// Each World node's smoke, by node.
     smokes: HashMap<u64, smoke::Smoke>,
     no_smoke: wgpu::TextureView,
     meshes: Vec<MeshGpu>,
     cone: MeshGpu,
-    /// glTF models by file, each part with its base colour; `None` if it failed to load.
-    models: HashMap<std::path::PathBuf, Option<Vec<(MeshGpu, [f32; 3])>>>,
+    /// glTF models by file, each part with its base colour and texture; `None` if it failed to
+    /// load.
+    models: HashMap<std::path::PathBuf, Option<Vec<(MeshGpu, [f32; 3], Option<wgpu::BindGroup>)>>>,
     slots: HashMap<u64, Slot>,
     frame: u64,
 }
@@ -626,7 +694,7 @@ impl WorldRenderer {
         };
         let multisample = wgpu::MultisampleState { count: SAMPLES, ..Default::default() };
 
-        let surface = module("world surfaces", SURFACE);
+        let surface = module("world surfaces", &format!("{LIGHTING}{SURFACE}"));
         let vertex_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
         let instance_attrs = wgpu::vertex_attr_array![
             2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
@@ -706,6 +774,36 @@ impl WorldRenderer {
             cache: None,
         });
 
+        let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("world model texture"),
+            entries: &[texture_entry(0, wgpu::ShaderStages::FRAGMENT, true), sampler_entry(1)],
+        });
+        let textured = module("world textured", &format!("{LIGHTING}{TEXTURED}"));
+        let tex_vertex_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 11 => Float32x2];
+        let textured_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("world textured"),
+            layout: Some(&pipeline_layout(&[Some(&layout), Some(&texture_layout)])),
+            vertex: wgpu::VertexState {
+                module: &textured,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout { array_stride: size_of::<TexVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &tex_vertex_attrs }),
+                    Some(wgpu::VertexBufferLayout { array_stride: size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &instance_attrs }),
+                ],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &textured,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(depth(true)),
+            multisample,
+            multiview_mask: None,
+            cache: None,
+        });
         let glow = module("world smoke glow", GLOW);
         let glow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("world smoke glow"),
@@ -791,11 +889,21 @@ impl WorldRenderer {
             beam_pipeline,
             laser_pipeline,
             glow_pipeline,
+            textured_pipeline,
+            texture_layout,
             sample_pipeline,
             layout,
             screen_layout,
             sample_layout,
             sampler,
+            repeat_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("world model textures"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                address_mode_u: wgpu::AddressMode::Repeat,
+                address_mode_v: wgpu::AddressMode::Repeat,
+                ..Default::default()
+            }),
             solver: smoke::Solver::new(device),
             smokes: HashMap::new(),
             no_smoke: smoke::empty(device),
@@ -1003,12 +1111,46 @@ impl WorldRenderer {
                 let loaded = crate::model::load(path).ok().map(|m| {
                     m.parts
                         .iter()
-                        .map(|p| {
-                            let vertices: Vec<(Vec<Vertex>, Vec<u32>)> = vec![(
-                                p.positions.iter().zip(&p.normals).map(|(pos, n)| Vertex { pos: *pos, normal: *n }).collect(),
-                                p.indices.clone(),
-                            )];
-                            (upload_mesh(device, &vertices[0]), p.color)
+                        .map(|p| match &p.texture {
+                            Some(tex) => {
+                                let vertices: Vec<TexVertex> = (0..p.positions.len())
+                                    .map(|i| TexVertex { pos: p.positions[i], normal: p.normals[i], uv: p.uvs.get(i).copied().unwrap_or_default() })
+                                    .collect();
+                                let mesh = MeshGpu {
+                                    vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("model"), contents: bytemuck::cast_slice(&vertices), usage: wgpu::BufferUsages::VERTEX }),
+                                    indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("model indices"), contents: bytemuck::cast_slice(&p.indices), usage: wgpu::BufferUsages::INDEX }),
+                                    count: p.indices.len() as u32,
+                                };
+                                let texture = device.create_texture_with_data(
+                                    queue,
+                                    &wgpu::TextureDescriptor {
+                                        label: Some("model texture"),
+                                        size: wgpu::Extent3d { width: tex.width, height: tex.height, depth_or_array_layers: 1 },
+                                        mip_level_count: 1,
+                                        sample_count: 1,
+                                        dimension: wgpu::TextureDimension::D2,
+                                        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                                        view_formats: &[],
+                                    },
+                                    wgpu::util::TextureDataOrder::LayerMajor,
+                                    &tex.rgba,
+                                );
+                                let view = texture.create_view(&Default::default());
+                                let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                    label: Some("model texture"),
+                                    layout: &self.texture_layout,
+                                    entries: &[
+                                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.repeat_sampler) },
+                                    ],
+                                });
+                                (mesh, p.color, Some(bind))
+                            }
+                            None => {
+                                let vertices: Vec<Vertex> = p.positions.iter().zip(&p.normals).map(|(pos, n)| Vertex { pos: *pos, normal: *n }).collect();
+                                (upload_mesh(device, &(vertices, p.indices.clone())), p.color, None)
+                            }
                         })
                         .collect()
                 });
@@ -1020,7 +1162,7 @@ impl WorldRenderer {
         paths.dedup();
         for path in paths {
             let Some(Some(parts)) = self.models.get(path) else { continue };
-            for (i, (_, color)) in parts.iter().enumerate() {
+            for (i, (_, color, _)) in parts.iter().enumerate() {
                 let mut count = 0;
                 for (_, inst) in model_objects.iter().filter(|(p, _)| p == path) {
                     let mut inst = *inst;
@@ -1163,7 +1305,18 @@ impl WorldRenderer {
         }
         for (path, part, count) in &model_draws {
             let Some(Some(parts)) = self.models.get(path) else { continue };
-            let mesh = &parts[*part].0;
+            let (mesh, _, texture) = &parts[*part];
+            match texture {
+                Some(bind) => {
+                    pass.set_pipeline(&self.textured_pipeline);
+                    pass.set_bind_group(0, &bind_group, &[]);
+                    pass.set_bind_group(1, bind, &[]);
+                }
+                None => {
+                    pass.set_pipeline(&self.pipeline);
+                    pass.set_bind_group(0, &bind_group, &[]);
+                }
+            }
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
             pass.set_vertex_buffer(1, slot.instances.slice(..));
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);

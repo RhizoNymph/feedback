@@ -2087,6 +2087,31 @@ mod world_checks {
     }
 
     #[test]
+    fn a_gltf_model_is_drawn_with_its_texture() {
+        let project = std::env::temp_dir().join(format!("feedback-texmodel-project-{}", std::process::id()));
+        let file = crate::model::tests::write_textured_model(&std::env::temp_dir().join(format!("feedback-texmodel-src-{}", std::process::id())));
+        let rel = crate::model::import(&file, &project).unwrap();
+        let mut w = World::empty();
+        w.ambient = [0.6; 3];
+        w.background = [0.0; 3];
+        let cam = w.camera.unwrap();
+        w.object_mut(cam).unwrap().transform = crate::world::Transform { position: [0.0, 1.0, 4.0], ..Default::default() };
+        let mesh = crate::world::Mesh { model: Some(rel.to_string_lossy().into_owned()), ..crate::world::Mesh::new(crate::world::Shape::Box, [1.0, 1.0, 1.0]) };
+        w.add("cube", crate::world::Transform::default(), crate::world::Kind::Mesh(mesh));
+        let mut g = Graph { resolution: [320, 180], ..Default::default() };
+        let id = g.add_world_node("world", [0.0; 2], w.clone());
+        let views = HashMap::from([(ViewSlot::Background, ViewRequest { node: id, max_size: [320, 180], cover: false, eye: None })]);
+        let mut scene = scene_of(&g, views);
+        scene.project_dir = Some(project.as_path().into());
+        let (px, wd, h, _) = picture(scene, ViewSlot::Background, 20);
+        let left = at(&px, wd, h, w.eye().project(glam::Vec3::new(-0.25, 1.0, 0.5), wd as f32, h as f32).unwrap());
+        let right = at(&px, wd, h, w.eye().project(glam::Vec3::new(0.25, 1.0, 0.5), wd as f32, h as f32).unwrap());
+        assert!(left[1] > 80 && left[0] < 20 && left[2] < 20, "green on the left: {left:?}");
+        assert!(right[2] > 80 && right[0] < 20 && right[1] < 20, "blue on the right: {right:?}");
+        let _ = std::fs::remove_dir_all(&project);
+    }
+
+    #[test]
     fn smoke_glows_in_the_room_light_without_beams() {
         let lum = |p: [u8; 4]| p[0] as u32 + p[1] as u32 + p[2] as u32;
         let mut seen = Vec::new();
