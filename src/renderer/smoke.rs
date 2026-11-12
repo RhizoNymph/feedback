@@ -37,7 +37,7 @@ struct Sim {
     cell: vec4<f32>,
     // xyz: the grid's lowest corner; w: smoke kept per step.
     origin: vec4<f32>,
-    // x: emitters; y: rise (m/s).
+    // x: emitters; y: rise (m/s); z: swirl.
     counts: vec4<f32>,
     emit: array<Emit, 16>,
 };
@@ -99,6 +99,49 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     textureStore(dst, vec3<i32>(id), v);
+}
+"#;
+
+// Vorticity confinement: puts back the small whirls the coarse grid and advection smooth away,
+// pushing the air around wherever it already turns.
+const VORTICITY: &str = r#"
+@group(0) @binding(1) var vel: texture_3d<f32>;
+@group(0) @binding(2) var dst: texture_storage_3d<rgba16float, write>;
+
+fn u(c: vec3<i32>) -> vec3<f32> {
+    let d = vec3<i32>(sim.dims.xyz);
+    return textureLoad(vel, clamp(c, vec3<i32>(0), d - 1), 0).xyz;
+}
+
+fn curl(c: vec3<i32>) -> vec3<f32> {
+    let h = 2.0 * sim.cell.xyz;
+    let dx = (u(c + vec3(1, 0, 0)) - u(c - vec3(1, 0, 0))) / h.x;
+    let dy = (u(c + vec3(0, 1, 0)) - u(c - vec3(0, 1, 0))) / h.y;
+    let dz = (u(c + vec3(0, 0, 1)) - u(c - vec3(0, 0, 1))) / h.z;
+    return vec3<f32>(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x);
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (any(id >= sim.dims.xyz)) { return; }
+    let c = vec3<i32>(id);
+    let here = textureLoad(vel, c, 0);
+    let swirl = sim.counts.z;
+    if (swirl <= 0.0) {
+        textureStore(dst, c, here);
+        return;
+    }
+    let w = curl(c);
+    let h = 2.0 * sim.cell.xyz;
+    let g = vec3<f32>(
+        (length(curl(c + vec3(1, 0, 0))) - length(curl(c - vec3(1, 0, 0)))) / h.x,
+        (length(curl(c + vec3(0, 1, 0))) - length(curl(c - vec3(0, 1, 0)))) / h.y,
+        (length(curl(c + vec3(0, 0, 1))) - length(curl(c - vec3(0, 0, 1)))) / h.z,
+    );
+    let n = g / (length(g) + 1e-5);
+    let f = swirl * 8.0 * min(min(sim.cell.x, sim.cell.y), sim.cell.z) * cross(n, w);
+    let v = here.xyz + f * sim.cell.w;
+    textureStore(dst, c, vec4<f32>(v, here.w));
 }
 "#;
 
@@ -252,6 +295,7 @@ impl Smoke {
 /// The compute pipelines, shared by every world.
 pub struct Solver {
     advect: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
+    vorticity: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
     divergence: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
     jacobi: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
     project: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
@@ -316,6 +360,7 @@ impl Solver {
         };
         Self {
             advect: make("smoke advect", ADVECT, &[uniform(), tex(1, true), sampler_entry, storage(3, FIELD)]),
+            vorticity: make("smoke vorticity", VORTICITY, &[uniform(), tex(1, false), storage(2, FIELD)]),
             divergence: make("smoke divergence", DIVERGENCE, &[uniform(), tex(1, false), storage(2, SCALAR)]),
             jacobi: make("smoke pressure", JACOBI_SRC, &[uniform(), tex(1, false), tex(2, false), storage(3, SCALAR)]),
             project: make("smoke project", PROJECT, &[uniform(), tex(1, false), tex(2, false), storage(3, FIELD)]),
@@ -389,20 +434,23 @@ impl Solver {
         // 1. Advect and inject: a -> b.
         let g = bind(&self.advect.1, &[(1, view(&s.fields[a])), (2, wgpu::BindingResource::Sampler(&self.sampler)), (3, view(&s.fields[b]))]);
         run(&mut pass, &self.advect, &g);
-        // 2. Divergence of b.
-        let g = bind(&self.divergence.1, &[(1, view(&s.fields[b])), (2, view(&s.divergence))]);
+        // 2. Vorticity confinement: b -> a.
+        let g = bind(&self.vorticity.1, &[(1, view(&s.fields[b])), (2, view(&s.fields[a]))]);
+        run(&mut pass, &self.vorticity, &g);
+        // 3. Divergence of a.
+        let g = bind(&self.divergence.1, &[(1, view(&s.fields[a])), (2, view(&s.divergence))]);
         run(&mut pass, &self.divergence, &g);
-        // 3. Pressure, ping-ponging; ends in pressure[0] (an even count).
+        // 4. Pressure, ping-ponging; ends in pressure[0] (an even count).
         for i in 0..JACOBI {
             let (from, to) = (i % 2, 1 - i % 2);
             let g = bind(&self.jacobi.1, &[(1, view(&s.pressure[from])), (2, view(&s.divergence)), (3, view(&s.pressure[to]))]);
             run(&mut pass, &self.jacobi, &g);
         }
-        // 4. Project b -> a.
-        let g = bind(&self.project.1, &[(1, view(&s.fields[b])), (2, view(&s.pressure[JACOBI % 2])), (3, view(&s.fields[a]))]);
+        // 5. Project a -> b.
+        let g = bind(&self.project.1, &[(1, view(&s.fields[a])), (2, view(&s.pressure[JACOBI % 2])), (3, view(&s.fields[b]))]);
         run(&mut pass, &self.project, &g);
         drop(pass);
-        s.cur = a;
+        s.cur = b;
     }
 }
 
@@ -434,7 +482,7 @@ fn sim_uniforms(world: &World, (air, t): (Air, Transform)) -> SimU {
         dims: [DIMS[0], DIMS[1], DIMS[2], 0],
         cell: [cell.x, cell.y, cell.z, dt],
         origin: [min.x, min.y, min.z, keep],
-        counts: [n as f32, air.rise, 0.0, 0.0],
+        counts: [n as f32, air.rise, air.swirl.max(0.0), 0.0],
         emit,
     }
 }

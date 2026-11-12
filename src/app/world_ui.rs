@@ -51,6 +51,8 @@ pub(super) enum WField {
     EmitSize,
     /// How much the smoke glows in the room light.
     Glow,
+    /// How much the smoke curls.
+    Swirl,
     /// A light output's setting: 0 universe, 1 gamma, 2 limit, 3 delay (ms).
     Out(u32, usize),
     /// A strip's patch: its strip id (or universe offset), and its DDP start pixel (a head's DMX
@@ -355,8 +357,9 @@ impl FeedbackApp {
                 Some(Kind::Fixture(Fixture { patch: Some(p), .. })) => if field == WField::PatchStrip { p.strip as f32 } else { p.start as f32 },
                 _ => 0.0,
             },
-            WField::Lifetime | WField::Rise | WField::EmitSize | WField::Glow => match o.map(|o| &o.kind) {
+            WField::Lifetime | WField::Rise | WField::EmitSize | WField::Glow | WField::Swirl => match o.map(|o| &o.kind) {
                 Some(Kind::Air(a)) if field == WField::Glow => a.glow,
+                Some(Kind::Air(a)) if field == WField::Swirl => a.swirl,
                 Some(Kind::Air(a)) if field == WField::Lifetime => a.lifetime,
                 Some(Kind::Air(a)) if field == WField::Rise => a.rise,
                 Some(Kind::Emitter(e)) if field == WField::EmitSize => e.size,
@@ -413,6 +416,7 @@ impl FeedbackApp {
                     (WField::Lifetime, Kind::Air(a)) => a.lifetime = v.max(0.5),
                     (WField::Rise, Kind::Air(a)) => a.rise = v.clamp(-2.0, 2.0),
                     (WField::Glow, Kind::Air(a)) => a.glow = v.clamp(0.0, 1.0),
+                    (WField::Swirl, Kind::Air(a)) => a.swirl = v.clamp(0.0, 4.0),
                     (WField::EmitSize, Kind::Emitter(e)) => e.size = v.clamp(0.05, 5.0),
                     (WField::PatchStrip, Kind::Fixture(Fixture { patch: Some(p), .. })) => p.strip = v.round().clamp(0.0, 255.0) as u8,
                     (WField::PatchStart, Kind::Fixture(Fixture { patch: Some(p), .. })) => {
@@ -1197,7 +1201,7 @@ impl FeedbackApp {
                 d = d.child(self.fixture_rows(id, oid, f, &world, cx));
             }
             if matches!(o.kind, Kind::Air(_)) {
-                for (label, f) in [("width m", WField::AirSize(0)), ("height m", WField::AirSize(1)), ("depth m", WField::AirSize(2)), ("lifetime s", WField::Lifetime), ("rise m/s", WField::Rise), ("glow", WField::Glow)] {
+                for (label, f) in [("width m", WField::AirSize(0)), ("height m", WField::AirSize(1)), ("depth m", WField::AirSize(2)), ("lifetime s", WField::Lifetime), ("rise m/s", WField::Rise), ("glow", WField::Glow), ("swirl", WField::Swirl)] {
                     d = d.child(field(label.into(), Some(oid), f, None, cx));
                 }
             }

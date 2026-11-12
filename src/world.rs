@@ -126,15 +126,22 @@ pub struct Air {
     /// How much the smoke itself shows in the room's light (beyond the beams), 0..1.
     #[serde(default = "default_glow")]
     pub glow: f32,
+    /// How much the smoke curls (vorticity confinement), 0 smooth .. 2 very turbulent.
+    #[serde(default = "default_swirl")]
+    pub swirl: f32,
 }
 
 fn default_glow() -> f32 {
     0.3
 }
 
+fn default_swirl() -> f32 {
+    0.4
+}
+
 impl Default for Air {
     fn default() -> Self {
-        Self { lifetime: 30.0, rise: -0.05, glow: default_glow() }
+        Self { lifetime: 30.0, rise: -0.05, glow: default_glow(), swirl: default_swirl() }
     }
 }
 

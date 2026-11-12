@@ -2179,6 +2179,49 @@ mod world_checks {
     }
 
     #[test]
+    fn a_point_light_glows_in_the_haze() {
+        use crate::world::{Kind, Light, LightKind, Mesh, Shape, Transform};
+        let lum = |p: [u8; 4]| p[0] as u32 + p[1] as u32 + p[2] as u32;
+        let mut seen = Vec::new();
+        for haze in [0.6, 0.0] {
+            let mut g = Graph { resolution: [320, 180], ..Default::default() };
+            let mut w = beam_world(haze, 0.0);
+            // A dark wall behind, a light in front of it.
+            w.add("wall", Transform { position: [0.0, 2.5, -3.0], scale: [12.0, 8.0, 0.1], ..Default::default() }, Kind::Mesh(Mesh { color: [0.02; 3], ..Mesh::new(Shape::Box, [0.02; 3]) }));
+            w.add("bulb", Transform::at([0.0, 2.5, 0.0]), Kind::Light(Light { kind: LightKind::Point, color: [1.0; 3], intensity: 20.0, range: 10.0 }));
+            let id = g.add_world_node("world", [0.0; 2], w.clone());
+            let (px, wd, h) = render_world(&g, id);
+            // Just beside the light, where the wall is barely lit.
+            seen.push(lum(at(&px, wd, h, w.eye().project(glam::Vec3::new(0.4, 2.5, 0.0), wd as f32, h as f32).unwrap())));
+        }
+        assert!(seen[0] > seen[1] + 20, "the light's glow in the haze {} vs clear air {}", seen[0], seen[1]);
+    }
+
+    #[test]
+    fn swirl_changes_how_the_smoke_moves_and_keeps_it() {
+        let mut sums = Vec::new();
+        let mut shots = Vec::new();
+        for swirl in [0.0, 2.0] {
+            let mut g = Graph { resolution: [320, 180], ..Default::default() };
+            let mut w = beam_world(0.0, 1.0);
+            w.ambient = [0.2; 3];
+            let air = crate::world::Transform { position: [0.0, 2.5, 0.0], scale: [8.0, 5.0, 4.0], ..Default::default() };
+            w.add("air", air, crate::world::Kind::Air(crate::world::Air { swirl, glow: 1.0, ..Default::default() }));
+            let t = crate::world::Transform { position: [-2.0, 2.5, 0.0], rotation: [-90.0, 0.0, 0.0], ..Default::default() };
+            w.add("fog", t, crate::world::Kind::Emitter(crate::world::Emitter { output: 1.0, size: 0.5, ..crate::world::Emitter::new(crate::world::EmitterKind::Fog) }));
+            let id = g.add_world_node("world", [0.0; 2], w.clone());
+            let views = HashMap::from([(ViewSlot::Background, ViewRequest { node: id, max_size: [320, 180], cover: false, eye: None })]);
+            let (px, _, _, _) = picture(scene_of(&g, views), ViewSlot::Background, 120);
+            sums.push(px.iter().map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64).sum::<u64>());
+            shots.push(px);
+        }
+        assert!(sums[1] > sums[0] / 2, "the smoke is still there with swirl: {sums:?}");
+        // Where it is differs: pixel by pixel, not just in total.
+        let moved = shots[0].iter().zip(&shots[1]).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 6)).count();
+        assert!(moved > shots[0].len() / 200, "and it moved differently: {moved} pixels of {}", shots[0].len());
+    }
+
+    #[test]
     fn smoke_glows_in_the_room_light_without_beams() {
         let lum = |p: [u8; 4]| p[0] as u32 + p[1] as u32 + p[2] as u32;
         let mut seen = Vec::new();

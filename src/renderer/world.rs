@@ -245,6 +245,35 @@ fn shade(world: vec3<f32>, normal: vec3<f32>, albedo: vec3<f32>, roughness: f32,
     }
     return lit + albedo * emissive;
 }
+
+// Light the haze between the eye and `world` scatters toward the eye: from point lights (the
+// closed form of a point light's in-scatter along a ray in an even medium), suns (forward
+// scattering, toward them) and the room's ambient. Spots are left to their beams.
+fn airlight(world: vec3<f32>) -> vec3<f32> {
+    let haze = frame.ambient.w;
+    if (haze <= 0.0) { return vec3<f32>(0.0); }
+    let o = frame.eye.xyz;
+    let ray = world - o;
+    let len = length(ray);
+    let d = ray / max(len, 1e-4);
+    var sum = frame.ambient.rgb * len * 0.05;
+    for (var k = 0u; k < frame.counts.x; k = k + 1u) {
+        let l = frame.lights[k];
+        if (l.pos.w < 0.5) {
+            let b = dot(l.pos.xyz - o, d);
+            // Softened near the light like the surfaces' falloff (1 / (d^2 + 1)).
+            let h = sqrt(dot(l.pos.xyz - o - d * b, l.pos.xyz - o - d * b) + 1.0);
+            let s = (atan((len - b) / h) - atan(-b / h)) / h;
+            sum = sum + l.color.rgb * s * 0.003;
+        } else if (l.pos.w < 1.5) {
+            let g = 0.5;
+            let cos_t = dot(normalize(l.pos.xyz), d);
+            let phase = (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * cos_t, 1.5);
+            sum = sum + l.color.rgb * len * phase * 0.004;
+        }
+    }
+    return sum * haze;
+}
 "#;
 
 const SURFACE: &str = r#"
@@ -291,7 +320,7 @@ fn vs(v: VIn) -> VOut {
 
 @fragment
 fn fs(i: VOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(shade(i.world, i.normal, i.color.rgb, i.material.x, i.color.a), 1.0);
+    return vec4<f32>(shade(i.world, i.normal, i.color.rgb, i.material.x, i.color.a) + airlight(i.world), 1.0);
 }
 "#;
 
@@ -340,7 +369,7 @@ fn vs(v: TIn) -> TOut {
 @fragment
 fn fs(i: TOut) -> @location(0) vec4<f32> {
     let albedo = i.color.rgb * textureSample(base_tex, base_sampler, i.uv).rgb;
-    return vec4<f32>(shade(i.world, i.normal, albedo, i.material.x, i.color.a), 1.0);
+    return vec4<f32>(shade(i.world, i.normal, albedo, i.material.x, i.color.a) + airlight(i.world), 1.0);
 }
 "#;
 
