@@ -510,9 +510,11 @@ Decision: ADR-83 (proposed). Nothing is built or measured yet; the costs in it a
 A World node renders a 3D scene from its active camera into the graph like any other node, so
 everything downstream (effects, feedback, tracks, OUT, NDI, export) works on it unchanged.
 
-- Phase L1, LED output (needs no 3D, so it can come first): real LED strips mapped over a
-  node's picture and sent by Art-Net, sACN or DDP, with gamma, colour order, a brightness
-  limit and a delay per output. The same strips are later placed and drawn in the world.
+- Phase L1, LED output (needs no 3D; done when the user's boards are ready): real LED strips
+  mapped over a node's picture and sent as raw UDP to the user's SK9822 firmware (strip id,
+  then brightness and colour bytes per pixel), later Art-Net, sACN and DDP; gamma, colour
+  order, a brightness limit and a delay per output. The same strips are later placed and
+  drawn in the world.
 - Phase W1, world core: the data model, a mesh renderer for primitives, cameras, the World
   node, and an editor pane (fly/orbit, outliner, inspector).
 - Phase W2, camera paths: splines keyed on the beat timeline, key-from-view, the active

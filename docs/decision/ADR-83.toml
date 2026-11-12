@@ -14,7 +14,9 @@ What the app is today (read for this design):
 
 The user's answers to the first draft's open choices (2026-11-11):
 - **Real lights: yes.** The world must drive real fixtures, not only draw them. The first real target is six LED strips the user has built, once their control boards are finished.
-- **Headroom over realism.** By default the world leaves room for the rest of the graph."""
+- **Headroom over realism.** By default the world leaves room for the rest of the graph.
+- **The strips.** They're SK9822 LEDs (APA102-style: a 5-bit global brightness plus 8-bit R, G, B per pixel), 144 pixels per strip. The boards run the user's own firmware, which takes raw bytes over UDP: colour and brightness values, unpacked. With six strips, each packet needs to say which strip it's for.
+- **Order.** Start with the 3D world (W1). LED output (L1) is a day's work, and the boards will take the user a few days, so L1 comes when they're ready."""
 decision = """Proposed. Nothing here is built or measured; costs are estimates to be checked by the first phase.
 
 **1. Shape: a World node.**
@@ -44,7 +46,13 @@ decision = """Proposed. Nothing here is built or measured; costs are estimates t
 **2b. Output to real lights** (`src/lights/`).
 - **Universes**: the DMX model, 512 channels each. LED pixels span as many universes as they need.
 - **Sender**: a thread of its own sends the latest values at a fixed rate (44 per second for DMX-style fixtures, up to 60 for pixels), so a slow UI or render frame never stalls the lights.
-- **Protocols over the network**: Art-Net, sACN (E1.31) and DDP (the compact pixel protocol WLED boards speak). USB DMX interfaces and plain serial come later, once the user's boards say what they need.
+- **Protocols over the network.** The first one is the user's own: **raw UDP** for their SK9822 boards. Art-Net, sACN (E1.31) and DDP (WLED) follow; USB DMX interfaces and serial come later.
+- **Raw UDP, as proposed** (to be matched to the firmware when the boards are done):
+  - One datagram per strip per frame, to the board's address and port.
+  - The packet is a short header, then 4 bytes per pixel, unpacked: brightness (0..31, SK9822's 5-bit global level), then the colour bytes in the strip's order (B, G, R for SK9822 wiring, configurable).
+  - Header, 2 bytes: the strip id (0..255), then the number of pixels in this packet. Configurable down to the strip id alone, or nothing (one strip per board or port).
+  - For 144 pixels that's 578 bytes, one datagram well under any network's limit, at up to 60 a second.
+- **SK9822's brightness byte.** Instead of fixing it at 31, the sender can use it for high dynamic range: dim pixels get a low global level and full-range colour bytes, which keeps smooth fades at the bottom of the range (an APA102/SK9822 trick). Optional per output.
 - **Per output**: colour order, gamma, white balance, a brightness limit (a power cap for home-built strips), and a delay in milliseconds to line the lights up with the sound and the screen.
 - **Blackout**: one control that zeroes every output, and the sender zeroes them when the app closes.
 - **Input later**: Art-Net/sACN in, so a lighting console can play the drawn rig.
@@ -125,7 +133,7 @@ consequences = """- The renderer gains what it has never had: meshes, depth, com
 - Real lights are one frame (about 17 ms) plus the network behind the control values; the per-output delay is there to line everything up.
 - Sending to real lights can't be checked here without hardware: protocols are tested against a decoder, and the strips themselves are the user's to try.
 - Still open:
-  - what the strips' control boards speak (WLED/DDP, Art-Net, sACN, serial, something custom), which decides L1's first protocol
+  - the exact packet layout the firmware expects (the raw UDP format above is a proposal to adjust)
   - which model formats matter first (glTF assumed)"""
 overruled = false
 overrule_notes = ""
