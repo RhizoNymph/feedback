@@ -285,6 +285,9 @@ pub struct FeedbackApp {
     /// Installed VST3 plugins (filled in by a background scan).
     plugin_catalog: Vec<audio_nodes_ui::PluginEntry>,
     library_sections: library_ui::LibrarySections,
+    /// The library panel's search box, and what's in it.
+    library_search: Entity<InputState>,
+    library_search_text: String,
     plugins_scanning: bool,
     push2: crate::push2::Push2Display,
     /// The node the Push 2 display shows: the last one a MIDI control was turned for.
@@ -375,6 +378,21 @@ impl FeedbackApp {
         })
         .detach();
 
+        let library_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search the library…"));
+        cx.subscribe_in(&library_search, window, |this: &mut Self, input, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change => {
+                this.library_search_text = input.read(cx).value().to_string();
+                cx.notify();
+            }
+            // Enter adds the first result.
+            InputEvent::PressEnter { .. } => {
+                if let Some(hit) = this.library_hits().into_iter().next() {
+                    this.activate_hit(hit.action, window, cx);
+                }
+            }
+            _ => {}
+        })
+        .detach();
         let library = library::load(&project_dir);
         let settings = crate::settings::Settings::load();
         let audio = AudioEngine::new(settings.clone());
@@ -464,6 +482,8 @@ impl FeedbackApp {
             audio_settings: None,
             plugin_catalog: Vec::new(),
             library_sections,
+            library_search,
+            library_search_text: String::new(),
             plugins_scanning: false,
             push2: crate::push2::Push2Display::spawn(),
             push_focus: None,

@@ -323,6 +323,28 @@ For colour, **Color → HSV Adjust** shifts hue, saturation and value; **Color �
 maps brightness (or a channel, or hue) through four colour stops; **Generate → Gradient Ramp**
 draws a linear, radial, angular or diamond gradient through four stops.
 
+**Search:** the box at the top of the panel searches everything in it (modulators, scripts,
+devices, audio nodes, plugins and shader presets) by name, group and description. Every word
+you type has to match somewhere. Results replace the sections and show their full path, e.g.
+`FILTER › BLUR & SHARPEN › Blur`, with names that start with what you typed first. Click one to
+add it, or press Enter for the first. The × in the box clears it.
+
+**Groups:** within the shader categories, presets are grouped under small headings (Generate:
+Patterns, Noise, Fractals, Light; Video: Sources, Motion, Effects; Color: Adjust, Map, Reduce;
+Composite: Blend, Key & Mask; Transform: Geometry, Distort, Glitch; Filter: Blur & Sharpen,
+Edges, Lens & Screen; Feedback: Trails, Simulations).
+
+**Motion and glitch presets:**
+- **Video → Motion → Optical Flow ↻** measures where things in iChannel0 move (Lucas-Kanade on
+  a 5x5 patch, against its own last frame). Red and green are the motion, 0.5 = still (`SCALE`
+  sets how far a pixel per frame reads), and its outputs give the average speed and direction
+  for probes. Wire it into **Transform → Distort → Displace**'s iChannel1 to push a picture
+  along the motion, or into **Flow View** to see it as colour (hue = direction).
+- **Transform → Glitch → Pixel Sort ↻** sorts runs of pixels by brightness, 8 swap steps a frame
+  (`STEPS`), so the sort spreads as you watch. Pixels outside `LOW`..`HIGH` stay put and split
+  the runs. `VERTICAL` and `REVERSE` change the direction, and `REFRESH` restarts that share
+  of rows from the picture every frame (raise it for video).
+
 Every section of the panel (Modulators, Scripts, Devices, Audio Nodes, VST3 Plugins and each
 shader category) starts closed: click its header to open it. **▾ expand all** and **▸ collapse
 all** stay at the top while you scroll. Which sections are open is remembered per project

@@ -3,10 +3,10 @@
 > **Status (2026-11-04): every phase, the Later list, Phase 8 (fractal music), Phase 9
 > (script modulators), Phase 10 (live tweaking) and Phase 11 (devices and tracks) are cleared.** Each phase's final code is on its own branch
 > (`phase-1-transport-modulation` to `phase-11-devices`), and `main` holds all of it. What's left:
-> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-29, each
+> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-30, each
 >   with a `done` field).
 > - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-64).
-> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-80, each with an
+> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-81, each with an
 >   `overruled` field).
 > - **Performance (2026-10-31):** on the RTX 3050 Ti laptop, the heavy benchmark (38 nodes at
 >   1080p plus a 9-node audio chain) holds 60.00 fps over 95 s with a 2560×1440 output window
@@ -43,7 +43,7 @@ Three principles follow from that:
 - **Views:** background and pane views for any node.
 - **Controls bar:** slider, knob, toggle, button and XY pad uniforms, shared with all nodes or a
   chosen set.
-- **Node library:** 38 built-in presets plus a per-project `library/` folder ("→ Library").
+- **Node library:** built-in presets in grouped categories, with search, plus a per-project `library/` folder ("→ Library").
 - **Audio:** mic or file input, audio band controls, and an `iAudio` spectrum/waveform texture.
 - **Export v1:** an offline, deterministic render of one node to MP4 (via ffmpeg) or a PNG
   sequence, plus stills. See [Export v1 decisions](#export-v1-decisions) below.
@@ -501,6 +501,15 @@ crash on the visual side can't take Live down.
 - Phase 3, the app's sound in Live: an instrument version that runs the app's audio graph
   (synths, effects, plugins) inside Live, so it's recorded, frozen and bounced like any
   instrument. Needs the engine split into its own crate.
+
+### Library search, groups, optical flow and pixel sort
+
+Status (2026-11-11): **done** (branch `library-search`). Decision: ADR-81. To try: UA-30.
+
+- ~~Search~~: one box over the whole library panel; results show their full path.
+- ~~Groups~~: the shader categories split into subcategories with headings.
+- ~~Optical Flow, Flow View, Pixel Sort~~ presets (Displace was already there and reads Optical
+  Flow's output as is).
 
 ### Steps per feedback pass
 

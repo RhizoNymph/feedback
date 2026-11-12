@@ -12,6 +12,8 @@ pub const LIBRARY_DIR: &str = "library";
 #[derive(Clone)]
 pub struct Preset {
     pub category: String,
+    /// A group within the category ("Blur & Sharpen"), or empty.
+    pub subcategory: String,
     pub name: String,
     pub description: String,
     pub source: String,
@@ -55,11 +57,49 @@ pub fn builtin() -> Vec<Preset> {
         .iter()
         .map(|(category, name, source)| Preset {
             category: category.to_string(),
+            subcategory: subcategory(category, name).to_string(),
             name: name.to_string(),
             description: description_of(source),
             source: source.to_string(),
         })
         .collect()
+}
+
+/// The built-in presets' groups within their categories, in panel order.
+const SUBCATEGORIES: &[(&str, &str, &[&str])] = &[
+    ("Generate", "Patterns", &["Gradient", "Gradient Ramp", "Grid", "Rings", "Shapes"]),
+    ("Generate", "Noise", &["Noise FBM", "Voronoi"]),
+    ("Generate", "Fractals", &["Julia"]),
+    ("Generate", "Light", &["Laser"]),
+    ("Video", "Sources", &["Camera", "Video File", "Image", "NDI In", "Spout In"]),
+    ("Video", "Motion", &["Motion", "Optical Flow", "Flow View"]),
+    ("Video", "Effects", &["Chroma Key", "Slit Scan"]),
+    ("Color", "Adjust", &["HSV Adjust", "Levels", "Invert"]),
+    ("Color", "Map", &["Color Ramp", "Gradient Map"]),
+    ("Color", "Reduce", &["Posterize", "Threshold"]),
+    ("Composite", "Blend", &["Mix", "Blend Modes", "Masked Blend"]),
+    ("Composite", "Key & Mask", &["Luma Key", "Mask"]),
+    ("Transform", "Geometry", &["Transform", "Mirror", "Kaleidoscope", "Polar"]),
+    ("Transform", "Distort", &["Displace", "Wave Distort"]),
+    ("Transform", "Glitch", &["Pixelate", "Pixel Sort"]),
+    ("Filter", "Blur & Sharpen", &["Blur", "Sharpen", "Glow"]),
+    ("Filter", "Edges", &["Edge Detect"]),
+    ("Filter", "Lens & Screen", &["Chromatic Aberration", "CRT"]),
+    ("Feedback", "Trails", &["Trails", "Zoom Tunnel", "Smear"]),
+    ("Feedback", "Simulations", &["Reaction Diffusion", "Game of Life"]),
+];
+
+/// The group a built-in preset is in within its category ("" for none).
+pub fn subcategory(category: &str, name: &str) -> &'static str {
+    SUBCATEGORIES.iter().find(|(c, _, names)| *c == category && names.contains(&name)).map_or("", |(_, s, _)| s)
+}
+
+/// The order of a category's groups in the panel (ungrouped presets come first).
+pub fn subcategory_rank(category: &str, sub: &str) -> usize {
+    if sub.is_empty() {
+        return 0;
+    }
+    SUBCATEGORIES.iter().filter(|(c, _, _)| *c == category).position(|(_, s, _)| *s == sub).map_or(usize::MAX, |i| i + 1)
 }
 
 /// Built-ins followed by the project's own saved presets.
@@ -74,6 +114,7 @@ pub fn load(project_dir: &Path) -> Vec<Preset> {
             let source = std::fs::read_to_string(e.path()).ok()?;
             Some(Preset {
                 category: "Project".into(),
+                subcategory: String::new(),
                 name: e.path().file_stem()?.to_string_lossy().into_owned(),
                 description: description_of(&source),
                 source,
@@ -783,6 +824,65 @@ void mainOutputs(out vec4 values) {
     values = clamp(sum / 72.0 * 3.0, 0.0, 1.0);
 }
 "#),
+    ("Video", "Optical Flow", r#"// Where things in iChannel0 are moving (Lucas-Kanade): red/green = motion, for Displace.
+// @self 1
+// Wire a camera or video into iChannel0; iChannel1 is this node's last frame (its alpha keeps
+// last frame's brightness). Red/green are the motion, 0.5 = still, scaled by SCALE: feed this
+// into Displace's iChannel1 to push a picture along the motion, or into Flow View to see it.
+// outputs: speed, x, y (0.5 = still)
+const float SPACING = 2.0;  // pixels between the 5x5 samples each pixel looks at (bigger: faster motion, coarser)
+const float SCALE = 0.02;   // output per pixel per frame of motion (0.02: 25 px/frame fills the range)
+const float SMOOTH = 0.5;   // 0 raw, 0.9 very steady over time
+const float FLOOR = 0.0005; // motion in flat areas is ignored below this much texture
+float lum(vec2 uv) { return dot(texture(iChannel0, uv).rgb, vec3(0.299, 0.587, 0.114)); }
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 px = 1.0 / iResolution.xy;
+    vec2 uv = fragCoord * px;
+    vec2 dx = vec2(SPACING * px.x, 0.0), dy = vec2(0.0, SPACING * px.y);
+    // Least squares over the patch: [sum IxIx sum IxIy; sum IxIy sum IyIy] v = -[sum IxIt; sum IyIt].
+    float xx = 0.0, xy = 0.0, yy = 0.0, xt = 0.0, yt = 0.0;
+    for (int j = -2; j <= 2; j++) {
+        for (int i = -2; i <= 2; i++) {
+            vec2 q = uv + vec2(float(i)) * dx + vec2(float(j)) * dy;
+            float ix = (lum(q + dx) - lum(q - dx)) * 0.5;
+            float iy = (lum(q + dy) - lum(q - dy)) * 0.5;
+            float it = lum(q) - texture(iChannel1, q).a;
+            xx += ix * ix; xy += ix * iy; yy += iy * iy;
+            xt += ix * it; yt += iy * it;
+        }
+    }
+    float det = xx * yy - xy * xy;
+    vec2 v = vec2(0.0);
+    if (det > FLOOR * FLOOR) {
+        // In samples per frame; times SPACING for pixels.
+        v = -vec2(yy * xt - xy * yt, xx * yt - xy * xt) / det * SPACING;
+    }
+    vec2 flow = clamp(0.5 + v * SCALE, 0.0, 1.0);
+    flow = mix(flow, texture(iChannel1, uv).rg, iFrame < 2 ? 0.0 : SMOOTH);
+    fragColor = vec4(flow, 0.5, lum(uv));
+}
+// The average motion over the frame, for probes.
+void mainOutputs(out vec4 values) {
+    vec2 sum = vec2(0.0);
+    for (int y = 0; y < 8; y++) {
+        for (int x = 0; x < 8; x++) {
+            sum += texture(iChannel1, (vec2(x, y) + 0.5) / 8.0).rg - 0.5;
+        }
+    }
+    vec2 m = sum / 64.0;
+    values = vec4(clamp(length(m) * 8.0, 0.0, 1.0), clamp(m * 4.0 + 0.5, 0.0, 1.0), 0.0);
+}
+"#),
+    ("Video", "Flow View", r#"// Shows Optical Flow's motion as colour: the hue is the direction, the brightness the speed.
+// Wire Optical Flow into iChannel0.
+const float GAIN = 6.0;
+vec3 hue(float h) { return clamp(abs(mod(h * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0); }
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 f = texture(iChannel0, fragCoord / iResolution.xy).rg - 0.5;
+    float speed = clamp(length(f) * GAIN, 0.0, 1.0);
+    fragColor = vec4(hue(atan(f.y, f.x) / 6.2831853 + 0.5) * speed, 1.0);
+}
+"#),
     ("Video", "Slit Scan", r#"// Time smear: each frame slides the picture along and paints a fresh slit of iChannel0 at the edge.
 // @self 1
 const float SPEED = 2.0;      // pixels per frame
@@ -992,6 +1092,52 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     fragColor = vec4(texture(iChannel0, uv).rgb, 1.0);
 }
 "#),
+    ("Transform", "Pixel Sort", r#"// Sorts runs of iChannel0's pixels by brightness, a few swaps a frame, so the sort grows.
+// @self 1
+// iChannel1 is this node's last frame. Pixels darker than LOW or brighter than HIGH stay put
+// and split the rows into runs; the rest slide past each other until each run is in order.
+// REFRESH starts that share of rows over from the picture each frame (raise it for video).
+const float LOW = 0.25;
+const float HIGH = 1.0;
+const float VERTICAL = 0.0; // 1 sorts columns instead of rows
+const float REVERSE = 0.0;  // 1 puts bright first
+const float REFRESH = 0.01;
+#define STEPS 8             // swap steps per frame (the reach of each pixel's look around)
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float bright(vec4 c) { return dot(c.rgb, vec3(0.299, 0.587, 0.114)); }
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 axis = VERTICAL > 0.5 ? vec2(0.0, 1.0) : vec2(1.0, 0.0);
+    float pos = floor(dot(fragCoord, axis));
+    float len = dot(iResolution.xy, axis);
+    float line = floor(dot(fragCoord, axis.yx));
+    bool fresh = iFrame < 2 || hash(vec2(line, float(iFrame))) < REFRESH;
+    // Odd-even transposition sort: after STEPS steps a pixel depends only on the STEPS pixels
+    // either side, so each pixel runs those steps on its own neighbourhood.
+    vec4 c[2 * STEPS + 1];
+    float k[2 * STEPS + 1];
+    bool on[2 * STEPS + 1];
+    for (int j = 0; j <= 2 * STEPS; j++) {
+        float at = pos + float(j - STEPS);
+        vec2 uv = (fragCoord + axis * float(j - STEPS)) / iResolution.xy;
+        bool inside = at >= 0.0 && at < len;
+        c[j] = inside ? (fresh ? texture(iChannel0, uv) : texture(iChannel1, uv)) : vec4(0.0);
+        k[j] = bright(c[j]);
+        on[j] = inside && k[j] >= LOW && k[j] <= HIGH;
+    }
+    for (int s = 0; s < STEPS; s++) {
+        float phase = float(iFrame * STEPS + s);
+        for (int j = 0; j < 2 * STEPS; j++) {
+            float at = pos + float(j - STEPS);
+            if (mod(at + phase, 2.0) != 0.0 || !on[j] || !on[j + 1]) continue;
+            if ((k[j] > k[j + 1]) != (REVERSE > 0.5)) {
+                vec4 tc = c[j]; c[j] = c[j + 1]; c[j + 1] = tc;
+                float tk = k[j]; k[j] = k[j + 1]; k[j + 1] = tk;
+            }
+        }
+    }
+    fragColor = vec4(c[STEPS].rgb, 1.0);
+}
+"#),
     ("Transform", "Wave Distort", r#"// Sine-wave ripples through iChannel0.
 const float AMOUNT = 0.02;
 const float FREQ = 12.0;
@@ -1009,7 +1155,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     fragColor = vec4(texture(iChannel0, vec2(a, fract(r - iTime * 0.1))).rgb, 1.0);
 }
 "#),
-    ("Transform", "Displace", r#"// Pushes iChannel0 around using iChannel1's red/green as a vector field.
+    ("Transform", "Displace", r#"// Pushes iChannel0 around using iChannel1's red/green as a vector field (Optical Flow's too).
 const float AMOUNT = 0.05;
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     vec2 uv = fragCoord / iResolution.xy;
@@ -1311,6 +1457,19 @@ mod tests {
         for preset in super::builtin() {
             if let Err(e) = crate::shaders::compile(&preset.source, &[]) {
                 panic!("{} failed:\n{e}", preset.name);
+            }
+        }
+    }
+
+    #[test]
+    fn every_preset_in_a_grouped_category_has_a_group() {
+        for p in super::builtin() {
+            let grouped = super::SUBCATEGORIES.iter().any(|(c, _, _)| *c == p.category);
+            assert!(!grouped || !p.subcategory.is_empty(), "{} / {} has no group", p.category, p.name);
+        }
+        for (c, s, names) in super::SUBCATEGORIES {
+            for n in *names {
+                assert!(super::builtin().iter().any(|p| p.category == *c && p.name == *n), "{c} / {s} / {n} isn't a preset");
             }
         }
     }

@@ -1509,6 +1509,107 @@ fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
 "#;
 
 #[cfg(test)]
+mod preset_checks {
+    use super::*;
+    use crate::graph::Graph;
+
+    fn preset(name: &str) -> String {
+        crate::library::builtin().into_iter().find(|p| p.name == name).unwrap().source
+    }
+
+    /// Renders `source` fed into preset `name` (wired into itself if it asks) for `frames`
+    /// frames and returns its last picture as RGBA bytes, `w` by `h`.
+    fn run(source: &str, name: &str, frames: usize) -> (Vec<[u8; 4]>, usize, usize) {
+        let mut g = Graph { resolution: [256, 144], ..Default::default() };
+        let src = g.add_node("src", [0.0, 0.0], source);
+        let fx = g.add_node("fx", [0.0, 0.0], &preset(name));
+        g.connect(src, fx, 0);
+        g.connect(fx, fx, 1);
+        let scene = Scene {
+            nodes: g.nodes.iter().map(|n| NodeDesc { id: n.id, source: n.source.clone(), rev: 1, inputs: n.inputs, params: Arc::from([]) }).collect(),
+            order: g.render_order(),
+            resolution: g.resolution,
+            preview_width: 8,
+            views: HashMap::from([(ViewSlot::Background, ViewRequest { node: fx, max_size: [256, 144], cover: false })]),
+            transport: TransportState { playing: true, ..Default::default() },
+            ..Default::default()
+        };
+        let handle = spawn(scene);
+        let mut last = None;
+        for _ in 0..frames {
+            let f = handle.frames.recv().unwrap();
+            if let Some(img) = f.views.get(&ViewSlot::Background) {
+                last = Some(img.clone());
+            }
+        }
+        let img = last.expect("a background picture");
+        let size = img.size(0);
+        let (w, h) = (size.width.0 as usize, size.height.0 as usize);
+        let bytes = img.as_bytes(0).unwrap();
+        // BGRA in.
+        let px = bytes.chunks(4).map(|c| [c[2], c[1], c[0], c[3]]).collect();
+        (px, w, h)
+    }
+
+    /// A soft blob (good texture for flow) moving `vx`, `vy` pixels per frame.
+    fn moving_blob(vx: f32, vy: f32) -> String {
+        format!(
+            "void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
+                vec2 c = vec2(100.0, 72.0) + vec2({vx:.1}, {vy:.1}) * float(iFrame);
+                vec2 d = fragCoord - c;
+                float v = exp(-dot(d, d) / (2.0 * 14.0 * 14.0));
+                fragColor = vec4(vec3(v), 1.0);
+            }}"
+        )
+    }
+
+    /// The average red and green of Optical Flow's output (minus 0.5) where it sees motion.
+    fn flow_near_blob(vx: f32, vy: f32) -> (f32, f32) {
+        let (px, _, _) = run(&moving_blob(vx, vy), "Optical Flow", 30);
+        let (mut r, mut g, mut n) = (0.0, 0.0, 0.0);
+        for p in &px {
+            let (pr, pg) = (p[0] as f32 / 255.0 - 0.5, p[1] as f32 / 255.0 - 0.5);
+            if pr.abs() + pg.abs() > 0.01 {
+                r += pr;
+                g += pg;
+                n += 1.0;
+            }
+        }
+        assert!(n > 50.0, "saw motion ({n} pixels)");
+        (r / n, g / n)
+    }
+
+    #[test]
+    fn optical_flow_points_where_the_picture_moves() {
+        let (rx, gx) = flow_near_blob(1.5, 0.0);
+        println!("moving right: r {rx:.3} g {gx:.3}");
+        // 1.5 px/frame at SCALE 0.02 is 0.03.
+        assert!((rx - 0.03).abs() < 0.008 && gx.abs() < 0.005, "right: r {rx} g {gx}");
+        let (ry, gy) = flow_near_blob(0.0, -1.5);
+        println!("moving down: r {ry:.3} g {gy:.3}");
+        assert!((gy + 0.03).abs() < 0.008 && ry.abs() < 0.005, "down: r {ry} g {gy}");
+    }
+
+    #[test]
+    fn pixel_sort_puts_runs_in_order() {
+        // Bright and dark stripes in a mid-grey band: sorted, each row's band should go dark
+        // to bright left to right.
+        let src = "void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+            float v = 0.3 + 0.6 * fract(sin(floor(fragCoord.x) * 12.9898) * 43758.5453);
+            fragColor = vec4(vec3(v), 1.0);
+        }";
+        let (px, w, h) = run(src, "Pixel Sort", 90);
+        let y = h / 2;
+        let row: Vec<u8> = (0..w).map(|x| px[y * w + x][0]).collect();
+        let descents = row.windows(2).filter(|p| p[1] + 2 < p[0]).count();
+        assert!(row[w - 1] > row[0] + 60, "dark to bright, not flat: {} .. {}", row[0], row[w - 1]);
+        println!("descents in the middle row: {descents} of {}", w - 1);
+        // 90 frames x 8 steps sorts a 256-pixel row completely.
+        assert!(descents < 5, "row not sorted: {row:?}");
+    }
+}
+
+#[cfg(test)]
 mod bench {
     use super::*;
     use crate::graph::Graph;

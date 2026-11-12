@@ -1,0 +1,15 @@
+id = 30
+title = "Try the library search, and Optical Flow into Displace on a camera"
+phase = "13"
+blocking = false
+why = """The panel, groups and new presets were checked in the app on generated pictures (I don't look at camera images), and the flow and sort by GPU tests. Typing into the search box couldn't be driven from here."""
+steps = [
+  "Type `blur` in the library's search box: Blur should come first as FILTER › BLUR & SHARPEN › Blur, then Glow (same group). Enter adds the first; × clears.",
+  "Select your camera node, add Video → Motion → Optical Flow, then Flow View after it: moving should show as colour by direction.",
+  "Add Transform → Distort → Displace with the camera in iChannel0 and Optical Flow in iChannel1: the picture should smear along your movement. Raise its AMOUNT for more.",
+  "Add Transform → Glitch → Pixel Sort after a picture: rows should sort into streaks over a few seconds. Try LOW 0.4, VERTICAL 1, and REFRESH 0.1 on video.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

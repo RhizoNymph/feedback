@@ -1,0 +1,44 @@
+id = 81
+title = "Library search with full paths, preset subcategories, and Optical Flow, Flow View and Pixel Sort presets"
+status = "accepted"
+date = "2026-11-11"
+phase = "13"
+context = """The user asked for optical flow, displace and pixel sort nodes, subcategories in the library, and a search bar at the top of the library that shows the full path to each result. Displace already existed (Transform). The library had flat categories of up to 9 presets, all starting closed."""
+decision = """**Search.**
+- A search box sits at the top of the panel, above expand/collapse. While it has text, the sections give way to a list of results across everything in the panel: modulators, scripts, devices, audio nodes, VST3/CLAP plugins and shader presets.
+- Each result shows its full path (`FILTER › BLUR & SHARPEN ›` then the name) and its description.
+- Matching: every word must appear in the path or the description, case-insensitive. Names starting with the first word come first, then names containing a word, then the rest, in panel order within each, up to 80 results.
+- Clicking a result adds it just as clicking it in its section would. Enter adds the first, highlighted. The box's × clears it.
+
+**Subcategories.**
+- `Preset::subcategory`, from a table in `library.rs`, groups the built-ins within their categories. A test makes sure every preset in a grouped category has a group and every name in the table is a preset.
+- Each group has a small heading; groups show in table order, presets in their usual order within them.
+- The sections themselves still open and close as before. Groups have no toggles of their own, since every category has at most four.
+
+**Optical Flow** (Video → Motion, ↻).
+- Lucas-Kanade on a 5x5 patch spaced 2 pixels apart, against the brightness of the input's last frame. The node keeps that brightness in its own alpha, as Motion does.
+- Out comes red/green = motion with 0.5 = still, scaled so that 25 px/frame fills the range: the vector-field format Displace already reads.
+- It's smoothed over time (`SMOOTH`), with a floor for flat areas. Its outputs (probes) are the average speed and direction.
+
+**Flow View** (Video → Motion) shows it as colour, with hue for the direction and brightness for the speed.
+
+**Pixel Sort** (Transform → Glitch, ↻).
+- An odd-even transposition sort on its own last frame. After k steps a pixel depends only on the k pixels either side, so each pixel runs 8 steps (`STEPS`) on its 17-pixel neighbourhood per frame. That makes the sort 8 times faster than one swap a frame, and still exact.
+- Pixels outside LOW..HIGH brightness split the runs. It sorts rows or columns, either way round.
+- `REFRESH` restarts a random share of rows from the input each frame, so it keeps up with video.
+
+**Checked:**
+- GPU tests:
+  - Optical Flow on a soft blob moving 1.5 px/frame right reads 0.028 against the expected 0.030, with no sideways component; moving down, the same in green.
+  - Pixel Sort on random columns sorts a 256-pixel row completely in 90 frames (no descents) and runs dark to bright.
+- A test of the search ranking.
+- In the app: the panel with its search box and group headings; Optical Flow and Flow View following moving blobs; Pixel Sort streaking a picture. 60 fps with 2.6 ms of render work for flow, view, displace and sort together at 960x540."""
+alternatives = """- **A full sort per frame.** It needs either many passes or a rank computed over the whole run for every pixel, which is O(n) texture reads per pixel. The windowed odd-even steps are exact for their reach, cheap, and give the familiar growing-sort look.
+- **Optical flow with image pyramids** (coarse to fine) would catch faster motion, but needs a chain of nodes or multi-pass rendering. `SPACING` trades reach for detail in one node.
+- **Collapsible subcategories.** Every category has four groups or fewer, so headings are enough; search covers finding things.
+- **Fuzzy matching.** Word-contains matching is predictable and shows exactly why something matched."""
+consequences = """- Pixel Sort runs on its last frame, so a new input picture is sorted gradually, row by row as `REFRESH` restarts rows.
+- Optical Flow follows motion of up to about 2 x SPACING pixels a frame; faster motion reads low.
+- Project presets (`library/`) have no group; they stay under Project."""
+overruled = false
+overrule_notes = ""

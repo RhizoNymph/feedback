@@ -3,11 +3,53 @@
 use crate::library::Kind;
 use crate::modulation::ModKind;
 
+use gpui_kit::component::input::Input;
+
 use super::modulators_ui::chip;
 use super::rename_ui::RenameTarget;
 use super::*;
 
 const LIBRARY_W: f32 = 230.0;
+
+/// Something the search found, with the full path to it in the panel.
+pub(super) struct Hit {
+    pub path: Vec<String>,
+    pub description: String,
+    pub action: HitAction,
+    /// Lower sorts first: 0 the name starts with the search, 1 the name has it, 2 elsewhere.
+    rank: u8,
+}
+
+#[derive(Clone)]
+pub(super) enum HitAction {
+    Modulator(usize),
+    Script(usize),
+    Device(usize),
+    Audio(crate::engine::NodeKind),
+    Plugin(usize),
+    Preset(usize),
+}
+
+/// How well an item matches the search `words` (lowercase), or `None`: every word must be in
+/// its path or description. 0 the name starts with the first word, 1 the name has one of
+/// them, 2 only the rest does.
+fn match_rank(path: &[String], description: &str, words: &[&str]) -> Option<u8> {
+    let hay = format!("{} {}", path.join(" "), description).to_lowercase();
+    if words.is_empty() || !words.iter().all(|w| hay.contains(w)) {
+        return None;
+    }
+    let name = path.last().map(|n| n.to_lowercase()).unwrap_or_default();
+    Some(if name.starts_with(words[0]) {
+        0
+    } else if words.iter().any(|w| name.contains(w)) {
+        1
+    } else {
+        2
+    })
+}
+
+/// Results shown at most, best first.
+const MAX_HITS: usize = 80;
 
 /// One of your scripts or devices in the user library.
 #[derive(Clone, PartialEq, Debug)]
@@ -127,6 +169,105 @@ impl FeedbackApp {
         self.select(Some(id), window, cx);
         self.push_scene();
         cx.notify();
+    }
+
+    /// Everything in the panel matching the search box: every word must appear in the item's
+    /// path or description. Empty when the box is.
+    pub(super) fn library_hits(&self) -> Vec<Hit> {
+        let query = self.library_search_text.to_lowercase();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        if words.is_empty() {
+            return Vec::new();
+        }
+        let mut hits = Vec::new();
+        let mut consider = |path: Vec<String>, description: String, action: HitAction| {
+            if let Some(rank) = match_rank(&path, &description, &words) {
+                hits.push(Hit { path, description, action, rank });
+            }
+        };
+        for (i, d) in MOD_DESCRIPTIONS.iter().enumerate() {
+            consider(vec!["Modulators".into(), ModKind::NAMES[i].into()], d.to_string(), HitAction::Modulator(i));
+        }
+        for (i, s) in self.script_library.iter().enumerate() {
+            consider(vec!["Scripts".into(), s.name.clone()], s.description.clone(), HitAction::Script(i));
+        }
+        for (i, d) in self.device_library.iter().enumerate() {
+            consider(vec!["Devices".into(), d.name.clone()], d.controls.join(" · "), HitAction::Device(i));
+        }
+        for kind in crate::engine::NodeKind::ALL {
+            consider(vec!["Audio Nodes".into(), kind.label().into()], kind.description().into(), HitAction::Audio(kind));
+        }
+        for (i, p) in self.plugin_catalog.iter().enumerate() {
+            let what = if p.instrument { "instrument" } else { "effect" };
+            consider(vec!["VST3 Plugins".into(), p.name.clone()], format!("{what} {}", p.vendor), HitAction::Plugin(i));
+        }
+        for (i, p) in self.library.iter().enumerate() {
+            let mut path = vec![p.category.clone()];
+            if !p.subcategory.is_empty() {
+                path.push(p.subcategory.clone());
+            }
+            path.push(p.name.clone());
+            consider(path, p.description.clone(), HitAction::Preset(i));
+        }
+        // Stable: within a rank, panel order.
+        hits.sort_by_key(|h| h.rank);
+        hits.truncate(MAX_HITS);
+        hits
+    }
+
+    /// Adds what a search result points at, as clicking it in its section would.
+    pub(super) fn activate_hit(&mut self, action: HitAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            HitAction::Modulator(i) => self.add_modulator(i, cx),
+            HitAction::Script(i) => self.add_script_preset(i, window, cx),
+            HitAction::Device(i) => {
+                if let Some(d) = self.device_library.get(i).cloned() {
+                    self.load_device(d, cx);
+                }
+            }
+            HitAction::Audio(kind) => self.add_audio_node(kind, cx),
+            HitAction::Plugin(i) => {
+                if let Some(p) = self.plugin_catalog.get(i).cloned() {
+                    self.add_plugin(p, cx);
+                }
+            }
+            HitAction::Preset(i) => self.add_preset(i, window, cx),
+        }
+    }
+
+    /// The search results in place of the sections: each with its full path, the name last.
+    fn render_hits(&self, hits: Vec<Hit>, cx: &mut Context<Self>) -> AnyElement {
+        if hits.is_empty() {
+            return div().px_3().py_2().text_xs().text_color(rgb(colors::MUTED)).child("Nothing matches.").into_any_element();
+        }
+        div()
+            .children(hits.into_iter().enumerate().map(|(n, hit)| {
+                let (name, trail) = hit.path.split_last().map(|(n, t)| (n.clone(), t.to_vec())).unwrap_or_default();
+                let action = hit.action.clone();
+                div()
+                    .id(("hit", n))
+                    .mx_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(colors::NODE)))
+                    .when(n == 0, |d| d.bg(rgb(colors::NODE)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(3.))
+                            .text_xs()
+                            .text_color(rgb(colors::MUTED))
+                            .children(trail.into_iter().map(|t| div().child(format!("{} ›", t.to_uppercase()))))
+                            .child(div().text_sm().text_color(rgb(colors::TEXT)).child(name)),
+                    )
+                    .child(div().text_xs().text_color(rgb(colors::MUTED)).child(hit.description))
+                    .on_click(cx.listener(move |this, _, window, cx| this.activate_hit(action.clone(), window, cx)))
+            }))
+            .into_any_element()
     }
 
     /// Looks for installed plugins again, off the UI thread (at startup and from the VST3
@@ -283,7 +424,7 @@ impl FeedbackApp {
         cx.notify();
     }
 
-    pub(super) fn render_library(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_library(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut categories: Vec<&str> = Vec::new();
         for p in &self.library {
             if !categories.contains(&p.category.as_str()) {
@@ -291,6 +432,8 @@ impl FeedbackApp {
             }
         }
         let open = |name: &str| self.library_sections.is_open(name);
+        let hits = self.library_hits();
+        let searching = !self.library_search_text.trim().is_empty();
         let names = self.library_section_names();
         let all_open = names.iter().all(|n| open(n));
         let none_open = names.iter().all(|n| !open(n));
@@ -306,7 +449,12 @@ impl FeedbackApp {
             .gap_1()
             .border_b_1()
             .border_color(rgb(colors::BORDER))
-            .child(div().text_xs().text_color(rgb(colors::MUTED)).child("Click to add. The selected node feeds iChannel0."))
+            .child(Input::new(&self.library_search).small().cleanable(true))
+            .child(div().text_xs().text_color(rgb(colors::MUTED)).child(if searching {
+                "Enter adds the first. The selected node feeds iChannel0."
+            } else {
+                "Click to add. The selected node feeds iChannel0."
+            }))
             .child(
                 div()
                     .flex()
@@ -326,6 +474,22 @@ impl FeedbackApp {
                         })),
                     ),
             );
+
+        if searching {
+            let list = div().id("library").flex_1().min_h_0().overflow_y_scroll().pb_4().pt_1().child(self.render_hits(hits, cx));
+            return div()
+                .w(px(LIBRARY_W))
+                .flex_shrink_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .bg(rgb(colors::PANEL))
+                .border_r_1()
+                .border_color(rgb(colors::BORDER))
+                .child(top)
+                .child(list)
+                .into_any_element();
+        }
 
         let list = div()
             .id("library")
@@ -481,16 +645,31 @@ impl FeedbackApp {
                 }))
             })
             .children(categories.into_iter().map(|category| {
+                let mut members: Vec<(usize, &library::Preset)> =
+                    self.library.iter().enumerate().filter(|(_, p)| p.category == category && open(category)).collect();
+                members.sort_by_key(|(i, p)| (library::subcategory_rank(category, &p.subcategory), *i));
                 div()
                     .child(self.library_header(category, colors::ACCENT, None, cx))
                     .children(
-                        self.library
+                        members
                             .iter()
                             .enumerate()
-                            .filter(|(_, p)| p.category == category && open(category))
-                            .map(|(i, p)| {
+                            .map(|(n, (i, p))| {
+                                let i = *i;
                                 let feedback = p.self_input().is_some();
+                                let first_of_group = !p.subcategory.is_empty()
+                                    && (n == 0 || members[n - 1].1.subcategory != p.subcategory);
                                 div()
+                                    .children(first_of_group.then(|| {
+                                        div()
+                                            .ml_4()
+                                            .mt_1()
+                                            .px_2()
+                                            .text_xs()
+                                            .text_color(rgb(colors::MUTED))
+                                            .child(p.subcategory.to_uppercase())
+                                    }))
+                                    .child(div()
                                     .id(("preset", i))
                                     .mx_1()
                                     .px_2()
@@ -523,7 +702,7 @@ impl FeedbackApp {
                                     )
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.add_preset(i, window, cx)
-                                    }))
+                                    })))
                             }),
                     )
             }));
@@ -539,12 +718,30 @@ impl FeedbackApp {
             .border_color(rgb(colors::BORDER))
             .child(top)
             .child(list)
+            .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::LibrarySections;
+
+    #[test]
+    fn search_matches_every_word_anywhere_in_the_path_and_ranks_names_first() {
+        let path = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let blur = path(&["Filter", "Blur & Sharpen", "Blur"]);
+        let glow = path(&["Filter", "Blur & Sharpen", "Glow"]);
+        let rank = |p: &Vec<String>, d: &str, q: &str| {
+            let q = q.to_lowercase();
+            super::match_rank(p, d, &q.split_whitespace().collect::<Vec<_>>())
+        };
+        assert_eq!(rank(&blur, "Gaussian-ish blur", "blur"), Some(0));
+        assert_eq!(rank(&glow, "soft bloom", "blur"), Some(2), "found through its group");
+        assert_eq!(rank(&glow, "soft bloom", "filter bloom"), Some(2));
+        assert_eq!(rank(&glow, "soft bloom", "Filter Glow"), Some(1));
+        assert_eq!(rank(&glow, "soft bloom", "glow edges"), None, "every word must match");
+        assert_eq!(rank(&glow, "soft bloom", "  "), None);
+    }
 
     #[test]
     fn sections_start_closed_and_are_remembered_per_project() {
