@@ -1,0 +1,55 @@
+id = 86
+title = "Stage light (W3): beam heads as spot lights and cone-marched shafts in haze, lasers as camera-facing ribbons, LED strips and screens fed by nodes, groups with spreads and a chase"
+status = "accepted"
+date = "2026-11-11"
+phase = "14"
+context = """W3 of ADR-83: beam lights, lasers and LED strips and screens on a stage, in haze, moved as groups; leaning toward headroom for the rest of the graph."""
+decision = """**Model** (`src/world.rs`).
+- `Kind::Fixture`: colour, dimmer and strobe, and a kind:
+  - **Beam**: zoom (the full angle) and softness
+  - **Laser**: pattern (fan, cone, sheet, wave), beams, spread and speed in turns per bar
+  - **Strip**: length, pixels, and colours (solid, gradient, or sampled along a line across a node)
+  - **Screen**: a source node
+- Fixtures face -Z like cameras, so yaw is pan and pitch is tilt.
+- `Kind::Group`: members, pan/tilt offsets with spreads (first member at -half, last at +half), a dimmer, a colour tint, and a chase (amount and phase: a cosine wave through the members). Groups are applied on the resolved copy each frame after bindings, so a group's numbers can themselves be controls.
+- `World::haze` (bindable as a world property, like the active camera). New bindable properties: zoom, strobe, speed, spread, pan/tilt spread, chase, chase phase, haze.
+- A World node's LED and screen sources are dependencies: they come before it in the render order, and are kept cooking whenever the world is (`upstream`).
+
+**Rendering** (`src/renderer/world.rs`, one 4x MSAA pass after an LED sampling pass).
+- **Surfaces**: beam fixtures are spot lights in the surface shader, with a smoothstep edge from their softness. Lights are now up to 32 (point, sun, spot).
+- **LED strips**: each pixel is a small emissive box, instanced with the meshes.
+  - A node-coloured strip's pixels read their colour from the **light texture**: one RGBA16F texel per LED pixel, filled before the pass by drawing each strip's texels with its node's picture sampled along its line.
+  - Sampling is on the GPU, with no readback, and L1 can read this texture back to send the real strips exactly what's drawn.
+- **Screens**: a textured rectangle per screen, unlit.
+- **Beams**: each visible beam draws a unit cone (laid along the beam by the vertex shader, 5% wide so the soft edge isn't clipped), front faces only, depth-tested but not written, added on.
+  - The fragment solves the ray against the cone's quadratic for the stretch inside it, clipped to the apex, the far end and this face, and marches it in 8 steps (the lean tier).
+  - Each step adds light spread over the beam's cross-section (so narrow beams are brighter), the soft edge, haze with drifting value noise, and Henyey-Greenstein forward scattering (g = 0.5), so beams brighten toward the camera.
+  - Beams end at the floor or 40 m.
+- **Lasers**: each beam of each pattern is a ribbon facing the camera, about two pixels wide whatever the distance, with a soft edge, added on. Brightness grows with haze. Patterns animate with the beat (speed in turns per bar), so export repeats them.
+- **Strobe**: a short flash at the start of each period, on the transport's seconds.
+- Fixtures with no haze show only their light on surfaces.
+
+**Editor.**
+- **ADD**: beam, wash, laser, LED strip, LED screen, group (a new group takes every beam head).
+- **Overlay**: heads with their aim, strips as lines, screens as outlines, and the selected group's members.
+- **Inspector**: properties as before; plus softness, laser pattern and beams, strip length, pixels and colour source (solid, gradient with an end colour, or from any shader node, with the line's ends), screen source, group members (click to toggle), and haze with ◇.
+- The stage starter gains a rig: a truss, six beam heads in a group with a 50° pan spread, a wash, two lasers over the audience, two LED strips along the stage front, and haze 0.35.
+
+**Checked:**
+- GPU tests:
+  - A beam is lit mid-air in haze (and much brighter than the air beside it) and absent with no haze.
+  - A strip sampling an all-red node draws red, not its own blue, and a laser draws its green line.
+  - A group fans three heads at -20, 0 and +20 degrees and its chase peaks on the first.
+- The earlier world tests (stage, editor view, bound control) still pass.
+- In the app: the rigged starter through Glow at 1280x720, 60.0 fps with 1.2 ms of render work. The beams, lasers and strips all show; the first look was overexposed and the beam scattering and laser brightness were lowered."""
+alternatives = """- **Froxel haze for beams.** Narrow beams and lasers are thinner than a froxel. Per-cone marching is sharp and costs only where beams are.
+- **Lasers as ray-marched volumes.** Ribbons are exact, cheap and stay about two pixels wide.
+- **LED colours read back to the CPU and uploaded as instance colours.** It costs a frame of latency and a stall; sampling on the GPU into a texture keeps it in the frame, and L1 can still read it back.
+- **A built-in bloom pass** (ADR-83 listed one). The picture is HDR and a Glow node after the World node does it, at a cost the user chooses. A built-in bloom can come with the quality tiers."""
+consequences = """- Beams vanish when the camera is inside a cone (its front faces are behind the camera), and they pass through objects inside them: the scene's depth only hides the cone's surface, not the stretch behind an object.
+- There are no gobos, no shadowed beams (W4) and no laser spots where beams hit surfaces.
+- The haze is even, with drifting noise; simulated smoke is W4.
+- A spot light per beam head counts toward the 32-light limit; past it, heads still show in the haze but don't light surfaces.
+- Bright rigs clip quickly through Glow; the starter's levels were tuned by eye."""
+overruled = false
+overrule_notes = ""

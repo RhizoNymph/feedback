@@ -1,28 +1,58 @@
-//! Draws 3D worlds (ADR-83, W1): instanced primitives with depth and 4x MSAA, lit by point and
-//! directional lights, resolved into a node's RGBA16F picture. One pipeline serves every
-//! world; each render (a World node's camera, or the editor's view of it) has its own
-//! buffers and targets, keyed by the caller, so two renders of one frame don't overwrite each
-//! other's uniforms before the frame is submitted.
+//! Draws 3D worlds (ADR-83, W1 and W3) into a node's RGBA16F picture, with depth and 4x MSAA.
+//!
+//! One render pass per world view, in this order:
+//! 1. **Surfaces**: instanced primitives, lit by point lights, suns and every beam fixture as a
+//!    spot light. LED strip pixels are drawn here too, as small emissive cells; pixels whose
+//!    colours come from a node read them from the light texture (below).
+//! 2. **LED screens**: rectangles showing a node's picture.
+//! 3. **Beams**: each beam fixture's cone, front faces only, depth-tested against the
+//!    surfaces. The fragment finds where the view ray leaves the cone and marches the haze in
+//!    between: light per area of the beam's cross-section, a soft edge, forward scattering
+//!    (beams brighten toward the camera) and drifting noise in the haze. Added on top.
+//! 4. **Lasers**: each beam of each scan pattern as a thin ribbon facing the camera, added on.
+//!
+//! Before the pass, the **light texture** (one texel per LED pixel) is filled by sampling each
+//! node-coloured strip's line across its node's picture on the GPU. L1 reads the same texture
+//! back to send the real strips what the drawn ones show.
+//!
+//! Each render (a World node's camera, or the editor's view of it) has its own buffers and
+//! targets, keyed by the caller, so two renders of one frame don't overwrite each other's
+//! uniforms before the frame is submitted.
 
 use std::collections::HashMap;
 
-use glam::{Mat3, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
+use wgpu::util::DeviceExt;
 
-use crate::world::{Eye, Kind, LightKind, MAX_LIGHTS, Shape, World};
+use crate::world::{Eye, FixtureKind, Kind, LaserPattern, LightKind, NodeRef, Shape, StripColors, World};
 
 const SAMPLES: u32 = 4;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Lights in the surface shader: point lights, suns, and beam fixtures as spots.
+const MAX_LIGHTS: usize = 32;
+/// The light texture's format (LED pixel colours).
+const LIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// How bright a beam fixture at dimmer 1 is (as a spot light, and in the haze).
+const BEAM_POWER: f32 = 60.0;
+/// Beams and lasers end on the floor, or this far away.
+const THROW: f32 = 40.0;
 
-const SHADER: &str = r#"
-struct LightU { pos: vec4<f32>, color: vec4<f32> };
+const COMMON: &str = r#"
+struct LightU { pos: vec4<f32>, color: vec4<f32>, dir: vec4<f32>, spot: vec4<f32> };
 struct Frame {
     view_proj: mat4x4<f32>,
+    // xyz: eye position; w: seconds.
     eye: vec4<f32>,
+    // rgb: ambient; w: haze.
     ambient: vec4<f32>,
     counts: vec4<u32>,
-    lights: array<LightU, 16>,
+    lights: array<LightU, 32>,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
+"#;
+
+const SURFACE: &str = r#"
+@group(0) @binding(1) var light_tex: texture_2d<f32>;
 
 struct VIn {
     @location(0) pos: vec3<f32>,
@@ -55,6 +85,11 @@ fn vs(v: VIn) -> VOut {
     o.normal = mat3x3<f32>(v.n0.xyz, v.n1.xyz, v.n2.xyz) * v.normal;
     o.color = v.color;
     o.material = v.material;
+    // An LED pixel coloured from a node: its colour is in the light texture.
+    if (v.material.z > 0.5) {
+        let led = textureLoad(light_tex, vec2<i32>(i32(v.material.y), 0), 0).rgb;
+        o.color = vec4<f32>(led, v.color.a);
+    }
     return o;
 }
 
@@ -73,7 +108,7 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
         let l = frame.lights[k];
         var dir: vec3<f32>;
         var falloff = 1.0;
-        if (l.pos.w > 0.5) {
+        if (l.pos.w > 0.5 && l.pos.w < 1.5) {
             dir = normalize(l.pos.xyz);
         } else {
             let to = l.pos.xyz - i.world;
@@ -81,6 +116,11 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
             dir = to / max(d, 1e-4);
             let f = clamp(1.0 - pow(d / max(l.color.w, 1e-3), 4.0), 0.0, 1.0);
             falloff = f * f / (d * d + 1.0);
+            if (l.pos.w > 1.5) {
+                // A spot: inside its cone, softly to the edge.
+                let c = dot(-dir, l.dir.xyz);
+                falloff = falloff * smoothstep(l.dir.w, l.spot.x, c);
+            }
         }
         let diffuse = max(dot(n, dir), 0.0);
         let h = normalize(dir + view);
@@ -89,6 +129,190 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
     }
     lit = lit + albedo * i.color.a;
     return vec4<f32>(lit, 1.0);
+}
+"#;
+
+const SCREEN: &str = r#"
+struct Screen { model: mat4x4<f32>, level: vec4<f32> };
+@group(1) @binding(0) var<uniform> screen: Screen;
+@group(1) @binding(1) var picture: texture_2d<f32>;
+@group(1) @binding(2) var picture_sampler: sampler;
+
+struct SOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> };
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> SOut {
+    var corners = array<vec2<f32>, 6>(vec2(-0.5, -0.5), vec2(0.5, -0.5), vec2(0.5, 0.5), vec2(-0.5, -0.5), vec2(0.5, 0.5), vec2(-0.5, 0.5));
+    let c = corners[i];
+    var o: SOut;
+    o.clip = frame.view_proj * screen.model * vec4<f32>(c, 0.0, 1.0);
+    o.uv = c + vec2<f32>(0.5);
+    return o;
+}
+
+@fragment
+fn fs(i: SOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(textureSample(picture, picture_sampler, i.uv).rgb * screen.level.x, 1.0);
+}
+"#;
+
+const BEAM: &str = r#"
+struct BIn {
+    @location(0) pos: vec3<f32>,
+    // xyz: apex; w: tan of the half angle.
+    @location(1) apex: vec4<f32>,
+    // xyz: axis (unit); w: length.
+    @location(2) axis: vec4<f32>,
+    // rgb: light per unit of cross-section; a: softness.
+    @location(3) color: vec4<f32>,
+    @location(4) side: vec4<f32>,
+};
+struct BOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) apex: vec4<f32>,
+    @location(2) axis: vec4<f32>,
+    @location(3) color: vec4<f32>,
+};
+
+@vertex
+fn vs(v: BIn) -> BOut {
+    // The unit cone (apex at 0, base radius 1 at z = -1) placed along the axis.
+    let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(v.axis.y) > 0.99);
+    let x = normalize(cross(up, v.axis.xyz));
+    let y = cross(v.axis.xyz, x);
+    // A little wider than the cone so its soft edge isn't clipped.
+    let r = v.apex.w * v.axis.w * 1.05;
+    let p = v.apex.xyz + x * v.pos.x * r + y * v.pos.y * r + v.axis.xyz * v.pos.z * v.axis.w;
+    var o: BOut;
+    o.clip = frame.view_proj * vec4<f32>(p, 1.0);
+    o.world = p;
+    o.apex = v.apex;
+    o.axis = v.axis;
+    o.color = v.color;
+    return o;
+}
+
+fn hash3(p: vec3<f32>) -> f32 {
+    let q = fract(p * 0.3183099 + vec3<f32>(0.1, 0.2, 0.3));
+    let r = q * 17.0;
+    return fract(r.x * r.y * r.z * (r.x + r.y + r.z));
+}
+
+fn noise3(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(mix(hash3(i), hash3(i + vec3(1.0, 0.0, 0.0)), u.x), mix(hash3(i + vec3(0.0, 1.0, 0.0)), hash3(i + vec3(1.0, 1.0, 0.0)), u.x), u.y),
+        mix(mix(hash3(i + vec3(0.0, 0.0, 1.0)), hash3(i + vec3(1.0, 0.0, 1.0)), u.x), mix(hash3(i + vec3(0.0, 1.0, 1.0)), hash3(i + vec3(1.0, 1.0, 1.0)), u.x), u.y),
+        u.z);
+}
+
+@fragment
+fn fs(i: BOut) -> @location(0) vec4<f32> {
+    let o = frame.eye.xyz;
+    let d = normalize(i.world - o);
+    let a = i.apex.xyz;
+    let v = i.axis.xyz;
+    let k = i.apex.w;
+    let len = i.axis.w;
+    // The stretch of the ray inside the cone: between the roots of the cone's quadratic
+    // (or beyond the far root, if the stretch between them is outside), clipped to the apex
+    // and the far end, and starting no nearer than this face.
+    let t_in = length(i.world - o);
+    let c2 = 1.0 / (1.0 + k * k);
+    let co = o - a;
+    let dv = dot(d, v);
+    let cov = dot(co, v);
+    let qa = dv * dv - c2;
+    let qb = 2.0 * (dv * cov - dot(d, co) * c2);
+    let qc = cov * cov - dot(co, co) * c2;
+    var t0 = t_in;
+    var t1 = t_in + 2.0 * len;
+    let disc = qb * qb - 4.0 * qa * qc;
+    if (disc > 0.0 && abs(qa) > 1e-6) {
+        let s = sqrt(disc);
+        let lo = min((-qb - s) / (2.0 * qa), (-qb + s) / (2.0 * qa));
+        let hi = max((-qb - s) / (2.0 * qa), (-qb + s) / (2.0 * qa));
+        let m = o + d * (0.5 * (lo + hi)) - a;
+        let m_along = dot(m, v);
+        let inside = m_along > 0.0 && length(m - v * m_along) <= m_along * k;
+        if (inside) { t0 = max(t0, lo); t1 = min(t1, hi); } else { t0 = max(t0, hi); }
+    }
+    if (abs(dv) > 1e-5) {
+        let t_apex = -cov / dv;
+        let t_cap = (len - cov) / dv;
+        if (dv > 0.0) { t0 = max(t0, t_apex); t1 = min(t1, t_cap); } else { t0 = max(t0, t_cap); t1 = min(t1, t_apex); }
+    }
+    let span = max(t1 - t0, 0.0);
+    let t_in2 = t0;
+    // 8 steps through each beam: the lean tier (ADR-83).
+    let step = span / f32(8u);
+    let haze = frame.ambient.w;
+    let time = frame.eye.w;
+    // Henyey-Greenstein, g = 0.5: light scattered from along the beam toward the eye.
+    let g = 0.5;
+    let cos_t = dot(v, -d);
+    let phase = (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * cos_t, 1.5);
+    var sum = 0.0;
+    for (var s = 0u; s < 8u; s = s + 1u) {
+        let x = o + d * (t_in2 + (f32(s) + 0.5) * step);
+        let along = dot(x - a, v);
+        if (along <= 0.0 || along > len) { continue; }
+        let radial = length(x - a - v * along);
+        let edge = along * k;
+        let soft = max(i.color.a, 0.02);
+        let across = 1.0 - smoothstep(1.0 - soft, 1.0, radial / max(edge, 1e-4));
+        // The light spreads over the beam's cross-section as it travels.
+        let area = 3.14159 * edge * edge + 0.01;
+        let density = haze * (0.55 + 0.9 * noise3(x * 0.8 + vec3<f32>(0.0, time * 0.15, time * 0.07)));
+        sum = sum + across * density / area;
+    }
+    let light = i.color.rgb * sum * step * phase * 0.015;
+    return vec4<f32>(light, 0.0);
+}
+"#;
+
+const LASER: &str = r#"
+struct LIn { @location(0) pos: vec3<f32>, @location(1) color: vec4<f32> };
+struct LOut { @builtin(position) clip: vec4<f32>, @location(0) color: vec4<f32> };
+
+@vertex
+fn vs(v: LIn) -> LOut {
+    var o: LOut;
+    o.clip = frame.view_proj * vec4<f32>(v.pos, 1.0);
+    o.color = v.color;
+    return o;
+}
+
+@fragment
+fn fs(i: LOut) -> @location(0) vec4<f32> {
+    // a: -1..1 across the ribbon: bright core, soft sides.
+    let across = 1.0 - abs(i.color.a);
+    return vec4<f32>(i.color.rgb * across * across, 0.0);
+}
+"#;
+
+const SAMPLE: &str = r#"
+struct Line { from_to: vec4<f32>, range: vec4<f32> };
+@group(0) @binding(0) var<uniform> line: Line;
+@group(0) @binding(1) var picture: texture_2d<f32>;
+@group(0) @binding(2) var picture_sampler: sampler;
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    // Texel `start + i` is pixel i of the strip: sampled at its place along the line.
+    let i = floor(p.x) - line.range.x;
+    let t = (i + 0.5) / max(line.range.y, 1.0);
+    let uv = mix(line.from_to.xy, line.from_to.zw, t);
+    return vec4<f32>(textureSampleLevel(picture, picture_sampler, uv, 0.0).rgb, 1.0);
 }
 "#;
 
@@ -106,17 +330,21 @@ struct Instance {
     normal: [[f32; 4]; 3],
     /// rgb, emissive.
     color: [f32; 4],
-    /// roughness.
+    /// roughness, light texture index, 1 = colour from the light texture.
     material: [f32; 4],
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
 struct LightU {
-    /// xyz: position (point) or direction toward the light (directional); w: 0 point, 1 sun.
+    /// xyz: position, or direction toward the light (suns); w: 0 point, 1 sun, 2 spot.
     pos: [f32; 4],
     /// rgb x intensity, w: range.
     color: [f32; 4],
+    /// Spots: xyz the axis, w the cosine of the outer edge.
+    dir: [f32; 4],
+    /// Spots: x the cosine where the soft edge starts.
+    spot: [f32; 4],
 }
 
 #[repr(C)]
@@ -127,6 +355,36 @@ struct FrameU {
     ambient: [f32; 4],
     counts: [u32; 4],
     lights: [LightU; MAX_LIGHTS],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct BeamInstance {
+    apex: [f32; 4],
+    axis: [f32; 4],
+    color: [f32; 4],
+    side: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct LaserVertex {
+    pos: [f32; 3],
+    color: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ScreenU {
+    model: [[f32; 4]; 4],
+    level: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct LineU {
+    from_to: [f32; 4],
+    range: [f32; 4],
 }
 
 struct MeshGpu {
@@ -144,42 +402,112 @@ struct Slot {
     size: [u32; 2],
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
+    /// LED pixel colours, one texel each, and how many it holds.
+    light: wgpu::Texture,
+    light_view: wgpu::TextureView,
+    light_len: u32,
     /// Seen this frame (slots not used for a while are dropped).
     used: u64,
 }
 
 pub struct WorldRenderer {
     pipeline: wgpu::RenderPipeline,
+    screen_pipeline: wgpu::RenderPipeline,
+    beam_pipeline: wgpu::RenderPipeline,
+    laser_pipeline: wgpu::RenderPipeline,
+    sample_pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
+    screen_layout: wgpu::BindGroupLayout,
+    sample_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
     meshes: Vec<MeshGpu>,
+    cone: MeshGpu,
     slots: HashMap<u64, Slot>,
     frame: u64,
 }
 
+/// What a world render needs to know about the moment and the other nodes.
+pub struct Moment<'a> {
+    pub seconds: f64,
+    pub beat: f64,
+    pub beats_per_bar: u32,
+    /// Node pictures (for strips and screens).
+    pub picture: &'a dyn Fn(NodeRef) -> Option<&'a wgpu::TextureView>,
+}
+
+fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+        count: None,
+    }
+}
+
+fn texture_entry(binding: u32, visibility: wgpu::ShaderStages, filterable: bool) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    }
+}
+
+/// Over the scene: added on, depth-tested but not written.
+fn additive() -> wgpu::BlendState {
+    wgpu::BlendState {
+        color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+        alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+    }
+}
+
 impl WorldRenderer {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("world"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
+        let both = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("world"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
+            entries: &[uniform_entry(0, both), texture_entry(1, wgpu::ShaderStages::VERTEX, false)],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("world"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
+        let screen_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("world screen"),
+            entries: &[uniform_entry(0, both), texture_entry(1, wgpu::ShaderStages::FRAGMENT, true), sampler_entry(2)],
         });
+        let sample_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("world led sample"),
+            entries: &[uniform_entry(0, wgpu::ShaderStages::FRAGMENT), texture_entry(1, wgpu::ShaderStages::FRAGMENT, true), sampler_entry(2)],
+        });
+        let module = |label: &str, body: &str| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(format!("{COMMON}{body}").into()),
+            })
+        };
+        let pipeline_layout = |layouts: &[Option<&wgpu::BindGroupLayout>]| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("world"), bind_group_layouts: layouts, immediate_size: 0 })
+        };
+        let depth = |write: bool| wgpu::DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: Some(write),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        };
+        let multisample = wgpu::MultisampleState { count: SAMPLES, ..Default::default() };
+
+        let surface = module("world surfaces", SURFACE);
         let vertex_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
         let instance_attrs = wgpu::vertex_attr_array![
             2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
@@ -187,45 +515,148 @@ impl WorldRenderer {
             9 => Float32x4, 10 => Float32x4
         ];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("world"),
-            layout: Some(&pipeline_layout),
+            label: Some("world surfaces"),
+            layout: Some(&pipeline_layout(&[Some(&layout)])),
             vertex: wgpu::VertexState {
-                module: &module,
+                module: &surface,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
                 buffers: &[
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: size_of::<Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &vertex_attrs,
-                    }),
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: size_of::<Instance>() as u64,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &instance_attrs,
-                    }),
+                    Some(wgpu::VertexBufferLayout { array_stride: size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &vertex_attrs }),
+                    Some(wgpu::VertexBufferLayout { array_stride: size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &instance_attrs }),
                 ],
             },
             fragment: Some(wgpu::FragmentState {
-                module: &module,
+                module: &surface,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
             }),
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+            depth_stencil: Some(depth(true)),
+            multisample,
             multiview_mask: None,
             cache: None,
         });
+
+        let screen = module("world screens", SCREEN);
+        let screen_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("world screens"),
+            layout: Some(&pipeline_layout(&[Some(&layout), Some(&screen_layout)])),
+            vertex: wgpu::VertexState { module: &screen, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            fragment: Some(wgpu::FragmentState {
+                module: &screen,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(depth(true)),
+            multisample,
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let beam = module("world beams", BEAM);
+        let cone_attrs = wgpu::vertex_attr_array![0 => Float32x3];
+        let beam_attrs = wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4];
+        let beam_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("world beams"),
+            layout: Some(&pipeline_layout(&[Some(&layout)])),
+            vertex: wgpu::VertexState {
+                module: &beam,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout { array_stride: size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &cone_attrs }),
+                    Some(wgpu::VertexBufferLayout { array_stride: size_of::<BeamInstance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &beam_attrs }),
+                ],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &beam,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(additive()), write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            // Only the faces toward the camera, so each beam is counted once. The clip-space Y
+            // flip turns counter-clockwise faces clockwise.
+            primitive: wgpu::PrimitiveState { front_face: wgpu::FrontFace::Cw, cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+            depth_stencil: Some(depth(false)),
+            multisample,
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let laser = module("world lasers", LASER);
+        let laser_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4];
+        let laser_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("world lasers"),
+            layout: Some(&pipeline_layout(&[Some(&layout)])),
+            vertex: wgpu::VertexState {
+                module: &laser,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: size_of::<LaserVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &laser_attrs })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &laser,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(additive()), write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(depth(false)),
+            multisample,
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let sample = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("world led sample"),
+            source: wgpu::ShaderSource::Wgsl(SAMPLE.into()),
+        });
+        let sample_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("world led sample"),
+            layout: Some(&pipeline_layout(&[Some(&sample_layout)])),
+            vertex: wgpu::VertexState { module: &sample, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            fragment: Some(wgpu::FragmentState {
+                module: &sample,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: LIGHT_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("world"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
         let meshes = Shape::ALL.iter().map(|s| upload_mesh(device, &shape_mesh(*s))).collect();
-        Self { pipeline, layout, meshes, slots: HashMap::new(), frame: 0 }
+        let cone = upload_mesh(device, &cone_mesh());
+        Self {
+            pipeline,
+            screen_pipeline,
+            beam_pipeline,
+            laser_pipeline,
+            sample_pipeline,
+            layout,
+            screen_layout,
+            sample_layout,
+            sampler,
+            meshes,
+            cone,
+            slots: HashMap::new(),
+            frame: 0,
+        }
     }
 
     /// Call once per frame, before the encodes: forgets renders unused for a while.
@@ -233,6 +664,12 @@ impl WorldRenderer {
         self.frame += 1;
         let frame = self.frame;
         self.slots.retain(|_, s| frame - s.used < 120);
+    }
+
+    /// The light texture of render `key` and how many LED pixels it holds (for L1's readback).
+    #[allow(dead_code)]
+    pub fn light_texture(&self, key: u64) -> Option<(&wgpu::Texture, u32)> {
+        self.slots.get(&key).map(|s| (&s.light, s.light_len))
     }
 
     /// Draws `world` as seen by `eye` into `out` (`size`, the node format), using render slot
@@ -249,49 +686,163 @@ impl WorldRenderer {
         out: &wgpu::TextureView,
         size: [u32; 2],
         format: wgpu::TextureFormat,
+        moment: &Moment,
     ) {
-        // Instances, grouped by shape.
+        // Surfaces: meshes by shape, then LED pixels as small boxes.
         let mut groups: Vec<Vec<Instance>> = vec![Vec::new(); Shape::ALL.len()];
-        for o in &world.objects {
-            let Kind::Mesh(m) = &o.kind else { continue };
-            let model = o.transform.matrix();
+        let col = |v: Vec3| [v.x, v.y, v.z, 0.0];
+        let push = |groups: &mut Vec<Vec<Instance>>, shape: Shape, model: Mat4, color: [f32; 4], material: [f32; 4]| {
             let n = Mat3::from_mat4(model).inverse().transpose();
-            let col = |v: Vec3| [v.x, v.y, v.z, 0.0];
-            groups[m.shape as usize].push(Instance {
+            groups[shape as usize].push(Instance {
                 model: model.to_cols_array_2d(),
                 normal: [col(n.x_axis), col(n.y_axis), col(n.z_axis)],
-                color: [m.color[0], m.color[1], m.color[2], m.emissive],
-                material: [m.roughness, 0.0, 0.0, 0.0],
+                color,
+                material,
             });
+        };
+        let mut lines: Vec<LineU> = Vec::new();
+        let mut line_sources: Vec<NodeRef> = Vec::new();
+        let mut led_len = 0u32;
+        let mut screens: Vec<(ScreenU, NodeRef)> = Vec::new();
+        let mut beams: Vec<BeamInstance> = Vec::new();
+        let mut laser_verts: Vec<LaserVertex> = Vec::new();
+        let mut lights = [LightU::default(); MAX_LIGHTS];
+        let mut count = 0;
+        for o in &world.objects {
+            match &o.kind {
+                Kind::Mesh(m) => push(&mut groups, m.shape, o.transform.matrix(), [m.color[0], m.color[1], m.color[2], m.emissive], [m.roughness, 0.0, 0.0, 0.0]),
+                Kind::Light(l) if count < MAX_LIGHTS => {
+                    let c = l.color.map(|c| c * l.intensity);
+                    lights[count] = match l.kind {
+                        LightKind::Point => LightU { pos: [o.transform.position[0], o.transform.position[1], o.transform.position[2], 0.0], color: [c[0], c[1], c[2], l.range], ..Default::default() },
+                        LightKind::Directional => {
+                            let to = -o.transform.forward();
+                            LightU { pos: [to.x, to.y, to.z, 1.0], color: [c[0], c[1], c[2], 0.0], ..Default::default() }
+                        }
+                    };
+                    count += 1;
+                }
+                Kind::Fixture(f) => {
+                    let level = f.dimmer * World::strobe_level(f, moment.seconds);
+                    let pos = Vec3::from(o.transform.position);
+                    let axis = o.transform.forward();
+                    match &f.kind {
+                        FixtureKind::Beam { zoom, softness } => {
+                            let half = (zoom * 0.5).to_radians().clamp(0.002, 1.4);
+                            if count < MAX_LIGHTS {
+                                let c = f.color.map(|c| c * level * BEAM_POWER);
+                                lights[count] = LightU {
+                                    pos: [pos.x, pos.y, pos.z, 2.0],
+                                    color: [c[0], c[1], c[2], THROW],
+                                    dir: [axis.x, axis.y, axis.z, half.cos()],
+                                    spot: [(half * (1.0 - softness.clamp(0.0, 1.0) * 0.8)).cos(), 0.0, 0.0, 0.0],
+                                };
+                                count += 1;
+                            }
+                            if level > 0.0 && world.haze > 0.0 {
+                                let c = f.color.map(|c| c * level * BEAM_POWER);
+                                beams.push(BeamInstance {
+                                    apex: [pos.x, pos.y, pos.z, half.tan()],
+                                    axis: [axis.x, axis.y, axis.z, throw(pos, axis)],
+                                    color: [c[0], c[1], c[2], *softness],
+                                    side: [0.0; 4],
+                                });
+                            }
+                        }
+                        FixtureKind::Laser { pattern, beams: n, spread, speed } => {
+                            let turn = (moment.beat / moment.beats_per_bar.max(1) as f64 * *speed as f64) as f32;
+                            let c = f.color.map(|c| c * level * (0.08 + world.haze * 0.9));
+                            for dir in laser_directions(*pattern, *n, *spread, turn, o.transform.rotation_quat()) {
+                                laser_ribbon(&mut laser_verts, pos, pos + dir * throw(pos, dir), eye.position, c);
+                            }
+                        }
+                        FixtureKind::Strip { length, pixels, colors } => {
+                            let n = (*pixels).max(1);
+                            let pitch = length / n as f32;
+                            let base = o.transform.matrix();
+                            let from_node = match colors {
+                                StripColors::Node { node, from, to } if (moment.picture)(*node).is_some() => {
+                                    lines.push(LineU { from_to: [from[0], from[1], to[0], to[1]], range: [led_len as f32, n as f32, 0.0, 0.0] });
+                                    line_sources.push(*node);
+                                    Some(led_len)
+                                }
+                                _ => None,
+                            };
+                            for i in 0..n {
+                                let x = (i as f32 + 0.5) * pitch - length * 0.5;
+                                let cell = base * Mat4::from_scale_rotation_translation(Vec3::new(pitch * 0.8, 0.03, 0.03), Quat::IDENTITY, Vec3::new(x, 0.0, 0.0));
+                                let t = i as f32 / (n - 1).max(1) as f32;
+                                let color = match colors {
+                                    StripColors::Gradient(end) => [0, 1, 2].map(|k| f.color[k] + (end[k] - f.color[k]) * t),
+                                    _ => f.color,
+                                };
+                                let material = match from_node {
+                                    Some(start) => [0.4, (start + i) as f32, 1.0, 0.0],
+                                    None => [0.4, 0.0, 0.0, 0.0],
+                                };
+                                push(&mut groups, Shape::Box, cell, [color[0], color[1], color[2], level * 4.0], material);
+                            }
+                            if from_node.is_some() {
+                                led_len += n;
+                            }
+                        }
+                        FixtureKind::Screen { source: Some(node) } if (moment.picture)(*node).is_some() => {
+                            let mut t = o.transform;
+                            t.scale[2] = 1.0;
+                            screens.push((ScreenU { model: t.matrix().to_cols_array_2d(), level: [f.dimmer, 0.0, 0.0, 0.0] }, *node));
+                        }
+                        FixtureKind::Screen { .. } => {
+                            // No picture: a dark panel.
+                            let mut t = o.transform;
+                            t.scale[2] = 0.04;
+                            push(&mut groups, Shape::Box, t.matrix(), [0.02, 0.02, 0.025, 0.0], [0.5, 0.0, 0.0, 0.0]);
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
         let total: usize = groups.iter().map(Vec::len).sum();
 
-        self.ensure_slot(device, key, size, total, format);
+        self.ensure_slot(device, key, size, total, led_len.max(1), format);
         let slot = &self.slots[&key];
-        let mut lights = [LightU { pos: [0.0; 4], color: [0.0; 4] }; MAX_LIGHTS];
-        let mut count = 0;
-        for o in &world.objects {
-            let Kind::Light(l) = &o.kind else { continue };
-            if count == MAX_LIGHTS {
-                break;
-            }
-            let c = l.color.map(|c| c * l.intensity);
-            lights[count] = match l.kind {
-                LightKind::Point => LightU { pos: [o.transform.position[0], o.transform.position[1], o.transform.position[2], 0.0], color: [c[0], c[1], c[2], l.range] },
-                LightKind::Directional => {
-                    let to = -o.transform.forward();
-                    LightU { pos: [to.x, to.y, to.z, 1.0], color: [c[0], c[1], c[2], 0.0] }
-                }
-            };
-            count += 1;
+
+        // The light texture: each node-coloured strip's line, sampled from its node.
+        for (line, node) in lines.iter().zip(&line_sources) {
+            let Some(picture) = (moment.picture)(*node) else { continue };
+            let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("led line"), contents: bytemuck::bytes_of(line), usage: wgpu::BufferUsages::UNIFORM });
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("led line"),
+                layout: &self.sample_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(picture) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                ],
+            });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("led sample"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &slot.light_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.sample_pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.set_viewport(line.range[0], 0.0, line.range[1], 1.0, 0.0, 1.0);
+            pass.draw(0..3, 0..1);
         }
+
         let aspect = size[0] as f32 / size[1].max(1) as f32;
         let u = FrameU {
             // Node pictures are stored bottom row first (Shadertoy's fragCoord, flipped on
             // display), so the world is drawn upside down in clip space to match.
-            view_proj: (glam::Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0)) * eye.view_proj(aspect)).to_cols_array_2d(),
-            eye: [eye.position.x, eye.position.y, eye.position.z, 1.0],
-            ambient: [world.ambient[0], world.ambient[1], world.ambient[2], 0.0],
+            view_proj: (Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0)) * eye.view_proj(aspect)).to_cols_array_2d(),
+            eye: [eye.position.x, eye.position.y, eye.position.z, moment.seconds as f32],
+            ambient: [world.ambient[0], world.ambient[1], world.ambient[2], world.haze],
             counts: [count as u32, 0, 0, 0],
             lights,
         };
@@ -300,6 +851,28 @@ impl WorldRenderer {
         if !flat.is_empty() {
             queue.write_buffer(&slot.instances, 0, bytemuck::cast_slice(&flat));
         }
+        let beam_buffer = (!beams.is_empty()).then(|| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("beams"), contents: bytemuck::cast_slice(&beams), usage: wgpu::BufferUsages::VERTEX })
+        });
+        let laser_buffer = (!laser_verts.is_empty()).then(|| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("lasers"), contents: bytemuck::cast_slice(&laser_verts), usage: wgpu::BufferUsages::VERTEX })
+        });
+        let screen_binds: Vec<wgpu::BindGroup> = screens
+            .iter()
+            .filter_map(|(s, node)| {
+                let picture = (moment.picture)(*node)?;
+                let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("screen"), contents: bytemuck::bytes_of(s), usage: wgpu::BufferUsages::UNIFORM });
+                Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("screen"),
+                    layout: &self.screen_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(picture) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    ],
+                }))
+            })
+            .collect();
 
         let [r, g, b] = world.background.map(f64::from);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -331,24 +904,44 @@ impl WorldRenderer {
             pass.draw_indexed(0..mesh.count, 0, first..first + group.len() as u32);
             first += group.len() as u32;
         }
+        if !screen_binds.is_empty() {
+            pass.set_pipeline(&self.screen_pipeline);
+            pass.set_bind_group(0, &slot.bind_group, &[]);
+            for bind in &screen_binds {
+                pass.set_bind_group(1, bind, &[]);
+                pass.draw(0..6, 0..1);
+            }
+        }
+        if let Some(buffer) = &beam_buffer {
+            pass.set_pipeline(&self.beam_pipeline);
+            pass.set_bind_group(0, &slot.bind_group, &[]);
+            pass.set_vertex_buffer(0, self.cone.vertices.slice(..));
+            pass.set_vertex_buffer(1, buffer.slice(..));
+            pass.set_index_buffer(self.cone.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..self.cone.count, 0, 0..beams.len() as u32);
+        }
+        if let Some(buffer) = &laser_buffer {
+            pass.set_pipeline(&self.laser_pipeline);
+            pass.set_bind_group(0, &slot.bind_group, &[]);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..laser_verts.len() as u32, 0..1);
+        }
     }
 
-    fn ensure_slot(&mut self, device: &wgpu::Device, key: u64, size: [u32; 2], instances: usize, format: wgpu::TextureFormat) {
+    fn ensure_slot(&mut self, device: &wgpu::Device, key: u64, size: [u32; 2], instances: usize, leds: u32, format: wgpu::TextureFormat) {
         let frame = self.frame;
-        let fresh = |capacity: usize| {
+        if !self.slots.contains_key(&key) {
             let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("world frame"),
                 size: size_of::<FrameU>() as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("world"),
-                layout: &self.layout,
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }],
-            });
+            let (light, light_view) = light_texture(device, 64);
+            let bind_group = self.bind_group(device, &uniforms, &light_view);
             let (color, depth) = targets(device, size, format);
-            Slot {
+            let capacity = instances.max(64);
+            self.slots.insert(key, Slot {
                 uniforms,
                 bind_group,
                 instances: instance_buffer(device, capacity),
@@ -356,10 +949,24 @@ impl WorldRenderer {
                 size,
                 color,
                 depth,
+                light,
+                light_view,
+                light_len: 0,
                 used: frame,
-            }
+            });
+        }
+        let layout_needs = {
+            let slot = &self.slots[&key];
+            leds > slot.light.width()
         };
-        let slot = self.slots.entry(key).or_insert_with(|| fresh(instances.max(64)));
+        if layout_needs {
+            let (light, light_view) = light_texture(device, leds.next_power_of_two());
+            let bind_group = self.bind_group(device, &self.slots[&key].uniforms, &light_view);
+            let slot = self.slots.get_mut(&key).unwrap();
+            (slot.light, slot.light_view, slot.bind_group) = (light, light_view, bind_group);
+        }
+        let slot = self.slots.get_mut(&key).unwrap();
+        slot.light_len = leds;
         if slot.size != size {
             (slot.color, slot.depth) = targets(device, size, format);
             slot.size = size;
@@ -370,6 +977,84 @@ impl WorldRenderer {
         }
         slot.used = frame;
     }
+
+    fn bind_group(&self, device: &wgpu::Device, uniforms: &wgpu::Buffer, light: &wgpu::TextureView) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("world"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(light) },
+            ],
+        })
+    }
+}
+
+/// How far a beam goes from `from` along `dir`: to the floor, or `THROW`.
+fn throw(from: Vec3, dir: Vec3) -> f32 {
+    if dir.y < -1e-3 && from.y > 0.0 { (from.y / -dir.y).min(THROW) } else { THROW }
+}
+
+/// The directions of a laser's beams this frame, in the world.
+pub fn laser_directions(pattern: LaserPattern, beams: u32, spread: f32, turn: f32, facing: Quat) -> Vec<Vec3> {
+    let n = match pattern {
+        LaserPattern::Sheet => 48,
+        _ => beams.clamp(1, 64),
+    };
+    let half = (spread * 0.5).to_radians();
+    let tau = std::f32::consts::TAU;
+    (0..n)
+        .map(|i| {
+            let f = if n > 1 { i as f32 / (n - 1) as f32 - 0.5 } else { 0.0 };
+            let local = match pattern {
+                // Side to side across the spread, the whole fan swinging with `turn`.
+                LaserPattern::Fan | LaserPattern::Sheet => {
+                    let a = f * 2.0 * half + (turn * tau).sin() * half * 0.5;
+                    Vec3::new(a.sin(), 0.0, -a.cos())
+                }
+                // Around a cone, turning.
+                LaserPattern::Cone => {
+                    let a = (i as f32 / n as f32 + turn) * tau;
+                    Vec3::new(a.cos() * half.sin(), a.sin() * half.sin(), -half.cos())
+                }
+                // A fan whose beams rise and fall in a travelling wave.
+                LaserPattern::Wave => {
+                    let a = f * 2.0 * half;
+                    let up = (turn * tau + f * tau).sin() * half * 0.4;
+                    Vec3::new(a.sin() * up.cos(), up.sin(), -a.cos() * up.cos())
+                }
+            };
+            (facing * local).normalize()
+        })
+        .collect()
+}
+
+/// A thin ribbon from `a` to `b`, turned to face the eye, with -1..1 across it in alpha.
+fn laser_ribbon(out: &mut Vec<LaserVertex>, a: Vec3, b: Vec3, eye: Vec3, color: [f32; 3]) {
+    let along = (b - a).normalize_or_zero();
+    let mid = (a + b) * 0.5;
+    let side = along.cross(eye - mid).normalize_or_zero();
+    // Wider far from the eye so a beam doesn't thin to nothing (about two pixels).
+    let wa = 0.002 + 0.0008 * (a - eye).length();
+    let wb = 0.002 + 0.0008 * (b - eye).length();
+    let v = |p: Vec3, edge: f32| LaserVertex { pos: p.into(), color: [color[0], color[1], color[2], edge] };
+    let (a0, a1, b0, b1) = (a - side * wa, a + side * wa, b - side * wb, b + side * wb);
+    out.extend([v(a0, -1.0), v(a1, 1.0), v(b1, 1.0), v(a0, -1.0), v(b1, 1.0), v(b0, -1.0)]);
+}
+
+fn light_texture(device: &wgpu::Device, width: u32) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("world leds"),
+        size: wgpu::Extent3d { width: width.max(1), height: 1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: LIGHT_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    (texture, view)
 }
 
 fn instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
@@ -400,7 +1085,6 @@ fn targets(device: &wgpu::Device, [width, height]: [u32; 2], format: wgpu::Textu
 }
 
 fn upload_mesh(device: &wgpu::Device, (vertices, indices): &(Vec<Vertex>, Vec<u32>)) -> MeshGpu {
-    use wgpu::util::DeviceExt;
     MeshGpu {
         vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("world mesh"),
@@ -414,6 +1098,26 @@ fn upload_mesh(device: &wgpu::Device, (vertices, indices): &(Vec<Vertex>, Vec<u3
         }),
         count: indices.len() as u32,
     }
+}
+
+/// A unit cone for beams: apex at the origin, base of radius 1 at z = 1 (the vertex shader
+/// lays it along the beam), with its base cap. Wound counter-clockwise seen from outside.
+fn cone_mesh() -> (Vec<Vertex>, Vec<u32>) {
+    let segs = 24u32;
+    let mut v = vec![Vertex { pos: [0.0, 0.0, 0.0], normal: [0.0; 3] }];
+    for s in 0..segs {
+        let a = std::f32::consts::TAU * s as f32 / segs as f32;
+        v.push(Vertex { pos: [a.cos(), a.sin(), 1.0], normal: [0.0; 3] });
+    }
+    let centre = v.len() as u32;
+    v.push(Vertex { pos: [0.0, 0.0, 1.0], normal: [0.0; 3] });
+    let mut i = Vec::new();
+    for s in 0..segs {
+        let (a, b) = (1 + s, 1 + (s + 1) % segs);
+        i.extend([0, b, a]);
+        i.extend([centre, a, b]);
+    }
+    (v, i)
 }
 
 /// The unit shapes (see `world::Shape`).

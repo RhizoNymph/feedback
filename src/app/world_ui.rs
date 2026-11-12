@@ -8,7 +8,7 @@
 use glam::Vec3;
 
 use crate::graph::{ControlKind, NodeId, Scope};
-use crate::world::{self, Kind, LightKind, Mesh, ObjectId, Orbit, PathKey, Prop, Shape, Transform, World};
+use crate::world::{self, Fixture, FixtureKind, Kind, LaserPattern, LightKind, Mesh, ObjectId, Orbit, PathKey, Prop, Shape, StripColors, Transform, World};
 
 use super::*;
 
@@ -26,6 +26,19 @@ pub(super) enum WField {
     Bars,
     /// The bar a camera rig's trip starts on.
     StartBar,
+    /// The world's haze.
+    Haze,
+    /// A beam's soft edge.
+    Softness,
+    /// A laser's number of beams.
+    Beams,
+    /// An LED strip's length (m) and pixel count.
+    Length,
+    Pixels,
+    /// A gradient strip's end colour, one channel.
+    EndColor(usize),
+    /// Where a node-coloured strip samples its node: 0, 1 the start's u, v; 2, 3 the end's.
+    Line(usize),
 }
 
 impl WField {
@@ -38,6 +51,8 @@ impl WField {
             WField::Prop(Prop::Brightness) | WField::Range => 0.02,
             WField::Prop(Prop::Scale) => 0.01,
             WField::Bars | WField::StartBar => 0.05,
+            WField::Beams | WField::Pixels => 0.2,
+            WField::Length => 0.02,
             _ => 0.004,
         }
     }
@@ -259,6 +274,22 @@ impl FeedbackApp {
             },
             WField::Ambient => w.ambient[0],
             WField::Background => w.background[0],
+            WField::Haze => match self.binding(node, 0, Prop::Haze).and_then(|p| self.graph.param(p)) {
+                Some(c) => self.modulated.get(&c.name).map_or(c.value[0], |v| v[0]),
+                None => w.haze,
+            },
+            WField::Softness | WField::Beams | WField::Length | WField::Pixels | WField::EndColor(_) | WField::Line(_) => match o.map(|o| &o.kind) {
+                Some(Kind::Fixture(f)) => match (&f.kind, field) {
+                    (FixtureKind::Beam { softness, .. }, WField::Softness) => *softness,
+                    (FixtureKind::Laser { beams, .. }, WField::Beams) => *beams as f32,
+                    (FixtureKind::Strip { length, .. }, WField::Length) => *length,
+                    (FixtureKind::Strip { pixels, .. }, WField::Pixels) => *pixels as f32,
+                    (FixtureKind::Strip { colors: StripColors::Gradient(end), .. }, WField::EndColor(i)) => end[i.min(2)],
+                    (FixtureKind::Strip { colors: StripColors::Node { from, to, .. }, .. }, WField::Line(i)) => [from[0], from[1], to[0], to[1]][i.min(3)],
+                    _ => 0.0,
+                },
+                _ => 0.0,
+            },
             WField::Bars | WField::StartBar => match o.map(|o| &o.kind) {
                 Some(Kind::Camera(world::Camera { rig: Some(r), .. })) => if field == WField::Bars { r.bars } else { r.start_bar },
                 _ => 0.0,
@@ -276,8 +307,17 @@ impl FeedbackApp {
                 return;
             }
         }
+        if field == WField::Haze {
+            if let Some(param) = self.binding(node, 0, Prop::Haze) {
+                if let Some(c) = self.graph.param_mut(param) {
+                    c.value[0] = v.clamp(c.min.min(c.max), c.min.max(c.max));
+                }
+                return;
+            }
+        }
         let Some(w) = self.world_mut(node) else { return };
         match field {
+            WField::Haze => w.haze = v.clamp(0.0, 1.0),
             WField::Ambient => w.ambient = [v.max(0.0); 3],
             WField::Background => w.background = [v.max(0.0); 3],
             _ => {
@@ -286,6 +326,23 @@ impl FeedbackApp {
                     (WField::Prop(p), _) => o.set(p, v),
                     (WField::Roughness, Kind::Mesh(m)) => m.roughness = v.clamp(0.0, 1.0),
                     (WField::Range, Kind::Light(l)) => l.range = v.max(0.1),
+                    (_, Kind::Fixture(f)) => match (&mut f.kind, field) {
+                        (FixtureKind::Beam { softness, .. }, WField::Softness) => *softness = v.clamp(0.0, 1.0),
+                        (FixtureKind::Laser { beams, .. }, WField::Beams) => *beams = v.round().clamp(1.0, 64.0) as u32,
+                        (FixtureKind::Strip { length, .. }, WField::Length) => *length = v.max(0.05),
+                        (FixtureKind::Strip { pixels, .. }, WField::Pixels) => *pixels = v.round().clamp(1.0, 2048.0) as u32,
+                        (FixtureKind::Strip { colors: StripColors::Gradient(end), .. }, WField::EndColor(i)) => end[i.min(2)] = v.clamp(0.0, 1.0),
+                        (FixtureKind::Strip { colors: StripColors::Node { from, to, .. }, .. }, WField::Line(i)) => {
+                            let v = v.clamp(0.0, 1.0);
+                            match i {
+                                0 => from[0] = v,
+                                1 => from[1] = v,
+                                2 => to[0] = v,
+                                _ => to[1] = v,
+                            }
+                        }
+                        _ => {}
+                    },
                     (WField::Bars, Kind::Camera(world::Camera { rig: Some(r), .. })) => r.bars = (v * 4.0).round().max(0.0) / 4.0,
                     (WField::StartBar, Kind::Camera(world::Camera { rig: Some(r), .. })) => r.start_bar = v.round(),
                     _ => {}
@@ -310,6 +367,8 @@ impl FeedbackApp {
                 if let Some(v) = value {
                     if prop == Prop::Camera {
                         w.set_camera_index(v);
+                    } else if prop == Prop::Haze {
+                        w.haze = v;
                     } else if let Some(o) = w.object_mut(object) {
                         o.set(prop, v);
                     }
@@ -320,7 +379,10 @@ impl FeedbackApp {
             cx.notify();
             return;
         }
-        let target = if prop == Prop::Camera {
+        let target = if prop == Prop::Haze {
+            let node_name = self.graph.node(node).map(|n| n.name.clone()).unwrap_or_default();
+            self.world(node).map(|w| (node_name, w.haze))
+        } else if prop == Prop::Camera {
             let node_name = self.graph.node(node).map(|n| n.name.clone()).unwrap_or_default();
             self.world(node).map(|w| (node_name, w.camera.and_then(|c| w.camera_ids().iter().position(|i| *i == c)).unwrap_or(0) as f32))
         } else {
@@ -353,6 +415,8 @@ impl FeedbackApp {
         self.checkpoint();
         let orbit = self.world_ui.orbits.get(&node).copied().unwrap_or_default();
         let (target, eye) = (orbit.target, orbit.eye());
+        // A new screen shows the first shader node that isn't this world.
+        let self_node_source = self.graph.nodes.iter().find(|n| n.id != node && n.world.is_none()).map(|n| n.id);
         let at = Transform::at([target.x, 0.5, target.z]);
         let id = self.world_mut(node).map(|w| match what {
             "point light" => w.add("light", Transform::at([target.x, 3.0, target.z]), Kind::Light(world::Light { kind: LightKind::Point, color: [1.0; 3], intensity: 5.0, range: 10.0 })),
@@ -362,6 +426,30 @@ impl FeedbackApp {
             }
             "camera" => w.add("camera", Transform::at([target.x, 1.6, target.z + 6.0]), Kind::Camera(world::Camera::default())),
             "path" => w.add("path", Transform::default(), Kind::Path(world::Path { keys: vec![key_from(&eye)], closed: false })),
+            // Fixtures hang 5 m up, aimed down at the floor in front of them.
+            "beam" | "wash" => {
+                let t = Transform { position: [target.x, 5.0, target.z], rotation: [0.0, -70.0, 0.0], ..Default::default() };
+                let zoom = if what == "wash" { 40.0 } else { 6.0 };
+                w.add(what, t, Kind::Fixture(Fixture::beam(zoom, [1.0, 1.0, 1.0])))
+            }
+            "laser" => {
+                let t = Transform { position: [target.x, 4.0, target.z], rotation: [0.0, -10.0, 0.0], ..Default::default() };
+                let kind = FixtureKind::Laser { pattern: LaserPattern::Fan, beams: 7, spread: 60.0, speed: 0.25 };
+                w.add("laser", t, Kind::Fixture(Fixture { kind, color: [0.1, 1.0, 0.2], dimmer: 1.0, strobe: 0.0 }))
+            }
+            "LED strip" => {
+                let kind = FixtureKind::Strip { length: 1.0, pixels: 144, colors: StripColors::Gradient([0.1, 0.3, 1.0]) };
+                w.add("strip", Transform::at([target.x, 1.0, target.z]), Kind::Fixture(Fixture { kind, color: [1.0, 0.1, 0.5], dimmer: 1.0, strobe: 0.0 }))
+            }
+            "LED screen" => {
+                let t = Transform { position: [target.x, 2.0, target.z], scale: [3.2, 1.8, 1.0], ..Default::default() };
+                let source = self_node_source;
+                w.add("screen", t, Kind::Fixture(Fixture { kind: FixtureKind::Screen { source }, color: [1.0; 3], dimmer: 1.0, strobe: 0.0 }))
+            }
+            "group" => {
+                let members = w.objects.iter().filter(|o| matches!(o.kind, Kind::Fixture(Fixture { kind: FixtureKind::Beam { .. }, .. }))).map(|o| o.id).collect();
+                w.add("group", Transform::default(), Kind::Group(world::Group { members, ..Default::default() }))
+            }
             shape => {
                 let shape = Shape::ALL.into_iter().find(|s| s.label() == shape).unwrap_or(Shape::Box);
                 w.add(shape.label(), at, Kind::Mesh(Mesh::new(shape, [0.7, 0.7, 0.72])))
@@ -570,6 +658,44 @@ impl FeedbackApp {
                                 line(corners[k], corners[(k + 1) % 4], col, wdt);
                             }
                         }
+                        Kind::Fixture(f) => {
+                            let rgb = |c: [f32; 3]| {
+                                let b = |v: f32| (v.clamp(0.0, 1.0) * 200.0 + 55.0) as u32;
+                                (b(c[0]) << 24) | (b(c[1]) << 16) | (b(c[2]) << 8) | 0xff
+                            };
+                            let c = rgb(f.color);
+                            let w = if sel { 2.0 } else { 1.0 };
+                            match &f.kind {
+                                FixtureKind::Beam { .. } | FixtureKind::Laser { .. } => {
+                                    // A small box for the head, and where it points.
+                                    for d in [Vec3::X, Vec3::Y, Vec3::Z] {
+                                        line(p - d * 0.15, p + d * 0.15, c, w);
+                                    }
+                                    line(p, p + o.transform.forward() * 1.2, c, w);
+                                }
+                                FixtureKind::Strip { length, .. } => {
+                                    let q = o.transform.rotation_quat();
+                                    line(p - q * Vec3::X * (length * 0.5), p + q * Vec3::X * (length * 0.5), c, w + 1.0);
+                                }
+                                FixtureKind::Screen { .. } => {
+                                    let m = o.transform.matrix();
+                                    let k = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].map(|(x, y)| m.transform_point3(Vec3::new(x, y, 0.0)));
+                                    for i in 0..4 {
+                                        line(k[i], k[(i + 1) % 4], 0x8090a0ff, w);
+                                    }
+                                }
+                            }
+                        }
+                        Kind::Group(g) => {
+                            // Lines from the selected group to its members.
+                            if sel {
+                                for m in g.members.iter().filter_map(|m| world.object(*m)) {
+                                    let mp = Vec3::from(m.transform.position);
+                                    line(mp + Vec3::Y * 0.3, mp - Vec3::Y * 0.3, 0xffffffff, 2.0);
+                                }
+                            }
+                            continue;
+                        }
                         Kind::Path(path) => {
                             let col = if sel { 0x40f0e0ff } else { 0x40f0e080 };
                             let pts = path.polyline(16);
@@ -616,7 +742,7 @@ impl FeedbackApp {
         let selected = self.world_ui.selected.get(&id).copied().filter(|s| world.object(*s).is_some());
 
         let section = |title: &'static str| div().mt_2().px_2().text_xs().text_color(rgb(colors::MUTED)).child(title);
-        let adds = div().px_2().flex().flex_wrap().gap_1().children(["box", "plane", "sphere", "cylinder", "point light", "sun", "camera", "path"].into_iter().map(|what| {
+        let adds = div().px_2().flex().flex_wrap().gap_1().children(["box", "plane", "sphere", "cylinder", "point light", "sun", "camera", "path", "beam", "wash", "laser", "LED strip", "LED screen", "group"].into_iter().map(|what| {
             chip(format!("w-add-{what}"), format!("+ {what}"), false).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -864,6 +990,33 @@ impl FeedbackApp {
                         ));
                 }
             }
+            if let Kind::Fixture(f) = &o.kind {
+                d = d.child(self.fixture_rows(id, oid, f, &world, cx));
+            }
+            if let Kind::Group(g) = &o.kind {
+                let fixtures: Vec<(ObjectId, String)> = world.objects.iter().filter(|x| matches!(x.kind, Kind::Fixture(_))).map(|x| (x.id, x.name.clone())).collect();
+                d = d.child(div().text_xs().text_color(rgb(colors::MUTED)).child("members (click to add or take out; spreads run first to last)")).child(
+                    div().flex().flex_wrap().gap_1().children(fixtures.into_iter().map(|(fid, name)| {
+                        let member = g.members.contains(&fid);
+                        chip(format!("w-grp-{oid}-{fid}"), name, member).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.checkpoint();
+                                if let Some(Kind::Group(g)) = this.world_mut(id).and_then(|w| w.object_mut(oid)).map(|o| &mut o.kind) {
+                                    if member {
+                                        g.members.retain(|m| *m != fid);
+                                    } else {
+                                        g.members.push(fid);
+                                    }
+                                }
+                                this.push_scene();
+                                cx.notify();
+                            }),
+                        )
+                    })),
+                );
+            }
             if let Kind::Path(p) = &o.kind {
                 let selected_key = self.world_ui.key.get(&id).copied();
                 d = d.child(
@@ -967,11 +1120,212 @@ impl FeedbackApp {
                 .child(section("ACTIVE CAMERA (the node's picture)"))
                 .child(cameras)
                 .child(section("WORLD"))
-                .child(div().px_2().flex().flex_col().gap_1().child(field("ambient".into(), None, WField::Ambient, None, cx)).child(field("background".into(), None, WField::Background, None, cx)))
+                .child(div().px_2().flex().flex_col().gap_1().child(self.haze_row(id, cx))
+                .child(field("ambient".into(), None, WField::Ambient, None, cx)).child(field("background".into(), None, WField::Background, None, cx)))
                 .child(section("OBJECTS"))
                 .child(outliner)
                 .children(inspector.map(|i| div().child(section("SELECTED")).child(i))),
         )
+    }
+}
+
+impl FeedbackApp {
+    /// The world's haze: a number to drag, and ◇ to make it a control.
+    fn haze_row(&self, id: NodeId, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        use super::modulators_ui::chip;
+        let v = self.world_field(id, None, WField::Haze);
+        let bound = self.binding(id, 0, Prop::Haze).is_some();
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().w(px(70.)).text_xs().text_color(rgb(colors::MUTED)).child("haze"))
+            .child(
+                div()
+                    .id(SharedString::from(format!("w-haze-{id}")))
+                    .flex_1()
+                    .px_1()
+                    .rounded_sm()
+                    .bg(rgb(colors::BG))
+                    .cursor_ew_resize()
+                    .font_family("Consolas")
+                    .text_xs()
+                    .text_color(rgb(if bound { MOD_COLOR } else { colors::TEXT }))
+                    .child(format!("{v:.3}"))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.checkpoint();
+                            let start = this.world_field(id, None, WField::Haze);
+                            this.drag = Some(Drag::WorldField { node: id, object: None, field: WField::Haze, start_x: ev.position.x, start });
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(chip(format!("w-haze-bind-{id}"), if bound { "◆".into() } else { "◇".into() }, bound).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_binding(id, 0, Prop::Haze, cx);
+                }),
+            ))
+    }
+
+    /// A fixture's own settings beyond its properties: softness, laser pattern and beams,
+    /// strip length, pixels and colours, a screen's picture.
+    fn fixture_rows(&self, id: NodeId, oid: ObjectId, f: &Fixture, _world: &World, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        use super::modulators_ui::chip;
+        let scrub = |label: &'static str, field: WField, cx: &mut Context<Self>| {
+            let v = self.world_field(id, Some(oid), field);
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(div().w(px(70.)).text_xs().text_color(rgb(colors::MUTED)).child(label))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("w-fx-{oid}-{field:?}")))
+                        .flex_1()
+                        .px_1()
+                        .rounded_sm()
+                        .bg(rgb(colors::BG))
+                        .cursor_ew_resize()
+                        .font_family("Consolas")
+                        .text_xs()
+                        .text_color(rgb(colors::TEXT))
+                        .child(format!("{v:.3}"))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.checkpoint();
+                                let start = this.world_field(id, Some(oid), field);
+                                this.drag = Some(Drag::WorldField { node: id, object: Some(oid), field, start_x: ev.position.x, start });
+                                cx.notify();
+                            }),
+                        ),
+                )
+        };
+        let nodes: Vec<(NodeId, String)> = self.graph.nodes.iter().filter(|n| n.id != id && n.world.is_none()).map(|n| (n.id, n.name.clone())).collect();
+        let mut d = div().flex().flex_col().gap_1();
+        match &f.kind {
+            FixtureKind::Beam { .. } => d = d.child(scrub("softness", WField::Softness, cx)),
+            FixtureKind::Laser { pattern, .. } => {
+                let current = *pattern;
+                d = d
+                    .child(div().flex().gap_1().children(LaserPattern::ALL.into_iter().map(|p| {
+                        chip(format!("w-lp-{oid}-{}", p.label()), p.label().into(), p == current).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.edit_fixture(id, oid, move |k| {
+                                    if let FixtureKind::Laser { pattern, .. } = k {
+                                        *pattern = p;
+                                    }
+                                }, cx);
+                            }),
+                        )
+                    })))
+                    .child(scrub("beams", WField::Beams, cx));
+            }
+            FixtureKind::Strip { colors, .. } => {
+                let which = match colors {
+                    StripColors::Solid => "solid".to_string(),
+                    StripColors::Gradient(_) => "gradient".to_string(),
+                    StripColors::Node { node, .. } => format!("node {node}"),
+                };
+                d = d.child(scrub("length m", WField::Length, cx)).child(scrub("pixels", WField::Pixels, cx)).child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(chip(format!("w-sc-solid-{oid}"), "solid".into(), which == "solid").on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.edit_fixture(id, oid, |k| {
+                                    if let FixtureKind::Strip { colors, .. } = k {
+                                        *colors = StripColors::Solid;
+                                    }
+                                }, cx);
+                            }),
+                        ))
+                        .child(chip(format!("w-sc-grad-{oid}"), "gradient".into(), which == "gradient").on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.edit_fixture(id, oid, |k| {
+                                    if let FixtureKind::Strip { colors, .. } = k {
+                                        *colors = StripColors::Gradient([0.1, 0.3, 1.0]);
+                                    }
+                                }, cx);
+                            }),
+                        ))
+                        .children(nodes.iter().cloned().map(|(nid, name)| {
+                            chip(format!("w-sc-node-{oid}-{nid}"), format!("from {name}"), which == format!("node {nid}")).on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    // Across the middle of the picture, left to right.
+                                    this.edit_fixture(id, oid, move |k| {
+                                        if let FixtureKind::Strip { colors, .. } = k {
+                                            *colors = StripColors::Node { node: nid, from: [0.0, 0.5], to: [1.0, 0.5] };
+                                        }
+                                    }, cx);
+                                    this.graph_changed_sources();
+                                }),
+                            )
+                        })),
+                );
+                match colors {
+                    StripColors::Gradient(_) => {
+                        d = d.child(scrub("end red", WField::EndColor(0), cx)).child(scrub("end green", WField::EndColor(1), cx)).child(scrub("end blue", WField::EndColor(2), cx));
+                    }
+                    StripColors::Node { .. } => {
+                        d = d
+                            .child(scrub("from u", WField::Line(0), cx))
+                            .child(scrub("from v", WField::Line(1), cx))
+                            .child(scrub("to u", WField::Line(2), cx))
+                            .child(scrub("to v", WField::Line(3), cx));
+                    }
+                    StripColors::Solid => {}
+                }
+            }
+            FixtureKind::Screen { source } => {
+                let current = *source;
+                d = d.child(div().flex().flex_wrap().gap_1().child(div().text_xs().text_color(rgb(colors::MUTED)).child("shows")).children(nodes.into_iter().map(|(nid, name)| {
+                    chip(format!("w-scr-{oid}-{nid}"), name, current == Some(nid)).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.edit_fixture(id, oid, move |k| {
+                                if let FixtureKind::Screen { source } = k {
+                                    *source = Some(nid);
+                                }
+                            }, cx);
+                            this.graph_changed_sources();
+                        }),
+                    )
+                })));
+            }
+        }
+        d
+    }
+
+    /// Changes a fixture's kind-specific settings (undoable).
+    fn edit_fixture(&mut self, node: NodeId, object: ObjectId, f: impl FnOnce(&mut FixtureKind), cx: &mut Context<Self>) {
+        self.checkpoint();
+        if let Some(Kind::Fixture(fx)) = self.world_mut(node).and_then(|w| w.object_mut(object)).map(|o| &mut o.kind) {
+            f(&mut fx.kind);
+        }
+        self.push_scene();
+        cx.notify();
+    }
+
+    /// A world's picture sources changed: the render order follows on the next scene push.
+    fn graph_changed_sources(&mut self) {
+        self.push_scene();
     }
 }
 

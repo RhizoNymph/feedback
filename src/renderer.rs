@@ -343,6 +343,8 @@ struct Renderer {
     throttle_previews: bool,
     frame_count: u64,
     profiler: Option<gpu_profile::GpuProfiler>,
+    /// This frame's (seconds, beat), for editor views of worlds.
+    clock_now: (f64, f64),
     /// Draws World nodes and editor views of them.
     world: std::cell::RefCell<world::WorldRenderer>,
     /// Editor views of worlds, drawn here (node format) before they're downsampled like any
@@ -547,6 +549,7 @@ impl Renderer {
             profiler,
             world: std::cell::RefCell::new(world_renderer),
             world_views: HashMap::new(),
+            clock_now: (0.0, 0.0),
         })
     }
 
@@ -624,6 +627,7 @@ impl Renderer {
             scene.param_values.extend(scene.extra_values.iter().cloned());
             let compiled = self.sync_nodes(&scene);
             let time = FrameTime { dt: dt as f32, fps, clock, tempo: transport.tempo };
+            self.clock_now = (clock.seconds, clock.beat);
             let mut frame = self.render(&scene, &time, compiled);
             frame.clock = clock;
             frame.param_values = std::mem::take(&mut scene.param_values);
@@ -897,6 +901,16 @@ impl Renderer {
             if let Some(world) = &desc.world {
                 let w = world.resolve(&scene.param_values);
                 let write_index = 1 - node.current;
+                let me = *id;
+                let picture = |n: crate::world::NodeRef| {
+                    (n != me).then(|| nodes.get(&n)).flatten().filter(|g| g.pipeline.is_some()).map(|g| &g.textures[g.current])
+                };
+                let moment = world::Moment {
+                    seconds: time.clock.seconds,
+                    beat: time.clock.beat,
+                    beats_per_bar: time.tempo.beats_per_bar,
+                    picture: &picture,
+                };
                 self.world.borrow_mut().encode(
                     &self.device,
                     &self.queue,
@@ -907,6 +921,7 @@ impl Renderer {
                     &node.textures[write_index],
                     node.size,
                     NODE_FORMAT,
+                    &moment,
                 );
                 let node = nodes.get_mut(id).unwrap();
                 node.current = write_index;
@@ -1171,7 +1186,11 @@ impl Renderer {
                         self.world_views.insert(*slot, (texture, size));
                     }
                     let w = desc.resolve(&scene.param_values);
-                    self.world.borrow_mut().encode(&self.device, &self.queue, &mut encoder, view_key(*slot), &w, &eye, &self.world_views[slot].0, size, NODE_FORMAT);
+                    let nodes = &self.nodes;
+                    let picture = |n: crate::world::NodeRef| nodes.get(&n).filter(|g| g.pipeline.is_some()).map(|g| &g.textures[g.current]);
+                    let clock = self.clock_now;
+                    let moment = world::Moment { seconds: clock.0, beat: clock.1, beats_per_bar: scene.transport.tempo.beats_per_bar, picture: &picture };
+                    self.world.borrow_mut().encode(&self.device, &self.queue, &mut encoder, view_key(*slot), &w, &eye, &self.world_views[slot].0, size, NODE_FORMAT, &moment);
                     &self.world_views[slot].0
                 }
                 None => &node.textures[node.current],
@@ -1317,10 +1336,15 @@ fn upstream(scene: &Scene, roots: &[NodeId]) -> HashSet<NodeId> {
         scene.nodes.iter().map(|n| (n.id, &n.inputs)).collect();
     let mut seen = HashSet::new();
     let mut stack = roots.to_vec();
+    let sources: HashMap<NodeId, Vec<NodeId>> =
+        scene.nodes.iter().filter_map(|n| n.world.as_ref().map(|w| (n.id, w.world.sources()))).collect();
     while let Some(id) = stack.pop() {
         if seen.insert(id) {
             if let Some(ins) = inputs.get(&id) {
                 stack.extend(ins.iter().flatten());
+            }
+            if let Some(s) = sources.get(&id) {
+                stack.extend(s.iter().copied());
             }
         }
     }
@@ -1737,8 +1761,8 @@ mod world_checks {
         let led = world.objects.iter().find(|o| o.name == "led wall1").unwrap();
         let p = at(&px, w, h, eye.project(glam::Vec3::from(led.transform.position) + glam::Vec3::new(1.5, 1.0, 0.0), w as f32, h as f32).unwrap());
         assert!(p[2] > 150 && p[2] as u32 > p[0] as u32 + 60, "led wall: {p:?}");
-        // Above the wall, the dark background.
-        let sky = px[2 * w + w / 2];
+        // The top corner: dark background (the rig's beams light the haze above the stage).
+        let sky = px[2 * w + 2];
         assert!(sky[0] < 30 && sky[1] < 30 && sky[2] < 30, "background {sky:?}");
         // The ball, lit, is brighter than the background.
         let ball = world.objects.iter().find(|o| o.name == "ball1").unwrap();
@@ -1793,6 +1817,78 @@ mod world_checks {
         // It's drawn where the control put it (in front of the LED wall), and gone from where it sat.
         assert!(sum(up) > 200 && !(up[2] > 150 && up[2] as u32 > up[0] as u32 + 60), "raised ball over the wall: {up:?}");
         assert!(sum(left) < sum(up), "where it sat: {left:?}");
+    }
+
+    /// A world on its own: one beam (or not) in haze, seen from the side.
+    fn beam_world(haze: f32, dimmer: f32) -> World {
+        let mut w = World::empty();
+        w.haze = haze;
+        w.ambient = [0.0; 3];
+        w.background = [0.0; 3];
+        let cam = w.camera.unwrap();
+        w.object_mut(cam).unwrap().transform = crate::world::Transform { position: [0.0, 2.5, 10.0], ..Default::default() };
+        let t = crate::world::Transform { position: [0.0, 5.0, 0.0], rotation: [0.0, -90.0, 0.0], ..Default::default() };
+        w.add("head", t, crate::world::Kind::Fixture(crate::world::Fixture { dimmer, ..crate::world::Fixture::beam(12.0, [1.0, 1.0, 1.0]) }));
+        w
+    }
+
+    fn render_world(g: &Graph, id: crate::graph::NodeId) -> (Vec<[u8; 4]>, usize, usize) {
+        let views = HashMap::from([(ViewSlot::Background, ViewRequest { node: id, max_size: [480, 270], cover: false, eye: None })]);
+        let (px, w, h, _) = picture(scene_of(g, views), ViewSlot::Background, 20);
+        (px, w, h)
+    }
+
+    #[test]
+    fn a_beam_shows_in_haze_and_not_without_it() {
+        let lum = |p: [u8; 4]| p[0] as u32 + p[1] as u32 + p[2] as u32;
+        let mut shots = Vec::new();
+        for haze in [0.6, 0.0] {
+            let mut g = Graph { resolution: [480, 270], ..Default::default() };
+            let w = beam_world(haze, 1.0);
+            let id = g.add_world_node("world", [0.0; 2], w.clone());
+            let (px, wd, h) = render_world(&g, id);
+            // Half way down the beam, in the air (nothing else is there).
+            let mid = w.eye().project(glam::Vec3::new(0.0, 2.5, 0.0), wd as f32, h as f32).unwrap();
+            let beside = w.eye().project(glam::Vec3::new(2.5, 2.5, 0.0), wd as f32, h as f32).unwrap();
+            shots.push((lum(at(&px, wd, h, mid)), lum(at(&px, wd, h, beside))));
+        }
+        let ((hazy, hazy_beside), (clear, _)) = (shots[0], shots[1]);
+        assert!(hazy > 60 && hazy > hazy_beside + 40, "the beam in haze: {hazy} vs beside it {hazy_beside}");
+        assert!(clear < 10, "no haze, no beam in the air: {clear}");
+    }
+
+    #[test]
+    fn lasers_and_node_coloured_leds_are_drawn() {
+        let mut g = Graph { resolution: [480, 270], ..Default::default() };
+        // A node that is all red: the strip's colours come from it.
+        let red = g.add_node("red", [0.0; 2], "void mainImage(out vec4 c, in vec2 p) { c = vec4(1.0, 0.0, 0.0, 1.0); }");
+        let mut w = beam_world(0.5, 0.0);
+        let strip = crate::world::FixtureKind::Strip { length: 4.0, pixels: 16, colors: crate::world::StripColors::Node { node: red, from: [0.0, 0.5], to: [1.0, 0.5] } };
+        w.add("strip", crate::world::Transform::at([0.0, 1.0, 0.0]), crate::world::Kind::Fixture(crate::world::Fixture { kind: strip, color: [0.0, 0.0, 1.0], dimmer: 1.0, strobe: 0.0 }));
+        // A laser beam straight up, off to the left.
+        let laser = crate::world::FixtureKind::Laser { pattern: crate::world::LaserPattern::Fan, beams: 1, spread: 0.0, speed: 0.0 };
+        let t = crate::world::Transform { position: [-3.0, 0.5, 0.0], rotation: [0.0, 90.0, 0.0], ..Default::default() };
+        w.add("laser", t, crate::world::Kind::Fixture(crate::world::Fixture { kind: laser, color: [0.0, 1.0, 0.0], dimmer: 1.0, strobe: 0.0 }));
+        let id = g.add_world_node("world", [0.0; 2], w.clone());
+        let (px, wd, h) = render_world(&g, id);
+        let eye = w.eye();
+        let led = at(&px, wd, h, eye.project(glam::Vec3::new(0.3, 1.0, 0.0), wd as f32, h as f32).unwrap());
+        assert!(led[0] > 150 && led[2] < 60, "the strip shows the node's red, not its own blue: {led:?}");
+        let beam = at(&px, wd, h, eye.project(glam::Vec3::new(-3.0, 3.0, 0.0), wd as f32, h as f32).unwrap());
+        assert!(beam[1] > 60 && beam[1] > beam[0] + 40, "the green laser: {beam:?}");
+    }
+
+    #[test]
+    fn a_group_fans_its_members_out() {
+        let mut w = World::empty();
+        let ids: Vec<_> = (0..3).map(|_| w.add("head", crate::world::Transform::default(), crate::world::Kind::Fixture(crate::world::Fixture::beam(5.0, [1.0; 3])))).collect();
+        w.add("g", crate::world::Transform::default(), crate::world::Kind::Group(crate::world::Group { members: ids.clone(), pan_spread: 40.0, dimmer: 0.5, chase: 1.0, chase_phase: 0.0, ..Default::default() }));
+        w.apply_groups();
+        let yaw = |i: usize| w.object(ids[i]).unwrap().transform.rotation[0];
+        assert_eq!((yaw(0), yaw(1), yaw(2)), (-20.0, 0.0, 20.0));
+        let dim = |i: usize| match &w.object(ids[i]).unwrap().kind { crate::world::Kind::Fixture(f) => f.dimmer, _ => 0.0 };
+        // The chase's peak is on the first member; the others are dimmer.
+        assert!((dim(0) - 0.5).abs() < 1e-5 && dim(1) < dim(0) && dim(2) < dim(0), "{} {} {}", dim(0), dim(1), dim(2));
     }
 
     /// Writes a project with the starter world feeding Glow, to try in the app:

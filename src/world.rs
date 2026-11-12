@@ -12,6 +12,11 @@
 //! by bars of the transport's beat or by its `Along` property (0..1, which can be a control).
 //! The active camera can be a control too (`Prop::Camera`), so takes, scenes and MIDI cut
 //! between cameras.
+//!
+//! Stage light (W3): fixtures (beam heads, lasers, LED strips and screens) and groups of
+//! them. A fixture faces along its -Z like a camera, so its pan is the yaw and its tilt the
+//! pitch. Beams and lasers show in the world's haze (`World::haze`); strips and screens can
+//! take their colours from any node's picture.
 
 use std::sync::Arc;
 
@@ -21,6 +26,9 @@ use serde::{Deserialize, Serialize};
 use crate::graph::ParamId;
 
 pub type ObjectId = u32;
+
+/// A node in the graph (an LED strip or screen's picture comes from one).
+pub type NodeRef = crate::graph::NodeId;
 
 /// Lights a world can have; more are ignored (the first ones by list order count).
 pub const MAX_LIGHTS: usize = 16;
@@ -39,6 +47,9 @@ pub struct World {
     /// Properties that follow controls.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bindings: Vec<Binding>,
+    /// Haze in the air, 0..1: how much beams and lasers show.
+    #[serde(default)]
+    pub haze: f32,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -90,6 +101,8 @@ pub enum Kind {
     Camera(Camera),
     Light(Light),
     Path(Path),
+    Fixture(Fixture),
+    Group(Group),
 }
 
 impl Kind {
@@ -102,7 +115,118 @@ impl Kind {
                 LightKind::Directional => "sun",
             },
             Kind::Path(_) => "path",
+            Kind::Fixture(f) => match f.kind {
+                FixtureKind::Beam { zoom, .. } if zoom >= 30.0 => "wash",
+                FixtureKind::Beam { .. } => "beam",
+                FixtureKind::Laser { .. } => "laser",
+                FixtureKind::Strip { .. } => "LED strip",
+                FixtureKind::Screen { .. } => "LED screen",
+            },
+            Kind::Group(_) => "group",
         }
+    }
+}
+
+/// A stage fixture.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Fixture {
+    pub kind: FixtureKind,
+    /// Linear RGB (a strip's first colour).
+    pub color: [f32; 3],
+    /// 0..1 (more for very bright).
+    pub dimmer: f32,
+    /// Flashes per second, 0 = steady.
+    #[serde(default)]
+    pub strobe: f32,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub enum FixtureKind {
+    /// A moving head, spot, par or wash: a cone of light along its facing.
+    Beam {
+        /// Full beam angle, degrees (narrow beams under 10, washes 30 and up).
+        zoom: f32,
+        /// 0 a hard edge, 1 soft.
+        softness: f32,
+    },
+    /// A laser projector scanning `beams` lines in a pattern.
+    Laser {
+        pattern: LaserPattern,
+        beams: u32,
+        /// How far the pattern opens, degrees.
+        spread: f32,
+        /// Turns (or sweeps) per bar; negative goes the other way.
+        speed: f32,
+    },
+    /// Pixels in a line along its local X, centred on its position.
+    Strip { length: f32, pixels: u32, colors: StripColors },
+    /// A rectangle showing a node's picture; its size is its scale's x (width) and y (height).
+    Screen { source: Option<NodeRef> },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum LaserPattern {
+    /// Beams side by side in a flat fan, sweeping left and right.
+    Fan,
+    /// Beams around a cone, turning.
+    Cone,
+    /// A fan of so many beams it reads as a sheet of light.
+    Sheet,
+    /// A fan whose beams wave up and down.
+    Wave,
+}
+
+impl LaserPattern {
+    pub const ALL: [LaserPattern; 4] = [LaserPattern::Fan, LaserPattern::Cone, LaserPattern::Sheet, LaserPattern::Wave];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LaserPattern::Fan => "fan",
+            LaserPattern::Cone => "cone",
+            LaserPattern::Sheet => "sheet",
+            LaserPattern::Wave => "wave",
+        }
+    }
+}
+
+/// Where an LED strip's colours come from.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub enum StripColors {
+    /// The fixture's colour.
+    Solid,
+    /// From the fixture's colour at one end to this at the other.
+    Gradient([f32; 3]),
+    /// Sampled along a line across a node's picture (uv 0..1, y up), from `from` to `to`.
+    Node { node: NodeRef, from: [f32; 2], to: [f32; 2] },
+}
+
+/// Fixtures moved together: pan and tilt added to each, spread across the group (first
+/// member at -half the spread, last at +half), the dimmer and colour multiplied, and a chase
+/// that runs a wave of brightness through the members.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Group {
+    pub members: Vec<ObjectId>,
+    pub pan: f32,
+    pub tilt: f32,
+    pub pan_spread: f32,
+    pub tilt_spread: f32,
+    pub dimmer: f32,
+    pub tint: [f32; 3],
+    /// How much of the chase shows, 0 (none) .. 1 (members dark between the wave's peaks).
+    pub chase: f32,
+    /// Where the chase is, 0..1 around the group (drive it with an LFO to run it).
+    pub chase_phase: f32,
+}
+
+impl Default for Group {
+    fn default() -> Self {
+        Self { members: Vec::new(), pan: 0.0, tilt: 0.0, pan_spread: 0.0, tilt_spread: 0.0, dimmer: 1.0, tint: [1.0; 3], chase: 0.0, chase_phase: 0.0 }
+    }
+}
+
+impl Fixture {
+    pub fn beam(zoom: f32, color: [f32; 3]) -> Self {
+        Self { kind: FixtureKind::Beam { zoom, softness: 0.3 }, color, dimmer: 1.0, strobe: 0.0 }
     }
 }
 
@@ -346,6 +470,22 @@ pub enum Prop {
     /// The world's active camera, by its place among the cameras (0, 1, 2...). Bound on the
     /// world itself (object 0).
     Camera,
+    /// A beam's angle, degrees.
+    Zoom,
+    /// Flashes per second (0 steady).
+    Strobe,
+    /// A laser's turns per bar.
+    Speed,
+    /// How far a laser's pattern opens, degrees.
+    Spread,
+    /// A group's pan and tilt spread across its members, degrees.
+    PanSpread,
+    TiltSpread,
+    /// A group's chase: how much, and where it is.
+    Chase,
+    ChasePhase,
+    /// The world's haze (object 0).
+    Haze,
 }
 
 impl Prop {
@@ -365,6 +505,15 @@ impl Prop {
             Prop::Fov => "fov",
             Prop::Along => "along",
             Prop::Camera => "camera",
+            Prop::Zoom => "zoom",
+            Prop::Strobe => "strobe",
+            Prop::Speed => "speed",
+            Prop::Spread => "spread",
+            Prop::PanSpread => "pan spread",
+            Prop::TiltSpread => "tilt spread",
+            Prop::Chase => "chase",
+            Prop::ChasePhase => "chase phase",
+            Prop::Haze => "haze",
         }
     }
 
@@ -377,6 +526,13 @@ impl Prop {
             Kind::Camera(_) => &[X, Y, Z, Yaw, Pitch, Roll, Fov],
             Kind::Light(_) => &[X, Y, Z, Yaw, Pitch, Red, Green, Blue, Brightness],
             Kind::Path(_) => &[],
+            Kind::Fixture(f) => match f.kind {
+                FixtureKind::Beam { .. } => &[X, Y, Z, Yaw, Pitch, Red, Green, Blue, Brightness, Zoom, Strobe],
+                FixtureKind::Laser { .. } => &[X, Y, Z, Yaw, Pitch, Red, Green, Blue, Brightness, Spread, Speed, Strobe],
+                FixtureKind::Strip { .. } => &[X, Y, Z, Yaw, Pitch, Roll, Red, Green, Blue, Brightness, Strobe],
+                FixtureKind::Screen { .. } => &[X, Y, Z, Yaw, Pitch, Roll, Brightness],
+            },
+            Kind::Group(_) => &[Yaw, Pitch, PanSpread, TiltSpread, Brightness, Red, Green, Blue, Chase, ChasePhase],
         }
     }
 
@@ -392,6 +548,13 @@ impl Prop {
             Prop::Fov => (10.0, 120.0),
             Prop::Along => (0.0, 1.0),
             Prop::Camera => (0.0, 3.0),
+            Prop::Zoom => (2.0, 60.0),
+            Prop::Strobe => (0.0, 20.0),
+            Prop::Speed => (-4.0, 4.0),
+            Prop::Spread => (0.0, 120.0),
+            Prop::PanSpread => (-90.0, 90.0),
+            Prop::TiltSpread => (-60.0, 60.0),
+            Prop::Chase | Prop::ChasePhase | Prop::Haze => (0.0, 1.0),
         }
     }
 }
@@ -406,74 +569,82 @@ pub struct Binding {
 impl Object {
     pub fn get(&self, prop: Prop) -> f32 {
         let t = &self.transform;
-        match prop {
-            Prop::X => t.position[0],
-            Prop::Y => t.position[1],
-            Prop::Z => t.position[2],
-            Prop::Yaw => t.rotation[0],
-            Prop::Pitch => t.rotation[1],
-            Prop::Roll => t.rotation[2],
-            Prop::Scale => t.scale[0],
-            Prop::Red | Prop::Green | Prop::Blue => {
-                let c = match &self.kind {
-                    Kind::Mesh(m) => m.color,
-                    Kind::Light(l) => l.color,
-                    Kind::Camera(_) | Kind::Path(_) => [0.0; 3],
-                };
-                c[prop as usize - Prop::Red as usize]
-            }
-            Prop::Brightness => match &self.kind {
-                Kind::Mesh(m) => m.emissive,
-                Kind::Light(l) => l.intensity,
-                Kind::Camera(_) | Kind::Path(_) => 0.0,
-            },
-            Prop::Fov => match &self.kind {
-                Kind::Camera(c) => c.fov,
-                _ => 0.0,
-            },
-            Prop::Along => match &self.kind {
-                Kind::Camera(Camera { rig: Some(r), .. }) => r.along,
-                _ => 0.0,
-            },
-            Prop::Camera => 0.0,
+        let rgb = |i: usize| match &self.kind {
+            Kind::Mesh(m) => m.color[i],
+            Kind::Light(l) => l.color[i],
+            Kind::Fixture(f) => f.color[i],
+            Kind::Group(g) => g.tint[i],
+            Kind::Camera(_) | Kind::Path(_) => 0.0,
+        };
+        match (prop, &self.kind) {
+            (Prop::Yaw, Kind::Group(g)) => g.pan,
+            (Prop::Pitch, Kind::Group(g)) => g.tilt,
+            (Prop::X, _) => t.position[0],
+            (Prop::Y, _) => t.position[1],
+            (Prop::Z, _) => t.position[2],
+            (Prop::Yaw, _) => t.rotation[0],
+            (Prop::Pitch, _) => t.rotation[1],
+            (Prop::Roll, _) => t.rotation[2],
+            (Prop::Scale, _) => t.scale[0],
+            (Prop::Red, _) => rgb(0),
+            (Prop::Green, _) => rgb(1),
+            (Prop::Blue, _) => rgb(2),
+            (Prop::Brightness, Kind::Mesh(m)) => m.emissive,
+            (Prop::Brightness, Kind::Light(l)) => l.intensity,
+            (Prop::Brightness, Kind::Fixture(f)) => f.dimmer,
+            (Prop::Brightness, Kind::Group(g)) => g.dimmer,
+            (Prop::Fov, Kind::Camera(c)) => c.fov,
+            (Prop::Along, Kind::Camera(Camera { rig: Some(r), .. })) => r.along,
+            (Prop::Zoom, Kind::Fixture(Fixture { kind: FixtureKind::Beam { zoom, .. }, .. })) => *zoom,
+            (Prop::Strobe, Kind::Fixture(f)) => f.strobe,
+            (Prop::Speed, Kind::Fixture(Fixture { kind: FixtureKind::Laser { speed, .. }, .. })) => *speed,
+            (Prop::Spread, Kind::Fixture(Fixture { kind: FixtureKind::Laser { spread, .. }, .. })) => *spread,
+            (Prop::PanSpread, Kind::Group(g)) => g.pan_spread,
+            (Prop::TiltSpread, Kind::Group(g)) => g.tilt_spread,
+            (Prop::Chase, Kind::Group(g)) => g.chase,
+            (Prop::ChasePhase, Kind::Group(g)) => g.chase_phase,
+            _ => 0.0,
         }
     }
 
     pub fn set(&mut self, prop: Prop, v: f32) {
         let t = &mut self.transform;
-        match prop {
-            Prop::X => t.position[0] = v,
-            Prop::Y => t.position[1] = v,
-            Prop::Z => t.position[2] = v,
-            Prop::Yaw => t.rotation[0] = v,
-            Prop::Pitch => t.rotation[1] = v,
-            Prop::Roll => t.rotation[2] = v,
-            Prop::Scale => t.scale = [v; 3],
-            Prop::Red | Prop::Green | Prop::Blue => {
+        match (prop, &mut self.kind) {
+            (Prop::Yaw, Kind::Group(g)) => g.pan = v,
+            (Prop::Pitch, Kind::Group(g)) => g.tilt = v,
+            (Prop::X, _) => t.position[0] = v,
+            (Prop::Y, _) => t.position[1] = v,
+            (Prop::Z, _) => t.position[2] = v,
+            (Prop::Yaw, _) => t.rotation[0] = v,
+            (Prop::Pitch, _) => t.rotation[1] = v,
+            (Prop::Roll, _) => t.rotation[2] = v,
+            (Prop::Scale, _) => t.scale = [v; 3],
+            (Prop::Red | Prop::Green | Prop::Blue, kind) => {
                 let i = prop as usize - Prop::Red as usize;
-                match &mut self.kind {
+                match kind {
                     Kind::Mesh(m) => m.color[i] = v,
                     Kind::Light(l) => l.color[i] = v,
+                    Kind::Fixture(f) => f.color[i] = v,
+                    Kind::Group(g) => g.tint[i] = v,
                     Kind::Camera(_) | Kind::Path(_) => {}
                 }
             }
-            Prop::Brightness => match &mut self.kind {
-                Kind::Mesh(m) => m.emissive = v.max(0.0),
-                Kind::Light(l) => l.intensity = v.max(0.0),
-                Kind::Camera(_) | Kind::Path(_) => {}
-            },
-            Prop::Fov => {
-                if let Kind::Camera(c) = &mut self.kind {
-                    c.fov = v.clamp(1.0, 170.0);
-                }
-            }
-            Prop::Along => {
-                if let Kind::Camera(Camera { rig: Some(r), .. }) = &mut self.kind {
-                    r.along = v;
-                }
-            }
-            // The world's, set by `World::set_camera_index`.
-            Prop::Camera => {}
+            (Prop::Brightness, Kind::Mesh(m)) => m.emissive = v.max(0.0),
+            (Prop::Brightness, Kind::Light(l)) => l.intensity = v.max(0.0),
+            (Prop::Brightness, Kind::Fixture(f)) => f.dimmer = v.max(0.0),
+            (Prop::Brightness, Kind::Group(g)) => g.dimmer = v.max(0.0),
+            (Prop::Fov, Kind::Camera(c)) => c.fov = v.clamp(1.0, 170.0),
+            (Prop::Along, Kind::Camera(Camera { rig: Some(r), .. })) => r.along = v,
+            (Prop::Zoom, Kind::Fixture(Fixture { kind: FixtureKind::Beam { zoom, .. }, .. })) => *zoom = v.clamp(0.5, 120.0),
+            (Prop::Strobe, Kind::Fixture(f)) => f.strobe = v.max(0.0),
+            (Prop::Speed, Kind::Fixture(Fixture { kind: FixtureKind::Laser { speed, .. }, .. })) => *speed = v,
+            (Prop::Spread, Kind::Fixture(Fixture { kind: FixtureKind::Laser { spread, .. }, .. })) => *spread = v.clamp(0.0, 180.0),
+            (Prop::PanSpread, Kind::Group(g)) => g.pan_spread = v,
+            (Prop::TiltSpread, Kind::Group(g)) => g.tilt_spread = v,
+            (Prop::Chase, Kind::Group(g)) => g.chase = v.clamp(0.0, 1.0),
+            (Prop::ChasePhase, Kind::Group(g)) => g.chase_phase = v,
+            // The world's own (`Camera`, `Haze`) are set on the world.
+            _ => {}
         }
     }
 }
@@ -576,6 +747,11 @@ impl World {
     pub fn remove(&mut self, id: ObjectId) {
         self.objects.retain(|o| o.id != id);
         for o in &mut self.objects {
+            if let Kind::Group(g) = &mut o.kind {
+                g.members.retain(|m| *m != id);
+            }
+        }
+        for o in &mut self.objects {
             if let Kind::Camera(c) = &mut o.kind {
                 if c.rig.is_some_and(|r| r.path == id) {
                     c.rig = None;
@@ -648,6 +824,14 @@ impl World {
                         (o.transform.matrix().transform_point3(lo + ld * t) - origin).length()
                     })
                 }
+                Kind::Fixture(Fixture { kind: FixtureKind::Screen { .. }, .. }) => {
+                    let inv = o.transform.matrix().inverse();
+                    let (lo, ld) = (inv.transform_point3(origin), inv.transform_vector3(dir));
+                    ray_box(lo, ld, Vec3::new(-0.5, -0.5, -0.05), Vec3::new(0.5, 0.5, 0.05))
+                        .map(|t| (o.transform.matrix().transform_point3(lo + ld * t) - origin).length())
+                }
+                // Groups have no place of their own.
+                Kind::Group(_) => None,
                 // A path is picked by its keys.
                 Kind::Path(p) => p
                     .keys
@@ -667,7 +851,7 @@ impl World {
 
     /// A small stage to start from: floor, back wall, risers, a few lights and two cameras.
     pub fn starter() -> World {
-        let mut w = World { objects: Vec::new(), next_id: 1, camera: None, background: [0.01, 0.01, 0.015], ambient: [0.03, 0.03, 0.04], bindings: Vec::new() };
+        let mut w = World { objects: Vec::new(), next_id: 1, camera: None, background: [0.01, 0.01, 0.015], ambient: [0.03, 0.03, 0.04], bindings: Vec::new(), haze: 0.0 };
         let mut floor = Transform::at([0.0, 0.0, 0.0]);
         floor.scale = [16.0, 1.0, 12.0];
         w.add("floor", floor, Kind::Mesh(Mesh { roughness: 0.9, ..Mesh::new(Shape::Plane, [0.08, 0.08, 0.09]) }));
@@ -699,6 +883,32 @@ impl World {
         let cam = w.add("camera", front, Kind::Camera(Camera::default()));
         let side = Transform { position: [7.0, 3.0, 5.0], rotation: [50.0, -15.0, 0.0], ..Default::default() };
         w.add("camera", side, Kind::Camera(Camera::default()));
+        // The rig: a truss over the stage with six beam heads in a group (fanned out by the
+        // group's pan spread), a wash, two lasers at the front, and LED strips along the stage's
+        // front edge, all in a light haze.
+        w.haze = 0.35;
+        let mut truss = Transform::at([0.0, 5.6, -1.5]);
+        truss.scale = [9.0, 0.3, 0.3];
+        w.add("truss", truss, Kind::Mesh(Mesh { roughness: 0.4, ..Mesh::new(Shape::Box, [0.25, 0.25, 0.27]) }));
+        let mut heads = Vec::new();
+        for i in 0..6 {
+            let x = -3.75 + i as f32 * 1.5;
+            let t = Transform { position: [x, 5.3, -1.5], rotation: [0.0, -75.0, 0.0], ..Default::default() };
+            let colour = if i % 2 == 0 { [1.0, 0.25, 0.8] } else { [0.3, 0.6, 1.0] };
+            heads.push(w.add("head", t, Kind::Fixture(Fixture::beam(5.0, colour))));
+        }
+        w.add("heads", Transform::default(), Kind::Group(Group { members: heads, pan_spread: 50.0, ..Default::default() }));
+        let wash = Transform { position: [0.0, 5.5, 3.0], rotation: [0.0, -60.0, 0.0], ..Default::default() };
+        w.add("wash", wash, Kind::Fixture(Fixture { dimmer: 0.4, ..Fixture::beam(40.0, [1.0, 0.85, 0.7]) }));
+        for (x, yaw) in [(-3.5f32, 20.0f32), (3.5, -20.0)] {
+            let t = Transform { position: [x, 0.7, 0.2], rotation: [yaw + 180.0, 8.0, 0.0], ..Default::default() };
+            let kind = FixtureKind::Laser { pattern: LaserPattern::Fan, beams: 9, spread: 50.0, speed: 0.25 };
+            w.add("laser", t, Kind::Fixture(Fixture { kind, color: [0.1, 1.0, 0.25], dimmer: 0.8, strobe: 0.0 }));
+        }
+        for x in [-2.0f32, 2.0] {
+            let kind = FixtureKind::Strip { length: 3.6, pixels: 144, colors: StripColors::Gradient([0.2, 0.4, 1.0]) };
+            w.add("strip", Transform::at([x, 0.62, 0.02]), Kind::Fixture(Fixture { kind, color: [1.0, 0.1, 0.5], dimmer: 1.0, strobe: 0.0 }));
+        }
         // A dolly: a sweep across the front of the stage, an 8-bar loop.
         let key = |position: [f32; 3], yaw: f32, pitch: f32, fov: f32| PathKey { position, rotation: [yaw, pitch, 0.0], fov };
         let sweep = Path {
@@ -718,7 +928,7 @@ impl World {
     }
 
     pub fn empty() -> World {
-        let mut w = World { objects: Vec::new(), next_id: 1, camera: None, background: [0.02, 0.02, 0.025], ambient: [0.15, 0.15, 0.17], bindings: Vec::new() };
+        let mut w = World { objects: Vec::new(), next_id: 1, camera: None, background: [0.02, 0.02, 0.025], ambient: [0.15, 0.15, 0.17], bindings: Vec::new(), haze: 0.0 };
         let cam = w.add("camera", Transform { position: [0.0, 1.6, 6.0], ..Default::default() }, Kind::Camera(Camera::default()));
         w.camera = Some(cam);
         w
@@ -754,19 +964,74 @@ pub struct WorldDesc {
 impl WorldDesc {
     /// The world as this frame's control values set it.
     pub fn resolve(&self, values: &std::collections::HashMap<String, [f32; 2]>) -> World {
-        if self.bound.is_empty() {
-            return (*self.world).clone();
-        }
         let mut w = (*self.world).clone();
         for (object, prop, name) in self.bound.iter() {
             let Some(v) = values.get(name) else { continue };
-            if *prop == Prop::Camera {
-                w.set_camera_index(v[0]);
-            } else if let Some(o) = w.object_mut(*object) {
-                o.set(*prop, v[0]);
+            match prop {
+                Prop::Camera => w.set_camera_index(v[0]),
+                Prop::Haze => w.haze = v[0].clamp(0.0, 1.0),
+                _ => {
+                    if let Some(o) = w.object_mut(*object) {
+                        o.set(*prop, v[0]);
+                    }
+                }
             }
         }
+        w.apply_groups();
         w
+    }
+}
+
+impl World {
+    /// Applies every group to its members (call on a resolved copy, once).
+    pub fn apply_groups(&mut self) {
+        let groups: Vec<Group> = self.objects.iter().filter_map(|o| match &o.kind {
+            Kind::Group(g) => Some(g.clone()),
+            _ => None,
+        }).collect();
+        for g in groups {
+            let members: Vec<ObjectId> = g.members.iter().copied().filter(|m| matches!(self.object(*m).map(|o| &o.kind), Some(Kind::Fixture(_)))).collect();
+            let n = members.len();
+            for (i, id) in members.iter().enumerate() {
+                let f = if n > 1 { i as f32 / (n - 1) as f32 - 0.5 } else { 0.0 };
+                let wave = 0.5 + 0.5 * (std::f32::consts::TAU * (g.chase_phase - i as f32 / n.max(1) as f32)).cos();
+                let Some(o) = self.object_mut(*id) else { continue };
+                o.transform.rotation[0] += g.pan + g.pan_spread * f;
+                o.transform.rotation[1] += g.tilt + g.tilt_spread * f;
+                if let Kind::Fixture(fx) = &mut o.kind {
+                    fx.dimmer *= g.dimmer * (1.0 - g.chase + g.chase * wave);
+                    for c in 0..3 {
+                        fx.color[c] *= g.tint[c];
+                    }
+                }
+            }
+        }
+    }
+
+    /// The nodes whose pictures this world shows (LED strips and screens).
+    pub fn sources(&self) -> Vec<NodeRef> {
+        let mut out = Vec::new();
+        for o in &self.objects {
+            if let Kind::Fixture(f) = &o.kind {
+                match &f.kind {
+                    FixtureKind::Strip { colors: StripColors::Node { node, .. }, .. } => out.push(*node),
+                    FixtureKind::Screen { source: Some(node) } => out.push(*node),
+                    _ => {}
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// Fixture `o`'s brightness at `seconds`, strobe included.
+    pub fn strobe_level(f: &Fixture, seconds: f64) -> f32 {
+        if f.strobe <= 0.0 {
+            return 1.0;
+        }
+        // A short flash at the start of each period.
+        if (seconds * f.strobe as f64).fract() < 0.25 { 1.0 } else { 0.0 }
     }
 }
 

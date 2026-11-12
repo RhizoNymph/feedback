@@ -480,11 +480,37 @@ two cameras) or **World: empty** (just a camera). Units are metres, with Y up.
   - With **bars** at 0, the camera sits at **along** (0..1). Make that a control (◇) to drive it with a knob, an LFO, the timeline's keyframes or Live.
   - The stage starter has one: **dolly1** sweeps across the front in 8 bars.
 - **Cutting between cameras:** click a camera under ACTIVE CAMERA. **◇ as control** turns the active camera into a control (0, 1, 2... in camera order). Cuts then go into takes, scenes and the timeline, and MIDI or a modulator can cut.
+- **Stage light** (ADR-86): ADD has **beam**, **wash**, **laser**, **LED strip**, **LED screen**
+  and **group**. Fixtures face along their -Z, so a fixture's yaw is its pan and its pitch its
+  tilt. New ones hang 5 m up, aimed at the floor.
+  - **Beam and wash heads** throw a cone of light: **zoom** is the beam's angle (a beam under
+    10°, a wash 30° and up) and **softness** its edge. They light the surfaces they hit, and in
+    **haze** (WORLD) they show as shafts: brighter where they point toward the camera, with the
+    haze drifting through them. They stop at the floor.
+  - **Lasers** draw beams in a pattern (**fan**, **cone**, **sheet**, **wave**) with a number of
+    **beams**, a **spread** and a **speed** in turns per bar. They show more in haze.
+  - **LED strips** are a row of pixels along their local X (**length**, **pixels**). Their colours
+    come from the fixture's colour (**solid**), a **gradient** to an end colour, or **from** any
+    node's picture: sampled along a line across it (**from u/v**, **to u/v**; v runs up). A
+    shader then plays the strip.
+  - **LED screens** show a node's picture (**shows**). Their size is the scale's x and y.
+  - Every fixture has **brightness** (the dimmer) and **strobe** (flashes per second), and a
+    colour.
+  - A **group** moves its member fixtures together. It adds **pan** (yaw) and **tilt** (pitch),
+    spread across the members first to last (**pan spread**, **tilt spread**), multiplies their
+    **brightness** and colour, and runs a **chase**: a wave of brightness through the members,
+    as strong as **chase**, at **chase phase**. Drive the phase with an LFO to run it. Click
+    fixtures under **members** to add or take them out.
+  - Like everything else, any of these can be a control (◇), haze included.
+  - The stage starter has a rig to start from: a truss with six beam heads fanned by a group,
+    a wash, two lasers and two LED strips along the stage front, in light haze.
+  - Light from the world is high dynamic range, so a Glow node after the World node blooms
+    the beams and lasers.
 - The world is saved inside `project.json` with its node, and undo covers it.
 - **Cost:** about 200 objects with 8 lights at 1080p take 1.2 ms of render work (median, RTX
   3050 Ti), with 4x anti-aliasing.
-- **Coming next** (ADR-83): stage light (beams, lasers, LED strips and screens, haze), smoke,
-  and output to real lights.
+- **Coming next** (ADR-83): simulated smoke (fog machines, hazers, fans) and output to real
+  lights.
 
 ## Audio engine and instruments
 

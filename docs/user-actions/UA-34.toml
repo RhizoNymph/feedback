@@ -1,0 +1,16 @@
+id = 34
+title = "Light the stage: beams in haze, a laser, a group chase, and an LED strip played by a shader"
+phase = "14"
+blocking = false
+why = """The fixtures are tested on the GPU and the starter rig was checked in the app at 60 fps. Driving it by hand (dragging properties, making controls, routing LFOs) wasn't done here."""
+steps = [
+  "Library → 3D → World: stage, then a Glow node after it as the background. Drag haze in WORLD between 0 and 1: the beams and lasers fade in and out.",
+  "Select heads1 (the group): drag pan spread and tilt, then ◇ chase phase and route an LFO to it with chase at 1: a wave runs through the six heads.",
+  "Select a laser: try the cone and wave patterns and change speed.",
+  "Add a shader node (any Generate preset), then select strip1 and click from <your node>: the strip plays the middle line of that picture. Drag from v / to v to move the line.",
+  "Add an LED screen showing that node and place it on the back wall.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

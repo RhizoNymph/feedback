@@ -1284,7 +1284,9 @@ impl Graph {
                 return;
             }
             state.insert(id, false);
-            for input in index[&id].inputs.iter().flatten() {
+            // A World node's LED strips and screens show other nodes: those come first.
+            let sources = index[&id].world.as_ref().map(|w| w.sources()).unwrap_or_default();
+            for input in index[&id].inputs.iter().flatten().chain(sources.iter()) {
                 if index.contains_key(input) {
                     visit(*input, index, state, order);
                 }
