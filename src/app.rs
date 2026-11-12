@@ -12,6 +12,7 @@ mod midi_ui;
 mod modulators_ui;
 mod output_ui;
 mod perform_ui;
+mod project_ui;
 mod rename_ui;
 mod scripts_ui;
 mod settings_ui;
@@ -53,12 +54,18 @@ gpui_kit::actions!(
     [
         Save, TogglePause, Restart, AddNode, DeleteNode, CloseEditor, Undo, Redo, MakeKnob,
         ToggleMaximize, TogglePrimarySidebar, ToggleSecondarySidebar, ToggleBottomPanel,
+        NewProject, OpenProject, SaveProjectAs, Exit,
     ]
 );
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-s", Save, None),
+        // Projects (Ctrl+N already adds a node).
+        KeyBinding::new("ctrl-shift-n", NewProject, None),
+        KeyBinding::new("ctrl-o", OpenProject, None),
+        KeyBinding::new("ctrl-shift-s", SaveProjectAs, None),
+        KeyBinding::new("ctrl-q", Exit, None),
         KeyBinding::new("ctrl-n", AddNode, None),
         KeyBinding::new("ctrl-p", TogglePause, None),
         KeyBinding::new("ctrl-z", Undo, None),
@@ -206,6 +213,15 @@ pub struct FeedbackApp {
     live_rename: Option<(usize, Entity<InputState>, Subscription)>,
     /// The Live clock last handed to the audio engine (outer `None`: nothing sent yet).
     live_engine_key: Option<Option<(usize, u64)>>,
+    /// The graph as last saved or loaded (JSON), for unsaved changes.
+    saved_graph: String,
+    window_title: String,
+    /// When unsaved changes were last looked for, and whether there were any.
+    unsaved_seen: (Instant, bool),
+    /// Exit has been asked and answered: the window may close.
+    exiting: bool,
+    /// Takes in the renderer's frames; replaced (and so stopped) with the renderer.
+    frames_task: Option<Task<()>>,
     /// The last value each control sent as MIDI CC: (control, axis) -> 7- or 14-bit value.
     cc_sent: HashMap<(ParamId, usize), u16>,
     graph_view: GraphView,
@@ -322,23 +338,8 @@ impl FeedbackApp {
             Err(_) => (Graph::starter(), None),
         };
 
-        let renderer = renderer::spawn(Scene {
-            nodes: Vec::new(),
-            order: Vec::new(),
-            resolution: graph.resolution,
-            preview_width: NODE_W as u32,
-            ..Default::default()
-        });
-
-        let frames = renderer.frames.clone();
-        cx.spawn(async move |this, cx| {
-            while let Ok(frame) = frames.recv_async().await {
-                if this.update(cx, |this, cx| this.apply_frame(frame, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        // Replaced by `start_renderer` once the app exists.
+        let renderer = renderer::spawn(Scene { resolution: graph.resolution, preview_width: NODE_W as u32, ..Default::default() });
 
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
@@ -431,6 +432,11 @@ impl FeedbackApp {
             bridge: crate::live_bridge::LiveBridge::new(),
             live_rename: None,
             live_engine_key: None,
+            saved_graph: String::new(),
+            window_title: String::new(),
+            unsaved_seen: (Instant::now(), false),
+            exiting: false,
+            frames_task: None,
             cc_sent: HashMap::new(),
             graph_view: GraphView::All,
             stats: std::env::var_os("FEEDBACK_STATS").map(|_| Stats::new()),
@@ -500,6 +506,19 @@ impl FeedbackApp {
             window_width: Rc::new(Cell::new(1600.0)),
             scale: Rc::new(Cell::new(1.0)),
         };
+        // Keep the first renderer, and take in its frames.
+        let frames = app.renderer.frames.clone();
+        app.frames_task = Some(cx.spawn(async move |this, cx| {
+            while let Ok(frame) = frames.recv_async().await {
+                if this.update(cx, |this, cx| this.apply_frame(frame, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+        app.mark_saved();
+        // The close button asks about unsaved changes first.
+        let me = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| me.update(cx, |this, cx| this.should_close(window, cx)).unwrap_or(true));
         // Start with the last node of the chain filling the background.
         app.background = app.graph.render_order().last().copied();
         let first = app.graph.nodes.first().map(|n| n.id);
@@ -757,12 +776,7 @@ impl FeedbackApp {
     }
 
     fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
-        let plugins = self.save_plugin_states();
-        self.status = Some(match plugins.and_then(|()| self.graph.save(&self.project_dir)) {
-            Ok(()) => format!("saved to {}", self.project_dir.display()).into(),
-            Err(e) => format!("save failed: {e:#}").into(),
-        });
-        cx.notify();
+        self.save_project(cx);
     }
 
     fn add_node(&mut self, _: &AddNode, window: &mut Window, cx: &mut Context<Self>) {
@@ -1920,6 +1934,7 @@ impl Render for FeedbackApp {
         self.window_width.set(f32::from(window.viewport_size().width));
         self.sync_bpm_field(window, cx);
         self.sync_text_inputs(window, cx);
+        self.sync_title(window);
         // A maximized pane that has been closed lets go, so reopening it doesn't re-maximize.
         let max = self.maximized_pane();
         if max.is_none() {
@@ -1928,6 +1943,10 @@ impl Render for FeedbackApp {
         let tree = div()
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::new_project))
+            .on_action(cx.listener(Self::open_project_action))
+            .on_action(cx.listener(Self::save_project_as))
+            .on_action(cx.listener(Self::exit))
             .on_action(cx.listener(Self::add_node))
             .on_action(cx.listener(Self::delete_node))
             .on_action(cx.listener(Self::toggle_pause))
@@ -1946,6 +1965,7 @@ impl Render for FeedbackApp {
             .flex_col()
             .bg(rgb(colors::BG))
             .text_color(rgb(colors::TEXT))
+            .child(self.render_menu_bar(cx))
             .child(self.render_toolbar(cx))
             .child(self.render_control_bar(cx))
             .child(

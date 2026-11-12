@@ -1,0 +1,15 @@
+id = 31
+title = "Try New, Open, Save As and the unsaved-changes prompt"
+phase = "13"
+blocking = false
+why = """Switching projects in place was checked with a hook calling the same code, and the menu and Exit by clicks. The native folder dialogs and the Save / Don't Save / Cancel prompt couldn't be driven from here."""
+steps = [
+  "File → New Project…, name it: the app should switch to the starter patch in that folder, with MIDI and audio still working.",
+  "Move a node, then File → Open Project…: it should ask Save / Don't Save / Cancel first. Cancel should leave everything as it was.",
+  "File → Save As… to a new folder: the copy should open with its media and plugin states, and the title should show the new name.",
+  "Make a change and close the window with ×: it should ask before closing.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

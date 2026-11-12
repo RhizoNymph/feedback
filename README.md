@@ -38,6 +38,30 @@ cargo run --release -- [project-dir]   # defaults to the current directory
   **controls: 2 rows / 1 row** toggle in the toolbar keeps it to one row, and **▴ hide** at its
   top right folds it to a slim strip (click **▾ controls** to bring it back).
 
+## Projects: the File menu
+
+A project is a folder: `project.json`, `shaders/`, `scripts/`, `plugins/` (plugin states),
+`media/` and so on. The app opens the folder given on the command line (or the current one), and
+the **File** menu at the very top manages projects from then on without restarting:
+
+| | | |
+|---|---|---|
+| **New Project…** | Ctrl+Shift+N | Pick where its folder goes; it starts as the starter patch. |
+| **Open Project…** | Ctrl+O | Pick a project folder. |
+| **Save** | Ctrl+S | Writes the project (and plugin states) where it is. |
+| **Save As…** | Ctrl+Shift+S | Copies the project folder (media, plugin states, library...) to a new folder, saves into it and carries on there. |
+| **Exit** | Ctrl+Q | Closes the app. |
+
+(Ctrl+N still adds a node.) New, Open, Exit and the window's close button first ask about unsaved
+changes: Save, Don't Save or Cancel. The window title and the bar beside File show the project,
+with • while there are unsaved changes.
+
+Switching projects keeps the audio device, MIDI ports, Push 2, the Live bridge and the audio
+card's source connected. Everything that belongs to the project starts afresh: its graph and
+renderer, audio nodes and plugins, undo, selection, views, output windows and the library
+panel's open sections. A switch takes about two thirds of a second, while the new renderer
+compiles.
+
 ## Layout: collapsing sidebars and maximizing panes
 
 The window has a primary sidebar on the left (the **Library**, **MIDI** or **PERFORM** panel),

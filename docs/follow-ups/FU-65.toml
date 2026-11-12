@@ -1,0 +1,7 @@
+id = 65
+title = "File menu: Open Recent, and recent projects on the start screen"
+phase = "13"
+priority = "low"
+why = """ADR-82's File menu has New, Open, Save, Save As and Exit. Reopening a project means browsing to its folder each time."""
+details = """Keep the last 10 project folders in the settings file and show them under File → Open Recent (and in the Windows jump list via `add_recent_document`)."""
+status = "open"

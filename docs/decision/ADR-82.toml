@@ -1,0 +1,45 @@
+id = 82
+title = "A File menu (New, Open, Save, Save As, Exit) that switches projects in place, keeping devices connected"
+status = "accepted"
+date = "2026-11-11"
+phase = "13"
+context = """A project was the folder given on the command line, fixed for the session: to change project you restarted the app. The user asked for the standard New, Open, Save, Save As and Exit flow in a menu bar at the top."""
+decision = """**The menu.**
+- A thin bar above the toolbar holds a **File** button (gpui-component's dropdown menu, which shows the shortcuts) and the project's path, marked while there are unsaved changes. The window title says the same: `<project> • — feedback`.
+- New Project… is Ctrl+Shift+N, Open Project… Ctrl+O, Save Ctrl+S, Save As… Ctrl+Shift+S and Exit Ctrl+Q. Ctrl+N keeps adding a node.
+
+**Unsaved changes.**
+- The graph's JSON is kept as it was at load or save, and compared with the graph now (at most twice a second for the title). Edited shaders and scripts also count.
+- New, Open, Exit and the window's close button (`on_window_should_close`) ask: Save / Don't Save / Cancel.
+
+**New** asks where the new folder goes (the save dialog, starting next to the current project), writes the starter patch there and opens it. A folder that already holds a project is refused.
+
+**Open** asks for a folder. One without `project.json` is refused with a hint.
+
+**Save As** asks for a new folder and copies the project folder into it, so media, plugin states, the project library and anything else it refers to by relative path come along. It then saves into it, writing every shader, and carries on there. A folder inside the project itself is refused.
+
+**Switching in place.**
+- The app stays; the project's parts are replaced.
+  - **Kept:** the audio device, MIDI ports, Push 2, the Live bridge and the audio card's source, so nothing has to reconnect or be re-allowed.
+  - **Replaced:** the audio nodes and plugins come out of the engine before the new graph goes in, because node ids repeat between projects. Plugin editors close and CLAP instances shut down as on delete.
+  - **Restarted:** the renderer. Compiled pipelines, feedback textures, video sources and segmentation sessions belong to the old project. The old render thread ends once nothing reads its frames: its frame task is dropped with it.
+  - **Cleared:** undo, selection, views, output windows and NDI senders, the Claude pane (it runs in the old folder), modulation and script state, MIDI learn, the performance state.
+  - **Reloaded:** the project library and the panel's open sections.
+- Then the transport restarts at bar 1 with the new tempo and Link setting, and the first node is selected with the last one as background, as at startup.
+
+**Checked:**
+- In the app, with a temporary hook that called the same `open_project` five seconds after starting:
+  - The rainbow test project switched to the flow test project: the title, path, graph, controls and picture were all the new project's.
+  - The old render thread logged that it stopped.
+  - There was one 0.66 s stall while the new renderer started and compiled, then 60 fps. The late frames matched the same project opened directly, given the machine's load at the time.
+- A click on File opened the menu with its five items and shortcuts. A click on Exit closed the app.
+- A test of Save As's folder copy, and of New refusing a folder that already holds a project."""
+alternatives = """- **Recreating the whole app view per project.** It's simpler, but MIDI's helper threads (clock, notes out) and the Push 2 and bridge threads outlive the view. They would hold ports and devices, so the new app couldn't open them.
+- **Restarting the process with the new folder.** It's a clean slate, but there's a visible restart, devices reconnect, and on Windows the MIDI ports are briefly busy.
+- **An untitled in-memory project for New** (saved later). A project is a folder with files the shaders refer to, so it needs a place from the start.
+- **gpui-component's AppMenuBar.** It reads platform menus that this build doesn't feed on Windows; a dropdown on a button is the same to use and fully under our control."""
+consequences = """- The open project is no longer fixed for the session: anything that cached `project_dir` has to be reset in `open_project`.
+- There's no Open Recent yet (FU-65).
+- Save As copies everything in the folder, including large media files."""
+overruled = false
+overrule_notes = ""
