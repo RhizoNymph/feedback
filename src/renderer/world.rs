@@ -317,6 +317,52 @@ fn fs(i: BOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+const GLOW: &str = r#"
+// The smoke box's inside faces (so it's drawn with the camera inside too), marching the smoke
+// along the view from where the ray enters the box to this face.
+struct GOut { @builtin(position) clip: vec4<f32>, @location(0) world: vec3<f32> };
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> GOut {
+    // 36 corners of a unit cube, from the vertex index.
+    var faces = array<vec3<i32>, 6>(vec3(0, 1, 2), vec3(0, 2, 1), vec3(1, 0, 2), vec3(1, 2, 0), vec3(2, 0, 1), vec3(2, 1, 0));
+    let face = i / 6u;
+    let corner = array<vec2<f32>, 6>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0))[i % 6u];
+    let axis = face / 2u;
+    let side = f32(face % 2u);
+    var p = vec3<f32>(0.0);
+    let u = (axis + 1u) % 3u;
+    let v = (axis + 2u) % 3u;
+    p[axis] = side;
+    p[u] = corner.x;
+    p[v] = corner.y;
+    let w = frame.smoke_min.xyz + p * frame.smoke_size.xyz;
+    var o: GOut;
+    o.clip = frame.view_proj * vec4<f32>(w, 1.0);
+    o.world = w;
+    return o;
+}
+
+@fragment
+fn fs(i: GOut) -> @location(0) vec4<f32> {
+    let o = frame.eye.xyz;
+    let d = normalize(i.world - o);
+    let t_far = length(i.world - o);
+    let lo = (frame.smoke_min.xyz - o) / d;
+    let hi = (frame.smoke_min.xyz + frame.smoke_size.xyz - o) / d;
+    let t_near = max(max(max(min(lo.x, hi.x), min(lo.y, hi.y)), min(lo.z, hi.z)), 0.0);
+    let span = max(t_far - t_near, 0.0);
+    let step = span / 12.0;
+    var sum = 0.0;
+    for (var s = 0u; s < 12u; s = s + 1u) {
+        sum = sum + smoke_at(o + d * (t_near + (f32(s) + 0.5) * step));
+    }
+    // Lit by the room: ambient, plus a little of its own so it reads in a dark room.
+    let light = (frame.ambient.rgb * 6.0 + vec3<f32>(0.02)) * sum * step * frame.smoke_size.w;
+    return vec4<f32>(light, 0.0);
+}
+"#;
+
 const LASER: &str = r#"
 struct LIn { @location(0) pos: vec3<f32>, @location(1) color: vec4<f32> };
 struct LOut { @builtin(position) clip: vec4<f32>, @location(0) color: vec4<f32>, @location(1) world: vec3<f32> };
@@ -462,6 +508,7 @@ pub struct WorldRenderer {
     screen_pipeline: wgpu::RenderPipeline,
     beam_pipeline: wgpu::RenderPipeline,
     laser_pipeline: wgpu::RenderPipeline,
+    glow_pipeline: wgpu::RenderPipeline,
     sample_pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     screen_layout: wgpu::BindGroupLayout,
@@ -659,6 +706,30 @@ impl WorldRenderer {
             cache: None,
         });
 
+        let glow = module("world smoke glow", GLOW);
+        let glow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("world smoke glow"),
+            layout: Some(&pipeline_layout(&[Some(&layout)])),
+            vertex: wgpu::VertexState { module: &glow, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            fragment: Some(wgpu::FragmentState {
+                module: &glow,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(additive()), write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            // Over everything: the smoke between the eye and the far wall of the box.
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample,
+            multiview_mask: None,
+            cache: None,
+        });
         let laser = module("world lasers", LASER);
         let laser_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4];
         let laser_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -719,6 +790,7 @@ impl WorldRenderer {
             screen_pipeline,
             beam_pipeline,
             laser_pipeline,
+            glow_pipeline,
             sample_pipeline,
             layout,
             screen_layout,
@@ -1028,7 +1100,7 @@ impl WorldRenderer {
             ambient: [world.ambient[0], world.ambient[1], world.ambient[2], world.haze],
             counts: [count as u32, 0, 0, 0],
             smoke_min: [smoke_min.x, smoke_min.y, smoke_min.z, if has_smoke { 1.0 } else { 0.0 }],
-            smoke_size: [smoke_size.x, smoke_size.y, smoke_size.z, 0.0],
+            smoke_size: [smoke_size.x, smoke_size.y, smoke_size.z, air.map_or(0.0, |(a, _)| a.glow)],
             lights,
         };
         queue.write_buffer(&slot.uniforms, 0, bytemuck::bytes_of(&u));
@@ -1105,6 +1177,12 @@ impl WorldRenderer {
                 pass.set_bind_group(1, bind, &[]);
                 pass.draw(0..6, 0..1);
             }
+        }
+        if has_smoke && air.is_some_and(|(a, _)| a.glow > 0.0) {
+            // Inside faces only: a ray crosses the box once.
+            pass.set_pipeline(&self.glow_pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.draw(0..36, 0..1);
         }
         if let Some(buffer) = &beam_buffer {
             pass.set_pipeline(&self.beam_pipeline);

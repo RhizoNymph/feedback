@@ -2086,6 +2086,27 @@ mod world_checks {
         let _ = std::fs::remove_dir_all(&project);
     }
 
+    #[test]
+    fn smoke_glows_in_the_room_light_without_beams() {
+        let lum = |p: [u8; 4]| p[0] as u32 + p[1] as u32 + p[2] as u32;
+        let mut seen = Vec::new();
+        for glow in [1.0, 0.0] {
+            let mut g = Graph { resolution: [320, 180], ..Default::default() };
+            let mut w = beam_world(0.0, 0.0);
+            w.ambient = [0.2; 3];
+            let air = crate::world::Transform { position: [0.0, 2.5, 0.0], scale: [8.0, 5.0, 4.0], ..Default::default() };
+            w.add("air", air, crate::world::Kind::Air(crate::world::Air { glow, ..Default::default() }));
+            let t = crate::world::Transform { position: [-2.0, 2.5, 0.0], rotation: [-90.0, 0.0, 0.0], ..Default::default() };
+            w.add("fog", t, crate::world::Kind::Emitter(crate::world::Emitter { output: 1.0, size: 0.5, ..crate::world::Emitter::new(crate::world::EmitterKind::Fog) }));
+            let id = g.add_world_node("world", [0.0; 2], w.clone());
+            let views = HashMap::from([(ViewSlot::Background, ViewRequest { node: id, max_size: [320, 180], cover: false, eye: None })]);
+            let (px, wd, h, _) = picture(scene_of(&g, views), ViewSlot::Background, 120);
+            let mid = w.eye().project(glam::Vec3::new(-1.0, 2.5, 0.0), wd as f32, h as f32).unwrap();
+            seen.push(lum(at(&px, wd, h, mid)));
+        }
+        assert!(seen[0] > seen[1] + 15, "the smoke in the room light {} vs no glow {}", seen[0], seen[1]);
+    }
+
     /// Writes a project with the starter world feeding Glow, to try in the app:
     /// `WORLD_PROJECT=<dir> cargo test write_world_project -- --ignored`.
     #[test]

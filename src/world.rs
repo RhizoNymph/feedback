@@ -120,11 +120,18 @@ pub struct Air {
     pub lifetime: f32,
     /// How fast smoke sinks (negative) or rises, metres per second.
     pub rise: f32,
+    /// How much the smoke itself shows in the room's light (beyond the beams), 0..1.
+    #[serde(default = "default_glow")]
+    pub glow: f32,
+}
+
+fn default_glow() -> f32 {
+    0.3
 }
 
 impl Default for Air {
     fn default() -> Self {
-        Self { lifetime: 30.0, rise: -0.05 }
+        Self { lifetime: 30.0, rise: -0.05, glow: default_glow() }
     }
 }
 
