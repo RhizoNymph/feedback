@@ -1,0 +1,1903 @@
+{
+  "nodes": [
+    {
+      "id": 0,
+      "name": "pattern1",
+      "pos": [
+        40.0,
+        60.0
+      ],
+      "inputs": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\pattern1.glsl"
+    },
+    {
+      "id": 1,
+      "name": "spiral1",
+      "pos": [
+        40.0,
+        300.0
+      ],
+      "inputs": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\spiral1.glsl"
+    },
+    {
+      "id": 2,
+      "name": "stage1",
+      "pos": [
+        320.0,
+        60.0
+      ],
+      "inputs": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\stage1.glsl",
+      "world": {
+        "objects": [
+          {
+            "id": 1,
+            "name": "floor1",
+            "transform": {
+              "position": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "scale": [
+                16.0,
+                1.0,
+                12.0
+              ]
+            },
+            "kind": {
+              "Mesh": {
+                "shape": "Plane",
+                "color": [
+                  0.08,
+                  0.08,
+                  0.09
+                ],
+                "emissive": 0.0,
+                "roughness": 0.9
+              }
+            }
+          },
+          {
+            "id": 2,
+            "name": "wall1",
+            "transform": {
+              "position": [
+                0.0,
+                3.0,
+                -5.0
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "scale": [
+                16.0,
+                6.0,
+                0.2
+              ]
+            },
+            "kind": {
+              "Mesh": {
+                "shape": "Box",
+                "color": [
+                  0.05,
+                  0.05,
+                  0.06
+                ],
+                "emissive": 0.0,
+                "roughness": 0.6
+              }
+            }
+          },
+          {
+            "id": 3,
+            "name": "stage1",
+            "transform": {
+              "position": [
+                0.0,
+                0.3,
+                -2.0
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "scale": [
+                8.0,
+                0.6,
+                4.0
+              ]
+            },
+            "kind": {
+              "Mesh": {
+                "shape": "Box",
+                "color": [
+                  0.12,
+                  0.12,
+                  0.13
+                ],
+                "emissive": 0.0,
+                "roughness": 0.6
+              }
+            }
+          },
+          {
+            "id": 5,
+            "name": "pillar1",
+            "transform": {
+              "position": [
+                -4.5,
+                2.5,
+                -3.5
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "scale": [
+                0.4,
+                5.0,
+                0.4
+              ]
+            },
+            "kind": {
+              "Mesh": {
+                "shape": "Cylinder",
+                "color": [
+                  0.3,
+                  0.3,
+                  0.32
+                ],
+                "emissive": 0.0,
+                "roughness": 0.6
+              }
+            }
+          },
+          {
+            "id": 6,
+            "name": "pillar2",
+            "transform": {
+              "position": [
+                4.5,
+                2.5,
+                -3.5
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "scale": [
+                0.4,
+                5.0,
+                0.4
+              ]
+            },
+            "kind": {
+              "Mesh": {
+                "shape": "Cylinder",
+                "color": [
+                  0.3,
+                  0.3,
+                  0.32
+                ],
+                "emissive": 0.0,
+                "roughness": 0.6
+              }
+            }
+          },
+          {
+            "id": 7,
+            "name": "ball1",
+            "transform": {
+              "position": [
+                0.0,
+                1.35,
+                -1.5
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "scale": [
+                0.9,
+                0.9,
+                0.9
+              ]
+            },
+            "kind": {
+              "Mesh": {
+                "shape": "Sphere",
+                "color": [
+                  0.8,
+                  0.8,
+                  0.85
+                ],
+                "emissive": 0.0,
+                "roughness": 0.2
+              }
+            }
+          },
+          {
+            "id": 8,
+            "name": "light1",
+            "transform": {
+              "position": [
+                -3.0,
+                4.0,
+                0.0
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Light": {
+                "kind": "Point",
+                "color": [
+                  1.0,
+                  0.2,
+                  0.6
+                ],
+                "intensity": 40.0,
+                "range": 14.0
+              }
+            }
+          },
+          {
+            "id": 9,
+            "name": "light2",
+            "transform": {
+              "position": [
+                3.0,
+                4.0,
+                0.0
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Light": {
+                "kind": "Point",
+                "color": [
+                  0.2,
+                  0.6,
+                  1.0
+                ],
+                "intensity": 40.0,
+                "range": 14.0
+              }
+            }
+          },
+          {
+            "id": 10,
+            "name": "wash1",
+            "transform": {
+              "position": [
+                0.0,
+                5.0,
+                5.0
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Light": {
+                "kind": "Point",
+                "color": [
+                  1.0,
+                  0.85,
+                  0.7
+                ],
+                "intensity": 30.0,
+                "range": 16.0
+              }
+            }
+          },
+          {
+            "id": 11,
+            "name": "moon1",
+            "transform": {
+              "position": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "rotation": [
+                30.0,
+                -50.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Light": {
+                "kind": "Directional",
+                "color": [
+                  0.5,
+                  0.55,
+                  0.7
+                ],
+                "intensity": 0.25,
+                "range": 0.0
+              }
+            }
+          },
+          {
+            "id": 12,
+            "name": "camera1",
+            "transform": {
+              "position": [
+                0.0,
+                1.7,
+                9.0
+              ],
+              "rotation": [
+                0.0,
+                -5.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Camera": {
+                "fov": 50.0,
+                "near": 0.05,
+                "far": 500.0
+              }
+            }
+          },
+          {
+            "id": 13,
+            "name": "camera2",
+            "transform": {
+              "position": [
+                7.0,
+                3.0,
+                5.0
+              ],
+              "rotation": [
+                50.0,
+                -15.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Camera": {
+                "fov": 50.0,
+                "near": 0.05,
+                "far": 500.0
+              }
+            }
+          },
+          {
+            "id": 14,
+            "name": "truss1",
+            "transform": {
+              "position": [
+                0.0,
+                5.6,
+                -1.5
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "scale": [
+                9.0,
+                0.3,
+                0.3
+              ]
+            },
+            "kind": {
+              "Mesh": {
+                "shape": "Box",
+                "color": [
+                  0.25,
+                  0.25,
+                  0.27
+                ],
+                "emissive": 0.0,
+                "roughness": 0.4
+              }
+            }
+          },
+          {
+            "id": 15,
+            "name": "head1",
+            "transform": {
+              "position": [
+                -3.75,
+                5.3,
+                -1.5
+              ],
+              "rotation": [
+                0.0,
+                -75.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Fixture": {
+                "kind": {
+                  "Beam": {
+                    "zoom": 9.0,
+                    "softness": 0.3
+                  }
+                },
+                "color": [
+                  1.0,
+                  0.25,
+                  0.8
+                ],
+                "dimmer": 1.0,
+                "strobe": 0.0,
+                "patch": {
+                  "output": 2,
+                  "strip": 0,
+                  "start": 1,
+                  "reverse": false,
+                  "head": {
+                    "profile": "MovingHead16",
+                    "home_pan": 0.0,
+                    "home_tilt": -75.0,
+                    "pan_range": 540.0,
+                    "tilt_range": 270.0,
+                    "zoom_range": [
+                      4.0,
+                      40.0
+                    ]
+                  }
+                },
+                "gobo": {
+                  "pattern": "Breakup",
+                  "spin": 0.5
+                }
+              }
+            }
+          },
+          {
+            "id": 16,
+            "name": "head2",
+            "transform": {
+              "position": [
+                -2.25,
+                5.3,
+                -1.5
+              ],
+              "rotation": [
+                0.0,
+                -75.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Fixture": {
+                "kind": {
+                  "Beam": {
+                    "zoom": 9.0,
+                    "softness": 0.3
+                  }
+                },
+                "color": [
+                  0.3,
+                  0.6,
+                  1.0
+                ],
+                "dimmer": 1.0,
+                "strobe": 0.0,
+                "patch": {
+                  "output": 2,
+                  "strip": 0,
+                  "start": 12,
+                  "reverse": false,
+                  "head": {
+                    "profile": "MovingHead16",
+                    "home_pan": 0.0,
+                    "home_tilt": -75.0,
+                    "pan_range": 540.0,
+                    "tilt_range": 270.0,
+                    "zoom_range": [
+                      4.0,
+                      40.0
+                    ]
+                  }
+                },
+                "gobo": {
+                  "pattern": "Breakup",
+                  "spin": -0.5
+                }
+              }
+            }
+          },
+          {
+            "id": 17,
+            "name": "head3",
+            "transform": {
+              "position": [
+                -0.75,
+                5.3,
+                -1.5
+              ],
+              "rotation": [
+                0.0,
+                -75.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Fixture": {
+                "kind": {
+                  "Beam": {
+                    "zoom": 9.0,
+                    "softness": 0.3
+                  }
+                },
+                "color": [
+                  1.0,
+                  0.25,
+                  0.8
+                ],
+                "dimmer": 1.0,
+                "strobe": 0.0,
+                "patch": {
+                  "output": 2,
+                  "strip": 0,
+                  "start": 23,
+                  "reverse": false,
+                  "head": {
+                    "profile": "MovingHead16",
+                    "home_pan": 0.0,
+                    "home_tilt": -75.0,
+                    "pan_range": 540.0,
+                    "tilt_range": 270.0,
+                    "zoom_range": [
+                      4.0,
+                      40.0
+                    ]
+                  }
+                },
+                "gobo": {
+                  "pattern": {
+                    "Node": 1
+                  },
+                  "spin": 0.0
+                }
+              }
+            }
+          },
+          {
+            "id": 18,
+            "name": "head4",
+            "transform": {
+              "position": [
+                0.75,
+                5.3,
+                -1.5
+              ],
+              "rotation": [
+                0.0,
+                -75.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Fixture": {
+                "kind": {
+                  "Beam": {
+                    "zoom": 9.0,
+                    "softness": 0.3
+                  }
+                },
+                "color": [
+                  0.3,
+                  0.6,
+                  1.0
+                ],
+                "dimmer": 1.0,
+                "strobe": 0.0,
+                "patch": {
+                  "output": 2,
+                  "strip": 0,
+                  "start": 34,
+                  "reverse": false,
+                  "head": {
+                    "profile": "MovingHead16",
+                    "home_pan": 0.0,
+                    "home_tilt": -75.0,
+                    "pan_range": 540.0,
+                    "tilt_range": 270.0,
+                    "zoom_range": [
+                      4.0,
+                      40.0
+                    ]
+                  }
+                },
+                "gobo": {
+                  "pattern": {
+                    "Node": 1
+                  },
+                  "spin": 0.0
+                }
+              }
+            }
+          },
+          {
+            "id": 19,
+            "name": "head5",
+            "transform": {
+              "position": [
+                2.25,
+                5.3,
+                -1.5
+              ],
+              "rotation": [
+                0.0,
+                -75.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Fixture": {
+                "kind": {
+                  "Beam": {
+                    "zoom": 9.0,
+                    "softness": 0.3
+                  }
+                },
+                "color": [
+                  1.0,
+                  0.25,
+                  0.8
+                ],
+                "dimmer": 1.0,
+                "strobe": 0.0,
+                "patch": {
+                  "output": 2,
+                  "strip": 0,
+                  "start": 45,
+                  "reverse": false,
+                  "head": {
+                    "profile": "MovingHead16",
+                    "home_pan": 0.0,
+                    "home_tilt": -75.0,
+                    "pan_range": 540.0,
+                    "tilt_range": 270.0,
+                    "zoom_range": [
+                      4.0,
+                      40.0
+                    ]
+                  }
+                },
+                "gobo": {
+                  "pattern": "Breakup",
+                  "spin": 0.5
+                }
+              }
+            }
+          },
+          {
+            "id": 20,
+            "name": "head6",
+            "transform": {
+              "position": [
+                3.75,
+                5.3,
+                -1.5
+              ],
+              "rotation": [
+                0.0,
+                -75.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Fixture": {
+                "kind": {
+                  "Beam": {
+                    "zoom": 9.0,
+                    "softness": 0.3
+                  }
+                },
+                "color": [
+                  0.3,
+                  0.6,
+                  1.0
+                ],
+                "dimmer": 1.0,
+                "strobe": 0.0,
+                "patch": {
+                  "output": 2,
+                  "strip": 0,
+                  "start": 56,
+                  "reverse": false,
+                  "head": {
+                    "profile": "MovingHead16",
+                    "home_pan": 0.0,
+                    "home_tilt": -75.0,
+                    "pan_range": 540.0,
+                    "tilt_range": 270.0,
+                    "zoom_range": [
+                      4.0,
+                      40.0
+                    ]
+                  }
+                },
+                "gobo": {
+                  "pattern": "Breakup",
+                  "spin": -0.5
+                }
+              }
+            }
+          },
+          {
+            "id": 21,
+            "name": "heads1",
+            "transform": {
+              "position": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Group": {
+                "members": [
+                  15,
+                  16,
+                  17,
+                  18,
+                  19,
+                  20
+                ],
+                "pan": 0.0,
+                "tilt": 0.0,
+                "pan_spread": 0.0,
+                "tilt_spread": 0.0,
+                "dimmer": 1.0,
+                "tint": [
+                  1.0,
+                  1.0,
+                  1.0
+                ],
+                "chase": 0.0,
+                "chase_phase": 0.0,
+                "script": "// The six heads, every frame. i: which head (0..5, left to right), n: how many.\n// A fan that opens and closes over two bars, a wave of tilt running along the truss, colour\n// drifting around the wheel, and a lift on each bar's downbeat.\nvoid light(float i, float n) {\n    float t = iBeat * PI / 4.0;\n    float place = i / max(n - 1.0, 1.0) - 0.5;\n    pan = place * 80.0 * (0.5 + 0.5 * sin(t));\n    tilt = 18.0 * sin(t * 2.0 + i * 0.9);\n    float hue = fract(iBeat / 16.0 + i / n);\n    red = 0.5 + 0.5 * cos(TAU * hue);\n    green = 0.5 + 0.5 * cos(TAU * (hue - 0.333));\n    blue = 0.5 + 0.5 * cos(TAU * (hue - 0.667));\n    dimmer = 0.6 + 0.4 * pow(1.0 - fract(iBeat / 4.0), 6.0);\n}\n"
+              }
+            }
+          },
+          {
+            "id": 22,
+            "name": "wash2",
+            "transform": {
+              "position": [
+                0.0,
+                5.5,
+                3.0
+              ],
+              "rotation": [
+                0.0,
+                -60.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Fixture": {
+                "kind": {
+                  "Beam": {
+                    "zoom": 40.0,
+                    "softness": 0.3
+                  }
+                },
+                "color": [
+                  1.0,
+                  0.85,
+                  0.7
+                ],
+                "dimmer": 0.4,
+                "strobe": 0.0
+              }
+            }
+          },
+          {
+            "id": 23,
+            "name": "laser1",
+            "transform": {
+              "position": [
+                -3.5,
+                0.7,
+                0.2
+              ],
+              "rotation": [
+                200.0,
+                8.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Fixture": {
+                "kind": {
+                  "Laser": {
+                    "pattern": "Fan",
+                    "beams": 9,
+                    "spread": 50.0,
+                    "speed": 0.25
+                  }
+                },
+                "color": [
+                  0.1,
+                  1.0,
+                  0.25
+                ],
+                "dimmer": 0.8,
+                "strobe": 0.0
+              }
+            }
+          },
+          {
+            "id": 24,
+            "name": "laser2",
+            "transform": {
+              "position": [
+                3.5,
+                0.7,
+                0.2
+              ],
+              "rotation": [
+                160.0,
+                8.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Fixture": {
+                "kind": {
+                  "Laser": {
+                    "pattern": "Fan",
+                    "beams": 9,
+                    "spread": 50.0,
+                    "speed": 0.25
+                  }
+                },
+                "color": [
+                  0.1,
+                  1.0,
+                  0.25
+                ],
+                "dimmer": 0.8,
+                "strobe": 0.0
+              }
+            }
+          },
+          {
+            "id": 27,
+            "name": "air1",
+            "transform": {
+              "position": [
+                0.0,
+                3.5,
+                0.5
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "scale": [
+                14.0,
+                7.0,
+                11.0
+              ]
+            },
+            "kind": {
+              "Air": {
+                "lifetime": 30.0,
+                "rise": -0.05,
+                "glow": 0.4,
+                "swirl": 0.8
+              }
+            }
+          },
+          {
+            "id": 28,
+            "name": "fog1",
+            "transform": {
+              "position": [
+                -3.0,
+                0.75,
+                0.5
+              ],
+              "rotation": [
+                -30.0,
+                5.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Emitter": {
+                "kind": "Fog",
+                "output": 0.6,
+                "speed": 4.0,
+                "size": 0.25
+              }
+            }
+          },
+          {
+            "id": 29,
+            "name": "hazer1",
+            "transform": {
+              "position": [
+                5.5,
+                1.0,
+                -2.5
+              ],
+              "rotation": [
+                70.0,
+                10.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Emitter": {
+                "kind": "Hazer",
+                "output": 0.5,
+                "speed": 0.6,
+                "size": 0.6
+              }
+            }
+          },
+          {
+            "id": 30,
+            "name": "sweep1",
+            "transform": {
+              "position": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Path": {
+                "keys": [
+                  {
+                    "position": [
+                      -7.0,
+                      1.2,
+                      6.0
+                    ],
+                    "rotation": [
+                      -40.0,
+                      -2.0,
+                      0.0
+                    ],
+                    "fov": 55.0
+                  },
+                  {
+                    "position": [
+                      -2.5,
+                      2.4,
+                      3.5
+                    ],
+                    "rotation": [
+                      -15.0,
+                      -12.0,
+                      0.0
+                    ],
+                    "fov": 45.0
+                  },
+                  {
+                    "position": [
+                      2.5,
+                      2.4,
+                      3.5
+                    ],
+                    "rotation": [
+                      15.0,
+                      -12.0,
+                      0.0
+                    ],
+                    "fov": 45.0
+                  },
+                  {
+                    "position": [
+                      7.0,
+                      1.2,
+                      6.0
+                    ],
+                    "rotation": [
+                      40.0,
+                      -2.0,
+                      0.0
+                    ],
+                    "fov": 55.0
+                  }
+                ],
+                "closed": false
+              }
+            }
+          },
+          {
+            "id": 31,
+            "name": "dolly1",
+            "transform": {
+              "position": [
+                0.0,
+                2.0,
+                5.0
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Camera": {
+                "fov": 50.0,
+                "near": 0.05,
+                "far": 500.0,
+                "rig": {
+                  "path": 30,
+                  "bars": 8.0,
+                  "looped": true,
+                  "start_bar": 0.0,
+                  "along": 0.0
+                }
+              }
+            }
+          },
+          {
+            "id": 32,
+            "name": "strip1",
+            "transform": {
+              "position": [
+                -3.75,
+                1.15,
+                -3.9
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                90.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Fixture": {
+                "kind": {
+                  "Strip": {
+                    "length": 1.0,
+                    "pixels": 144,
+                    "colors": {
+                      "Node": {
+                        "node": 0,
+                        "from": [
+                          0.083333336,
+                          0.0
+                        ],
+                        "to": [
+                          0.083333336,
+                          1.0
+                        ]
+                      }
+                    }
+                  }
+                },
+                "color": [
+                  1.0,
+                  1.0,
+                  1.0
+                ],
+                "dimmer": 1.0,
+                "strobe": 0.0,
+                "patch": {
+                  "output": 1,
+                  "strip": 1,
+                  "start": 0,
+                  "reverse": false
+                }
+              }
+            }
+          },
+          {
+            "id": 33,
+            "name": "strip2",
+            "transform": {
+              "position": [
+                -2.25,
+                1.15,
+                -3.9
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                90.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Fixture": {
+                "kind": {
+                  "Strip": {
+                    "length": 1.0,
+                    "pixels": 144,
+                    "colors": {
+                      "Node": {
+                        "node": 0,
+                        "from": [
+                          0.25,
+                          0.0
+                        ],
+                        "to": [
+                          0.25,
+                          1.0
+                        ]
+                      }
+                    }
+                  }
+                },
+                "color": [
+                  1.0,
+                  1.0,
+                  1.0
+                ],
+                "dimmer": 1.0,
+                "strobe": 0.0,
+                "patch": {
+                  "output": 1,
+                  "strip": 2,
+                  "start": 0,
+                  "reverse": false
+                }
+              }
+            }
+          },
+          {
+            "id": 34,
+            "name": "strip3",
+            "transform": {
+              "position": [
+                -0.75,
+                1.15,
+                -3.9
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                90.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Fixture": {
+                "kind": {
+                  "Strip": {
+                    "length": 1.0,
+                    "pixels": 144,
+                    "colors": {
+                      "Node": {
+                        "node": 0,
+                        "from": [
+                          0.41666666,
+                          0.0
+                        ],
+                        "to": [
+                          0.41666666,
+                          1.0
+                        ]
+                      }
+                    }
+                  }
+                },
+                "color": [
+                  1.0,
+                  1.0,
+                  1.0
+                ],
+                "dimmer": 1.0,
+                "strobe": 0.0,
+                "patch": {
+                  "output": 1,
+                  "strip": 3,
+                  "start": 0,
+                  "reverse": false
+                }
+              }
+            }
+          },
+          {
+            "id": 35,
+            "name": "strip4",
+            "transform": {
+              "position": [
+                0.75,
+                1.15,
+                -3.9
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                90.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Fixture": {
+                "kind": {
+                  "Strip": {
+                    "length": 1.0,
+                    "pixels": 144,
+                    "colors": {
+                      "Node": {
+                        "node": 0,
+                        "from": [
+                          0.5833333,
+                          0.0
+                        ],
+                        "to": [
+                          0.5833333,
+                          1.0
+                        ]
+                      }
+                    }
+                  }
+                },
+                "color": [
+                  1.0,
+                  1.0,
+                  1.0
+                ],
+                "dimmer": 1.0,
+                "strobe": 0.0,
+                "patch": {
+                  "output": 1,
+                  "strip": 4,
+                  "start": 0,
+                  "reverse": false
+                }
+              }
+            }
+          },
+          {
+            "id": 36,
+            "name": "strip5",
+            "transform": {
+              "position": [
+                2.25,
+                1.15,
+                -3.9
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                90.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Fixture": {
+                "kind": {
+                  "Strip": {
+                    "length": 1.0,
+                    "pixels": 144,
+                    "colors": {
+                      "Node": {
+                        "node": 0,
+                        "from": [
+                          0.75,
+                          0.0
+                        ],
+                        "to": [
+                          0.75,
+                          1.0
+                        ]
+                      }
+                    }
+                  }
+                },
+                "color": [
+                  1.0,
+                  1.0,
+                  1.0
+                ],
+                "dimmer": 1.0,
+                "strobe": 0.0,
+                "patch": {
+                  "output": 1,
+                  "strip": 5,
+                  "start": 0,
+                  "reverse": false
+                }
+              }
+            }
+          },
+          {
+            "id": 37,
+            "name": "strip6",
+            "transform": {
+              "position": [
+                3.75,
+                1.15,
+                -3.9
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                90.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Fixture": {
+                "kind": {
+                  "Strip": {
+                    "length": 1.0,
+                    "pixels": 144,
+                    "colors": {
+                      "Node": {
+                        "node": 0,
+                        "from": [
+                          0.9166667,
+                          0.0
+                        ],
+                        "to": [
+                          0.9166667,
+                          1.0
+                        ]
+                      }
+                    }
+                  }
+                },
+                "color": [
+                  1.0,
+                  1.0,
+                  1.0
+                ],
+                "dimmer": 1.0,
+                "strobe": 0.0,
+                "patch": {
+                  "output": 1,
+                  "strip": 6,
+                  "start": 0,
+                  "reverse": false
+                }
+              }
+            }
+          },
+          {
+            "id": 38,
+            "name": "screen1",
+            "transform": {
+              "position": [
+                0.0,
+                3.4,
+                -4.85
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "scale": [
+                6.0,
+                3.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Fixture": {
+                "kind": {
+                  "Screen": {
+                    "source": 0
+                  }
+                },
+                "color": [
+                  1.0,
+                  1.0,
+                  1.0
+                ],
+                "dimmer": 1.0,
+                "strobe": 0.0
+              }
+            }
+          },
+          {
+            "id": 39,
+            "name": "speaker1",
+            "transform": {
+              "position": [
+                -5.6,
+                0.0,
+                -0.5
+              ],
+              "rotation": [
+                15.0,
+                0.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Mesh": {
+                "shape": "Box",
+                "color": [
+                  1.0,
+                  1.0,
+                  1.0
+                ],
+                "emissive": 0.0,
+                "roughness": 0.6,
+                "model": "models/speaker.gltf",
+                "bounds": [
+                  [
+                    -0.45,
+                    0.0,
+                    -0.35
+                  ],
+                  [
+                    0.45,
+                    1.6,
+                    0.35
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": 40,
+            "name": "speaker2",
+            "transform": {
+              "position": [
+                5.6,
+                0.0,
+                -0.5
+              ],
+              "rotation": [
+                -15.0,
+                0.0,
+                0.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "kind": {
+              "Mesh": {
+                "shape": "Box",
+                "color": [
+                  1.0,
+                  1.0,
+                  1.0
+                ],
+                "emissive": 0.0,
+                "roughness": 0.6,
+                "model": "models/speaker.gltf",
+                "bounds": [
+                  [
+                    -0.45,
+                    0.0,
+                    -0.35
+                  ],
+                  [
+                    0.45,
+                    1.6,
+                    0.35
+                  ]
+                ]
+              }
+            }
+          }
+        ],
+        "next_id": 41,
+        "camera": 31,
+        "background": [
+          0.01,
+          0.01,
+          0.015
+        ],
+        "ambient": [
+          0.03,
+          0.03,
+          0.04
+        ],
+        "bindings": [
+          {
+            "object": 0,
+            "prop": "Haze",
+            "param": 2
+          },
+          {
+            "object": 0,
+            "prop": "Camera",
+            "param": 3
+          },
+          {
+            "object": 21,
+            "prop": "Brightness",
+            "param": 4
+          }
+        ],
+        "haze": 0.35,
+        "outputs": [
+          {
+            "id": 1,
+            "name": "LED strips (SK9822)",
+            "protocol": "RawUdp",
+            "address": "192.168.1.50:7777",
+            "universe": 0,
+            "order": "Bgr",
+            "gamma": 1.0,
+            "limit": 0.6,
+            "delay_ms": 0.0,
+            "enabled": false,
+            "hdr": true
+          },
+          {
+            "id": 2,
+            "name": "moving heads",
+            "protocol": "ArtNet",
+            "address": "255.255.255.255:6454",
+            "universe": 0,
+            "order": "Rgb",
+            "gamma": 1.0,
+            "limit": 0.6,
+            "delay_ms": 0.0,
+            "enabled": false,
+            "hdr": false
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "glow1",
+      "pos": [
+        600.0,
+        60.0
+      ],
+      "inputs": [
+        2,
+        null,
+        null,
+        null
+      ],
+      "shader": "shaders\\glow1.glsl"
+    }
+  ],
+  "next_id": 5,
+  "resolution": [
+    1280,
+    720
+  ],
+  "params": [
+    {
+      "id": 0,
+      "name": "speed",
+      "kind": "Knob",
+      "value": [
+        1.0,
+        0.0
+      ],
+      "default": [
+        1.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 4.0,
+      "scope": {
+        "Nodes": [
+          0
+        ]
+      },
+      "mods": []
+    },
+    {
+      "id": 1,
+      "name": "flash",
+      "kind": "Knob",
+      "value": [
+        0.6,
+        0.0
+      ],
+      "default": [
+        0.6,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          0
+        ]
+      },
+      "mods": []
+    },
+    {
+      "id": 2,
+      "name": "haze",
+      "kind": "Knob",
+      "value": [
+        0.3,
+        0.0
+      ],
+      "default": [
+        0.3,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          2
+        ]
+      },
+      "mods": [
+        {
+          "source": 4,
+          "depth": 0.15,
+          "axis": 0
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "camera",
+      "kind": "Knob",
+      "value": [
+        2.0,
+        0.0
+      ],
+      "default": [
+        2.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 2.0,
+      "scope": {
+        "Nodes": [
+          2
+        ]
+      },
+      "mods": []
+    },
+    {
+      "id": 4,
+      "name": "rig",
+      "kind": "Knob",
+      "value": [
+        1.0,
+        0.0
+      ],
+      "default": [
+        1.0,
+        0.0
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "scope": {
+        "Nodes": [
+          2
+        ]
+      },
+      "mods": []
+    }
+  ],
+  "next_param_id": 5,
+  "modulators": [
+    {
+      "id": 4,
+      "name": "breath",
+      "pos": [
+        320.0,
+        360.0
+      ],
+      "kind": {
+        "Lfo": {
+          "shape": "Sine",
+          "rate": {
+            "Beats": 32.0
+          },
+          "phase": 0.0,
+          "bipolar": true
+        }
+      },
+      "amount": 1.0,
+      "mods": []
+    }
+  ],
+  "tempo": {
+    "bpm": 124.0,
+    "beats_per_bar": 4
+  },
+  "link": false,
+  "audio_nodes": [],
+  "perform": {
+    "takes": [],
+    "scenes": [],
+    "quantize": "Bar",
+    "arrangement": {
+      "slots": []
+    },
+    "cues": {}
+  },
+  "midi": {
+    "mappings": [],
+    "next_id": 0,
+    "clock_out": [],
+    "disabled_inputs": []
+  },
+  "snapshots": []
+}

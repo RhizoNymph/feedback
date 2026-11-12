@@ -382,6 +382,9 @@ fn julia_music_compiles_and_plays() {
     assert!(lengths.len() >= 2, "note lengths vary: {lengths:?}");
 }
 
+pub mod light_show;
+pub use light_show::light_show;
+
 fn examples_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples")
 }

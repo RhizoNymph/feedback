@@ -1,0 +1,15 @@
+id = 38
+title = "Try the light-show example on your strips, and a real GDTF fixture and MVR"
+phase = "14"
+blocking = false
+why = """The example, gobos, shadows, light scripts and the GDTF/MVR importer are tested with generated files; your boards, real manufacturers' GDTF files and a rig from your console or Vectorworks/Capture are the check."""
+steps = [
+  "Open examples/light-show (Save As somewhere first, so the example stays as it is). Select the stage node, then the 'LED strips (SK9822)' output: set its address to your boards, set each strip's length to yours, and turn it on. Each board should light its strip id (1 to 6) with the pattern's column.",
+  "Select the 'heads' group and click edit under light script: change a number in light() and watch the heads follow.",
+  "+ GDTF/MVR... a real fixture's .gdtf (from gdtf-share.com): pick a mode in the head's patch and check the real head points where the drawn one does. Then import an .mvr exported from your plot.",
+  "Look for gobo and shadow artefacts (acne on surfaces, beams cut in the wrong place) on your own scenes.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

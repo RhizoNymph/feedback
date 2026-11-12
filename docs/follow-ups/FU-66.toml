@@ -16,4 +16,5 @@ details = """- **Light scripts:** a `light(i, n) -> (pan, tilt, dimmer, rgb)` fu
 - **Shadows:** shadow maps for the top 4 lights (lean) or 8 (full), and beams cut where something blocks them.
 - **Ambient smoke scattering:** a froxel pass in the full tier.
 - **Model textures:** base colour textures from glTF."""
-status = "open"
+status = "done"
+done_in = "ADR-90 (branch rigs-more): light scripts, GDTF/MVR import, gobos, shadowed beams, model textures, vorticity confinement, and haze lit by point lights, suns and ambient in place of froxels (see ADR-90 alternatives)."

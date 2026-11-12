@@ -2256,6 +2256,35 @@ mod world_checks {
         g.save(&dir).unwrap();
     }
 
+    /// Renders `examples/light-show` (written to `LIGHT_SHOW_DIR`) to `LIGHT_SHOW_PNG`.
+    #[test]
+    #[ignore]
+    fn render_light_show() {
+        let dir = std::path::PathBuf::from(std::env::var("LIGHT_SHOW_DIR").expect("set LIGHT_SHOW_DIR"));
+        crate::examples::light_show::write_light_show_to(&dir);
+        let g = crate::examples::light_show();
+        let stage = g.nodes.iter().find(|n| n.world.is_some()).unwrap().id;
+        let glow = g.nodes.iter().find(|n| n.name.starts_with("glow")).unwrap().id;
+        for (name, node, frames) in [("stage", stage, 200), ("glow", glow, 200)] {
+            let views = HashMap::from([(ViewSlot::Background, ViewRequest { node, max_size: [1280, 720], cover: false, eye: None })]);
+            let mut scene = scene_of(&g, views);
+            // As the app gives it: each node's controls, the world's bindings, the modulators.
+            for (desc, n) in scene.nodes.iter_mut().zip(&g.nodes) {
+                desc.params = g.params_for(n.id).map(|p| crate::shaders::ParamDecl { name: p.name.clone(), ty: p.kind.glsl_type() }).collect::<Vec<_>>().into();
+                if let (Some(wd), Some(w)) = (desc.world.as_mut(), n.world.as_ref()) {
+                    wd.bound = w.bindings.iter().filter_map(|b| g.param(b.param).map(|p| (b.object, b.prop, p.name.clone()))).collect::<Vec<_>>().into();
+                }
+            }
+            scene.params = g.params.clone().into();
+            scene.modulators = g.modulators.clone().into();
+            scene.project_dir = Some(dir.as_path().into());
+            let (px, w, h, _) = picture(scene, ViewSlot::Background, frames);
+            let bytes: Vec<u8> = px.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+            let out = std::env::var("LIGHT_SHOW_PNG").expect("set LIGHT_SHOW_PNG").replace(".png", &format!("-{name}.png"));
+            image::RgbaImage::from_raw(w as u32, h as u32, bytes).unwrap().save(out).unwrap();
+        }
+    }
+
     /// W1's gate: about 200 objects and 7 lights at 1080p; prints the frame's render work.
     /// `cargo test --release bench_world -- --ignored --nocapture`
     #[test]

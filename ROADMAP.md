@@ -3,10 +3,10 @@
 > **Status (2026-11-04): every phase, the Later list, Phase 8 (fractal music), Phase 9
 > (script modulators), Phase 10 (live tweaking) and Phase 11 (devices and tracks) are cleared.** Each phase's final code is on its own branch
 > (`phase-1-transport-modulation` to `phase-11-devices`), and `main` holds all of it. What's left:
-> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-37, each
+> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-38, each
 >   with a `done` field).
 > - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-66).
-> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-89, each with an
+> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-90, each with an
 >   `overruled` field).
 > - **Performance (2026-10-31):** on the RTX 3050 Ti laptop, the heavy benchmark (38 nodes at
 >   1080p plus a 9-node audio chain) holds 60.00 fps over 95 s with a 2560×1440 output window
@@ -531,7 +531,9 @@ everything downstream (effects, feedback, tracks, OUT, NDI, export) works on it 
   for later.
 - ~~Phase W5, rigs~~ (branch `rigs`, ADR-89, FU-66, UA-37): beam/wash/par heads over DMX
   (five channel layouts, calibration, whole universes), glTF model import, controls
-  following DMX from a console. Light scripts and GDTF/MVR import are in FU-66.
+  following DMX from a console. Then (branch `rigs-more`, ADR-90, UA-38): light scripts,
+  GDTF/MVR import, gobos, shadowed beams, model textures, smoke swirl and glow, haze lit by
+  point lights, and the `examples/light-show` project. FU-66 is done.
 - Decided with the user (2026-11-11): the world drives real lights, starting with their six
   LED strips; and it leans toward headroom, with a lean default tier that gives way before the
   2D graph does.

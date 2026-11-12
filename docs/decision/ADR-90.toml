@@ -1,0 +1,31 @@
+id = 90
+title = "Rigs, finished: light scripts, GDTF/MVR import, gobos, shadowed beams, model textures, smoke swirl and haze lighting, and the light-show example"
+status = "accepted"
+date = "2026-11-12"
+phase = "14"
+context = """ADR-89 left FU-66 open: light scripts, GDTF/MVR import, gobos, shadowed beams, ambient smoke scattering, model textures and vorticity confinement. The user asked for it all to be finished, and for an example project for the 3D work."""
+decision = """**Model textures.** glTF base colour textures (with TEXCOORD_0) load as sRGB RGBA8 and draw through a textured surface pipeline that shares the lighting function with plain surfaces.
+
+**Gobos** (`Fixture::gobo`). Five built-in patterns computed in the shader, or a node's picture: up to four node pictures per world are drawn into a 128x128 texture array each frame. The pattern is looked up in the beam's cross-section, both while marching the beam's haze and in the spot's light on surfaces, turned by `spin` (turns per bar, a bindable property).
+
+**Shadowed beams.** The four brightest spots (dimmer times colour) get a 512x512 depth map of every shape and model, from the spot. Surfaces and beam marches compare against it, so light and beams stop at what blocks them. About 0.1 ms.
+
+**Light scripts** (`light_script.rs`, `Group::script`). The script language of ADR-56, wrapped: the user writes `light(i, n)` and sets any of pan, tilt, dimmer, red, green, blue, zoom; unset outputs keep the group's result. Compiled once per source and run on the render thread for each member each time the World node renders (state per member, kept across edits like script modulators); editor views of the same world reuse that frame's results instead of stepping again. Edited in the shared code editor, shown inside the group's inspector.
+
+**GDTF/MVR** (`gdtf.rs`, `World::fixture_types`, `Profile::Custom`). GDTF's description.xml is read with roxmltree: each DMX mode becomes a fixture type, a list of channels (coarse and fine by offset) each mapped to what a head drives (pan, tilt, dimmer, strobe, RGBW, CMY, zoom) or held at its GDTF default, plus pan/tilt/zoom ranges and the beam angle. Strobe sends its default (usually open) while not strobing. MVR's GeneralSceneDescription places every fixture: millimetres and Z up converted to metres and Y up, the beam along the fixture's -Z giving yaw and pitch (also its calibrated home), the address (absolute or universe.address) giving universe and start, the embedded GDTF giving its type and mode.
+
+**Smoke.** A vorticity confinement pass between advection and the pressure solve (`Air::swirl`). Point lights, suns and ambient light scatter in the uniform haze along each view ray to a surface, using the closed form for a point light in an even medium, softened near the light like the surface falloff.
+
+**Example** (`examples/light-show`, `src/examples/light_show.rs`). The user's six strips (144 px, strip ids 1 to 6) on a raw UDP output and six scripted, gobo'd, patched heads on Art-Net, both outputs off; screen and strips from a pattern node; a generated textured speaker model; fog with swirl; a dolly; Glow after; a demo MVR to try the importer.
+
+**Checked:** GPU tests for each (texture colours on the model; ring and black node gobos on the floor; a board cutting a beam and shadowing the floor; a point light glowing in haze; swirl moving the smoke); unit tests for light scripts (per-member values, state, beat, reuse in views, errors with the user's line numbers), GDTF parsing (channels, fine channels, defaults, ranges), custom-head DMX values, and MVR placement, aim and patching; the example compiles, is patched as described, and renders (strips and screen from the pattern, gobos, shadows, speakers). Render work for the 200-object stage at 1080p: 1.3 ms median."""
+alternatives = """- **Froxel volumetrics for all lights in haze.** The closed-form point-light in-scatter on surfaces and the smoke glow pass give the look for far less; froxels can come if light shafts from non-spot lights matter.
+- **Shadow maps for every spot.** Four keeps the cost fixed; the brightest are the ones whose shadows show.
+- **Running light scripts on the audio thread with the modulators.** The world is resolved on the render thread, once per frame, which is the rate lights are sent at; there's no audio-rate need.
+- **A full GDTF attribute model (wheels, prisms, macros).** Those channels hold their defaults; the drawn head has no gobo wheel to follow."""
+consequences = """- Background pixels (no surface behind) get no haze glow from point lights.
+- Node gobos are capped at four per world; more fall back to an open beam.
+- A light script's `rand()` and state are per member, per World node.
+- GDTF channels the head doesn't drive send their default, so a fixture whose default shutter is closed stays dark until a channel is mapped; MVR universes are offsets from the output's first (MVR universe 1 is the output's first)."""
+overruled = false
+overrule_notes = ""
