@@ -52,6 +52,9 @@ pub struct World {
     /// Haze in the air, 0..1: how much beams and lasers show.
     #[serde(default)]
     pub haze: f32,
+    /// Ways out to real lights (L1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<LightOutput>,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -204,6 +207,139 @@ pub struct Fixture {
     /// Flashes per second, 0 = steady.
     #[serde(default)]
     pub strobe: f32,
+    /// Where the real fixture is reached (L1); `None`: drawn only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<Patch>,
+}
+
+/// Where a real fixture is reached: an output, and its place on it.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Patch {
+    /// `LightOutput::id`.
+    pub output: u32,
+    /// Raw UDP: the strip id in each packet. Art-Net and sACN: the universe after the output's
+    /// first one. DDP: unused.
+    pub strip: u8,
+    /// DDP: the first pixel on the device.
+    #[serde(default)]
+    pub start: u32,
+    /// Send the pixels last to first (a strip wired from the other end).
+    #[serde(default)]
+    pub reverse: bool,
+}
+
+/// A way out to real lights.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct LightOutput {
+    pub id: u32,
+    pub name: String,
+    pub protocol: Protocol,
+    /// `ip:port` (raw UDP, DDP, Art-Net; sACN: an IP for unicast, empty for multicast).
+    pub address: String,
+    /// Art-Net and sACN: the first universe.
+    #[serde(default)]
+    pub universe: u16,
+    pub order: ColorOrder,
+    /// Applied to each colour (1: linear, as drawn).
+    pub gamma: f32,
+    /// The most any channel gets, 0..1 (a power cap for home-built strips).
+    pub limit: f32,
+    /// Held back this long, to line up with the sound and the screen.
+    pub delay_ms: f32,
+    pub enabled: bool,
+    /// Raw UDP (SK9822/APA102): use the 5-bit brightness for dim pixels so fades stay smooth;
+    /// otherwise it's always 31.
+    #[serde(default)]
+    pub hdr: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Protocol {
+    /// The user's SK9822 firmware: per strip, [strip id][pixels, 2 bytes big-endian], then per
+    /// pixel [brightness 0..31][3 colour bytes].
+    RawUdp,
+    ArtNet,
+    Sacn,
+    Ddp,
+}
+
+impl Protocol {
+    pub const ALL: [Protocol; 4] = [Protocol::RawUdp, Protocol::ArtNet, Protocol::Sacn, Protocol::Ddp];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Protocol::RawUdp => "raw UDP",
+            Protocol::ArtNet => "Art-Net",
+            Protocol::Sacn => "sACN",
+            Protocol::Ddp => "DDP",
+        }
+    }
+
+    /// The usual address for a new output.
+    pub fn default_address(self) -> &'static str {
+        match self {
+            Protocol::RawUdp => "192.168.1.50:7777",
+            Protocol::ArtNet => "255.255.255.255:6454",
+            Protocol::Sacn => "",
+            Protocol::Ddp => "192.168.1.50:4048",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum ColorOrder {
+    Rgb,
+    Rbg,
+    Grb,
+    Gbr,
+    Brg,
+    Bgr,
+}
+
+impl ColorOrder {
+    pub const ALL: [ColorOrder; 6] = [ColorOrder::Rgb, ColorOrder::Rbg, ColorOrder::Grb, ColorOrder::Gbr, ColorOrder::Brg, ColorOrder::Bgr];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ColorOrder::Rgb => "RGB",
+            ColorOrder::Rbg => "RBG",
+            ColorOrder::Grb => "GRB",
+            ColorOrder::Gbr => "GBR",
+            ColorOrder::Brg => "BRG",
+            ColorOrder::Bgr => "BGR",
+        }
+    }
+
+    /// Which of r, g, b goes first, second, third.
+    pub fn indices(self) -> [usize; 3] {
+        match self {
+            ColorOrder::Rgb => [0, 1, 2],
+            ColorOrder::Rbg => [0, 2, 1],
+            ColorOrder::Grb => [1, 0, 2],
+            ColorOrder::Gbr => [1, 2, 0],
+            ColorOrder::Brg => [2, 0, 1],
+            ColorOrder::Bgr => [2, 1, 0],
+        }
+    }
+}
+
+impl LightOutput {
+    pub fn new(id: u32, protocol: Protocol) -> Self {
+        Self {
+            id,
+            name: format!("{} {id}", protocol.label()),
+            protocol,
+            address: protocol.default_address().to_string(),
+            universe: if protocol == Protocol::Sacn { 1 } else { 0 },
+            // SK9822 strips are wired blue, green, red.
+            order: if protocol == Protocol::RawUdp { ColorOrder::Bgr } else { ColorOrder::Rgb },
+            gamma: 1.0,
+            limit: 0.6,
+            delay_ms: 0.0,
+            enabled: true,
+            hdr: protocol == Protocol::RawUdp,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -292,7 +428,7 @@ impl Default for Group {
 
 impl Fixture {
     pub fn beam(zoom: f32, color: [f32; 3]) -> Self {
-        Self { kind: FixtureKind::Beam { zoom, softness: 0.3 }, color, dimmer: 1.0, strobe: 0.0 }
+        Self { kind: FixtureKind::Beam { zoom, softness: 0.3 }, color, dimmer: 1.0, strobe: 0.0, patch: None }
     }
 }
 
@@ -930,7 +1066,7 @@ impl World {
 
     /// A small stage to start from: floor, back wall, risers, a few lights and two cameras.
     pub fn starter() -> World {
-        let mut w = World { objects: Vec::new(), next_id: 1, camera: None, background: [0.01, 0.01, 0.015], ambient: [0.03, 0.03, 0.04], bindings: Vec::new(), haze: 0.0 };
+        let mut w = World { objects: Vec::new(), next_id: 1, camera: None, background: [0.01, 0.01, 0.015], ambient: [0.03, 0.03, 0.04], bindings: Vec::new(), haze: 0.0, outputs: Vec::new() };
         let mut floor = Transform::at([0.0, 0.0, 0.0]);
         floor.scale = [16.0, 1.0, 12.0];
         w.add("floor", floor, Kind::Mesh(Mesh { roughness: 0.9, ..Mesh::new(Shape::Plane, [0.08, 0.08, 0.09]) }));
@@ -982,11 +1118,11 @@ impl World {
         for (x, yaw) in [(-3.5f32, 20.0f32), (3.5, -20.0)] {
             let t = Transform { position: [x, 0.7, 0.2], rotation: [yaw + 180.0, 8.0, 0.0], ..Default::default() };
             let kind = FixtureKind::Laser { pattern: LaserPattern::Fan, beams: 9, spread: 50.0, speed: 0.25 };
-            w.add("laser", t, Kind::Fixture(Fixture { kind, color: [0.1, 1.0, 0.25], dimmer: 0.8, strobe: 0.0 }));
+            w.add("laser", t, Kind::Fixture(Fixture { kind, color: [0.1, 1.0, 0.25], dimmer: 0.8, strobe: 0.0, patch: None }));
         }
         for x in [-2.0f32, 2.0] {
             let kind = FixtureKind::Strip { length: 3.6, pixels: 144, colors: StripColors::Gradient([0.2, 0.4, 1.0]) };
-            w.add("strip", Transform::at([x, 0.62, 0.02]), Kind::Fixture(Fixture { kind, color: [1.0, 0.1, 0.5], dimmer: 1.0, strobe: 0.0 }));
+            w.add("strip", Transform::at([x, 0.62, 0.02]), Kind::Fixture(Fixture { kind, color: [1.0, 0.1, 0.5], dimmer: 1.0, strobe: 0.0, patch: None }));
         }
         // Simulated smoke over the stage and the front of the audience: a fog machine at the
         // front of the stage blowing back across it, and a hazer at the side.
@@ -1015,7 +1151,7 @@ impl World {
     }
 
     pub fn empty() -> World {
-        let mut w = World { objects: Vec::new(), next_id: 1, camera: None, background: [0.02, 0.02, 0.025], ambient: [0.15, 0.15, 0.17], bindings: Vec::new(), haze: 0.0 };
+        let mut w = World { objects: Vec::new(), next_id: 1, camera: None, background: [0.02, 0.02, 0.025], ambient: [0.15, 0.15, 0.17], bindings: Vec::new(), haze: 0.0, outputs: Vec::new() };
         let cam = w.add("camera", Transform { position: [0.0, 1.6, 6.0], ..Default::default() }, Kind::Camera(Camera::default()));
         w.camera = Some(cam);
         w

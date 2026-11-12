@@ -1,0 +1,53 @@
+id = 88
+title = "Real lights (L1): world LED strips patched to outputs (raw UDP for the user's SK9822 firmware, Art-Net, sACN, DDP), sent what's drawn from a thread of their own"
+status = "accepted"
+date = "2026-11-11"
+phase = "14"
+context = """The user wants the world to drive real lights, first their six SK9822 strips (144 pixels each) on boards running their own firmware that takes raw bytes over UDP, with a strip id now that there are several. ADR-83 planned this as L1 and proposed a packet layout."""
+decision = """**Model.**
+- `World::outputs`: `LightOutput` with an id, name, protocol (raw UDP, Art-Net, sACN, DDP), address (`ip:port`; sACN empty for multicast), first universe, colour order, gamma, a cap on every channel (`limit`, 0.6 by default), a delay in ms, on/off, and for raw UDP a 5-bit HDR switch.
+- `Fixture::patch`: the output, a strip number (raw UDP: the strip id; Art-Net/sACN: universes after the output's first), a DDP start pixel, and reversed.
+
+**What's sent is what's drawn.**
+- The world render returns a plan per patched strip on an enabled output: its level (dimmer x strobe, after groups and chases) and its colours.
+  - Solid and gradient strips are worked out on the CPU there.
+  - Node-coloured strips point into the light texture (W3).
+- With the frame's other readbacks, the light texture of each World node with such strips is copied out (8 bytes a texel, a few hundred bytes), so it arrives one frame later, without stalling.
+- Then each strip's pixels (times its level) go to the sender. Exports don't send.
+
+**Sender** (`src/lights.rs`).
+- A thread of its own with one UDP socket (broadcast allowed). It takes frames over a bounded channel; if it's behind, the newest wins.
+- Each output's packets wait out its delay.
+- On blackout everything is sent black. When the sender is dropped (the app closes, the project changes and the renderer restarts), every strip it has lit gets zeros.
+
+**Protocols.**
+- **Raw UDP**, as proposed for the user's firmware and adjustable later: per strip one datagram per frame, `[strip id][pixel count, u16 big-endian]` then per pixel `[brightness 0..31][3 colour bytes in the output's order]`. For 144 pixels that's 579 bytes. ADR-83's sketch had a 1-byte count; two bytes allow strips over 255 pixels.
+  - With HDR, the brightness is the lowest 5-bit level that holds the brightest channel, and the colour bytes are scaled up to match, so dim fades keep 256 steps.
+  - Without HDR it's 31, or 0 for black.
+- **Art-Net**: ArtDmx, 170 RGB pixels per universe, sequence numbers.
+- **sACN (E1.31)**: full root, framing and DMP layers, to the address or the universe's multicast group.
+- **DDP**: RGB24 at a pixel offset, 480 pixels per packet, push on the last.
+- **Every protocol**: per pixel, the cap, then gamma, then the colour order. The output's colour order defaults to BGR for raw UDP (SK9822 wiring) and RGB otherwise.
+
+**Editor.** REAL LIGHTS in the World node's panel:
+- blackout, and + raw UDP / Art-Net / sACN / DDP
+- per output: name, on/off, ×, the address (click to type), colour order (cycles), 5-bit HDR (raw UDP), universe, gamma, max and delay ms
+- per strip: sends to nothing/<outputs>, strip id / + universe / start pixel, and forward/reversed
+
+**Checked:**
+- **Protocol tests:**
+  - raw UDP bytes (id, count, order, HDR levels, reversal)
+  - Art-Net, sACN and DDP headers, universes, multicast address, packet splitting and offsets
+  - the sender holds a frame for its delay and blacks out when dropped
+- **End to end on the GPU:** a world with a raw-UDP output to a local socket and two patched strips. The gradient strip's packet carries green to blue; the strip coloured from an all-red node carries red at its 0.5 dimmer; dropping the renderer sends both black.
+- **In the app (real clicks):** + raw UDP adds an output with its address, BGR order, HDR, gamma, max 0.6 and delay.
+- **Not checked:** the user's boards, which aren't finished (UA-36)."""
+alternatives = """- **Reading node colours back on the CPU and computing every strip there.** It's one path for all strips, but solid and gradient strips would wait a frame for nothing; only node-coloured strips need the GPU.
+- **Sending from the render thread.** It's simplest, but a busy network or a long delay would hold up the frame. A thread of its own keeps the renderer's timing.
+- **A fixed send rate (44 Hz) instead of every frame.** Every frame (60 Hz) is what pixel strips want; DMX consoles are fine with it too."""
+consequences = """- Node-coloured strips reach the lights one frame after the picture is drawn; the per-output delay lines them up with slower paths (sound, projectors).
+- The raw UDP layout is a proposal until the user's firmware settles it; it lives in one function.
+- Only LED strips are patched so far. Moving heads, washes and lasers over DMX need channel layouts (W5).
+- There is no network discovery: addresses are typed."""
+overruled = false
+overrule_notes = ""

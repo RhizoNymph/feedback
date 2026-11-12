@@ -124,6 +124,8 @@ pub struct Scene {
     pub audio: Option<Arc<[u8]>>,
     /// Where relative `// @video file:` paths are looked up.
     pub project_dir: Option<Arc<std::path::Path>>,
+    /// Real lights all dark (the world editor's blackout).
+    pub lights_blackout: bool,
 }
 
 pub struct Frame {
@@ -269,6 +271,8 @@ struct InFlight {
     measured: Measured,
     /// Pictures wired into segmenting nodes, by segmenting node.
     segments: Vec<(NodeId, Readback)>,
+    /// Patched LED strips, with their World node's light texture when some are node-coloured.
+    leds: Vec<(Vec<world::StripPlan>, Option<Readback>)>,
 }
 
 /// Readbacks for probes: measured images and shader outputs, by node.
@@ -346,6 +350,10 @@ struct Renderer {
     profiler: Option<gpu_profile::GpuProfiler>,
     /// This frame's (seconds, beat), for editor views of worlds.
     clock_now: (f64, f64),
+    /// Patched strips from this frame's World nodes, by node.
+    led_plans: std::cell::RefCell<Vec<(NodeId, Vec<world::StripPlan>)>>,
+    /// Sends to real lights.
+    lights: crate::lights::Sender,
     /// Draws World nodes and editor views of them.
     world: std::cell::RefCell<world::WorldRenderer>,
     /// Editor views of worlds, drawn here (node format) before they're downsampled like any
@@ -551,6 +559,8 @@ impl Renderer {
             world: std::cell::RefCell::new(world_renderer),
             world_views: HashMap::new(),
             clock_now: (0.0, 0.0),
+            led_plans: Default::default(),
+            lights: crate::lights::Sender::spawn(),
         })
     }
 
@@ -839,6 +849,8 @@ impl Renderer {
         if let Some(audio) = scene.audio.as_deref() {
             self.write_audio(audio);
         }
+        // Only this frame's strips (an export in between doesn't light anything).
+        self.led_plans.get_mut().clear();
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut nodes = std::mem::take(&mut self.nodes);
         let (probed, read) = probe::wanted(&scene.modulators);
@@ -914,7 +926,7 @@ impl Renderer {
                     smoke: *id as u64,
                     step_smoke: true,
                 };
-                self.world.borrow_mut().encode(
+                let plans = self.world.borrow_mut().encode(
                     &self.device,
                     &self.queue,
                     encoder,
@@ -926,6 +938,9 @@ impl Renderer {
                     NODE_FORMAT,
                     &moment,
                 );
+                if !plans.is_empty() {
+                    self.led_plans.borrow_mut().push((*id, plans));
+                }
                 let node = nodes.get_mut(id).unwrap();
                 node.current = write_index;
                 node.skipped_dt = 0.0;
@@ -1219,6 +1234,37 @@ impl Renderer {
             segments.push((id, target.readback()));
         }
 
+        // Patched LED strips coloured from nodes: their World node's light texture, read back
+        // with the rest.
+        let mut leds = Vec::new();
+        for (id, plans) in self.led_plans.get_mut().drain(..) {
+            let needs = plans.iter().any(|p| matches!(p.colors, world::StripSource::Texture { .. }));
+            let readback = needs
+                .then(|| {
+                    let world = self.world.borrow();
+                    let (texture, _) = world.light_texture(id as u64)?;
+                    let width = texture.width();
+                    let padded_row = (width * 8).div_ceil(256) * 256;
+                    let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("led readback"),
+                        size: padded_row as u64,
+                        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                        mapped_at_creation: false,
+                    });
+                    encoder.copy_texture_to_buffer(
+                        texture.as_image_copy(),
+                        wgpu::TexelCopyBufferInfo {
+                            buffer: &buffer,
+                            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded_row), rows_per_image: Some(1) },
+                        },
+                        wgpu::Extent3d { width, height: 1, depth_or_array_layers: 1 },
+                    );
+                    Some(Readback { buffer, size: [width, 1], padded_row, bpp: 8 })
+                })
+                .flatten();
+            leds.push((plans, readback));
+        }
+
         let mut nodes = std::mem::take(&mut self.nodes);
         let mut probe_targets = std::mem::take(&mut self.probe_targets);
         let measured = self.encode_measurements(&mut nodes, scene, &rendered, &mut probe_targets, &mut encoder, true);
@@ -1232,13 +1278,20 @@ impl Renderer {
         if let Some(p) = &mut self.profiler {
             p.collect(&self.device);
         }
-        for r in previews.iter().map(|(_, r)| r).chain(views.iter().map(|(_, r)| r)).chain(measured.all()).chain(segments.iter().map(|(_, r)| r)) {
+        for r in previews
+            .iter()
+            .map(|(_, r)| r)
+            .chain(views.iter().map(|(_, r)| r))
+            .chain(measured.all())
+            .chain(segments.iter().map(|(_, r)| r))
+            .chain(leds.iter().filter_map(|(_, r)| r.as_ref()))
+        {
             r.buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         }
 
         // 3. Read back the previous frame. The GPU works through this frame meanwhile, so it
         //    never idles waiting for the copy-out.
-        let previous = self.in_flight.replace(InFlight { submission, previews, views, measured, segments });
+        let previous = self.in_flight.replace(InFlight { submission, previews, views, measured, segments, leds });
         let (preview_images, view_images) = match previous {
             Some(done) => {
                 let _ = self.device.poll(wgpu::PollType::Wait {
@@ -1247,6 +1300,31 @@ impl Renderer {
                 });
                 let (images, outputs) = done.measured.read();
                 self.probes.ingest(&scene.modulators, &images, &outputs);
+                // The real lights get what was drawn.
+                let mut strips = Vec::new();
+                for (plans, readback) in done.leds {
+                    let texels: Vec<[f32; 3]> = readback
+                        .map(|r| {
+                            r.bytes()
+                                .chunks_exact(8)
+                                .map(|t| [0, 2, 4].map(|i| half::f16::from_le_bytes([t[i], t[i + 1]]).to_f32()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for plan in plans {
+                        let pixels: Vec<[f32; 3]> = match &plan.colors {
+                            world::StripSource::Cpu(c) => c.clone(),
+                            world::StripSource::Texture { start, count } => {
+                                (*start..start + count).map(|i| texels.get(i as usize).copied().unwrap_or_default()).collect()
+                            }
+                        };
+                        let pixels = pixels.into_iter().map(|c| c.map(|v| v * plan.level)).collect();
+                        strips.push(crate::lights::StripFrame { output: plan.output, patch: plan.patch, pixels });
+                    }
+                }
+                if !strips.is_empty() {
+                    self.lights.send(strips, scene.lights_blackout);
+                }
                 for (id, r) in &done.segments {
                     // A picture that hasn't changed isn't copied out (reading mapped memory
                     // is slow) and goes to the pipeline only once a second, to keep its mask
@@ -1868,11 +1946,11 @@ mod world_checks {
         let red = g.add_node("red", [0.0; 2], "void mainImage(out vec4 c, in vec2 p) { c = vec4(1.0, 0.0, 0.0, 1.0); }");
         let mut w = beam_world(0.5, 0.0);
         let strip = crate::world::FixtureKind::Strip { length: 4.0, pixels: 16, colors: crate::world::StripColors::Node { node: red, from: [0.0, 0.5], to: [1.0, 0.5] } };
-        w.add("strip", crate::world::Transform::at([0.0, 1.0, 0.0]), crate::world::Kind::Fixture(crate::world::Fixture { kind: strip, color: [0.0, 0.0, 1.0], dimmer: 1.0, strobe: 0.0 }));
+        w.add("strip", crate::world::Transform::at([0.0, 1.0, 0.0]), crate::world::Kind::Fixture(crate::world::Fixture { kind: strip, color: [0.0, 0.0, 1.0], dimmer: 1.0, strobe: 0.0, patch: None }));
         // A laser beam straight up, off to the left.
         let laser = crate::world::FixtureKind::Laser { pattern: crate::world::LaserPattern::Fan, beams: 1, spread: 0.0, speed: 0.0 };
         let t = crate::world::Transform { position: [-3.0, 0.5, 0.0], rotation: [0.0, 90.0, 0.0], ..Default::default() };
-        w.add("laser", t, crate::world::Kind::Fixture(crate::world::Fixture { kind: laser, color: [0.0, 1.0, 0.0], dimmer: 1.0, strobe: 0.0 }));
+        w.add("laser", t, crate::world::Kind::Fixture(crate::world::Fixture { kind: laser, color: [0.0, 1.0, 0.0], dimmer: 1.0, strobe: 0.0, patch: None }));
         let id = g.add_world_node("world", [0.0; 2], w.clone());
         let (px, wd, h) = render_world(&g, id);
         let eye = w.eye();
@@ -1919,6 +1997,61 @@ mod world_checks {
             seen.push(lum(at(&px, wd, h, mid)));
         }
         assert!(seen[0] > 30 && seen[0] > seen[1] + 20, "the beam in the smoke {} vs clear air {}", seen[0], seen[1]);
+    }
+
+    #[test]
+    fn patched_strips_send_what_is_drawn_to_real_lights() {
+        use crate::world::{Fixture, FixtureKind, Kind, LightOutput, Patch, Protocol, StripColors, Transform};
+        let rx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+        let mut g = Graph { resolution: [320, 180], ..Default::default() };
+        let red = g.add_node("red", [0.0; 2], "void mainImage(out vec4 c, in vec2 p) { c = vec4(1.0, 0.0, 0.0, 1.0); }");
+        let mut w = World::empty();
+        let mut out = LightOutput::new(1, Protocol::RawUdp);
+        out.address = rx.local_addr().unwrap().to_string();
+        out.limit = 1.0;
+        out.hdr = false;
+        out.order = crate::world::ColorOrder::Rgb;
+        w.outputs.push(out);
+        // Strip 1: a gradient from green to blue, 4 pixels. Strip 2: the red node, 3 pixels.
+        let gradient = FixtureKind::Strip { length: 1.0, pixels: 4, colors: StripColors::Gradient([0.0, 0.0, 1.0]) };
+        let patch = |strip| Some(Patch { output: 1, strip, start: 0, reverse: false });
+        w.add("a", Transform::default(), Kind::Fixture(Fixture { kind: gradient, color: [0.0, 1.0, 0.0], dimmer: 1.0, strobe: 0.0, patch: patch(1) }));
+        let from_node = FixtureKind::Strip { length: 1.0, pixels: 3, colors: StripColors::Node { node: red, from: [0.0, 0.5], to: [1.0, 0.5] } };
+        w.add("b", Transform::default(), Kind::Fixture(Fixture { kind: from_node, color: [0.0, 0.0, 1.0], dimmer: 0.5, strobe: 0.0, patch: patch(2) }));
+        let id = g.add_world_node("world", [0.0; 2], w);
+        let views = HashMap::from([(ViewSlot::Background, ViewRequest { node: id, max_size: [320, 180], cover: false, eye: None })]);
+        let handle = spawn(scene_of(&g, views));
+        let mut got: HashMap<u8, Vec<u8>> = HashMap::new();
+        let mut buf = [0u8; 2048];
+        let start = std::time::Instant::now();
+        while got.len() < 2 || got.values().any(|b| b[3..].iter().all(|v| *v == 0)) {
+            let _ = handle.frames.try_recv();
+            if let Ok(n) = rx.recv(&mut buf) {
+                got.insert(buf[0], buf[..n].to_vec());
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "packets: {got:?}");
+        }
+        let a = &got[&1];
+        assert_eq!(&a[..3], &[1, 0, 4]);
+        assert_eq!(&a[3..7], &[31, 0, 255, 0], "green at the start");
+        assert_eq!(&a[15..19], &[31, 0, 0, 255], "blue at the end");
+        let b = &got[&2];
+        assert_eq!(&b[..3], &[2, 0, 3]);
+        // The node's red, at the strip's dimmer (0.5).
+        assert!((b[4] as i32 - 128).abs() <= 2 && b[5] == 0 && b[6] == 0, "red from the node: {b:?}");
+        // Dropping the renderer (the app closing) blacks them out.
+        drop(handle);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut dark = std::collections::HashSet::new();
+        while dark.len() < 2 && std::time::Instant::now() < deadline {
+            if let Ok(n) = rx.recv(&mut buf) {
+                if buf[3..n].iter().all(|v| *v == 0) {
+                    dark.insert(buf[0]);
+                }
+            }
+        }
+        assert_eq!(dark.len(), 2, "both strips dark at the end");
     }
 
     /// Writes a project with the starter world feeding Glow, to try in the app:

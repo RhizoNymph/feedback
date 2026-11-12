@@ -7,6 +7,7 @@ mod examples;
 mod graph;
 mod julia;
 mod library;
+mod lights;
 mod link;
 mod live_bridge;
 mod mapping;

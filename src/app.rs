@@ -752,6 +752,7 @@ impl FeedbackApp {
             mix_levels: self.graph.mix_levels(),
             audio: self.audio_texture.clone(),
             project_dir: Some(self.project_dir.as_path().into()),
+            lights_blackout: self.world_ui.blackout,
         };
         *self.renderer.scene.lock().unwrap() = scene;
     }

@@ -6,9 +6,10 @@
 //! selected one; any property can become a control.
 
 use glam::Vec3;
+use gpui_kit::component::input::Input;
 
 use crate::graph::{ControlKind, NodeId, Scope};
-use crate::world::{self, EmitterKind, Fixture, FixtureKind, Kind, LaserPattern, LightKind, Mesh, ObjectId, Orbit, PathKey, Prop, Shape, StripColors, Transform, World};
+use crate::world::{self, ColorOrder, EmitterKind, Fixture, FixtureKind, Kind, LaserPattern, LightKind, LightOutput, Mesh, ObjectId, Orbit, PathKey, Prop, Protocol, Shape, StripColors, Transform, World};
 
 use super::*;
 
@@ -46,6 +47,11 @@ pub(super) enum WField {
     Rise,
     /// An emitter's size (radius, m).
     EmitSize,
+    /// A light output's setting: 0 universe, 1 gamma, 2 limit, 3 delay (ms).
+    Out(u32, usize),
+    /// A strip's patch: its strip id (or universe offset), and its DDP start pixel.
+    PatchStrip,
+    PatchStart,
 }
 
 impl WField {
@@ -62,6 +68,10 @@ impl WField {
             WField::AirSize(_) => 0.05,
             WField::Lifetime => 0.2,
             WField::Rise | WField::EmitSize => 0.005,
+            WField::Out(_, 0) | WField::PatchStrip => 0.1,
+            WField::Out(_, 3) => 0.5,
+            WField::PatchStart => 0.5,
+            WField::Out(..) => 0.004,
             WField::Length => 0.02,
             _ => 0.004,
         }
@@ -79,6 +89,10 @@ pub(super) struct WorldUi {
     pub camera_view: HashSet<NodeId>,
     /// The selected key of the selected path, per World node.
     pub key: HashMap<NodeId, usize>,
+    /// Every real light dark.
+    pub blackout: bool,
+    /// Typing a light output's address: (node, output, input).
+    pub addr_edit: Option<(NodeId, u32, Entity<InputState>, Subscription)>,
 }
 
 impl FeedbackApp {
@@ -301,6 +315,16 @@ impl FeedbackApp {
                 _ => 0.0,
             },
             WField::AirSize(i) => o.map_or(0.0, |o| o.transform.scale[i.min(2)]),
+            WField::Out(out, k) => w.outputs.iter().find(|x| x.id == out).map_or(0.0, |x| match k {
+                0 => x.universe as f32,
+                1 => x.gamma,
+                2 => x.limit,
+                _ => x.delay_ms,
+            }),
+            WField::PatchStrip | WField::PatchStart => match o.map(|o| &o.kind) {
+                Some(Kind::Fixture(Fixture { patch: Some(p), .. })) => if field == WField::PatchStrip { p.strip as f32 } else { p.start as f32 },
+                _ => 0.0,
+            },
             WField::Lifetime | WField::Rise | WField::EmitSize => match o.map(|o| &o.kind) {
                 Some(Kind::Air(a)) if field == WField::Lifetime => a.lifetime,
                 Some(Kind::Air(a)) if field == WField::Rise => a.rise,
@@ -333,6 +357,17 @@ impl FeedbackApp {
             }
         }
         let Some(w) = self.world_mut(node) else { return };
+        if let WField::Out(out, k) = field {
+            if let Some(x) = w.outputs.iter_mut().find(|x| x.id == out) {
+                match k {
+                    0 => x.universe = v.round().clamp(0.0, 32767.0) as u16,
+                    1 => x.gamma = v.clamp(0.2, 4.0),
+                    2 => x.limit = v.clamp(0.0, 1.0),
+                    _ => x.delay_ms = v.clamp(0.0, 1000.0),
+                }
+            }
+            return;
+        }
         match field {
             WField::Haze => w.haze = v.clamp(0.0, 1.0),
             WField::Ambient => w.ambient = [v.max(0.0); 3],
@@ -347,6 +382,8 @@ impl FeedbackApp {
                     (WField::Lifetime, Kind::Air(a)) => a.lifetime = v.max(0.5),
                     (WField::Rise, Kind::Air(a)) => a.rise = v.clamp(-2.0, 2.0),
                     (WField::EmitSize, Kind::Emitter(e)) => e.size = v.clamp(0.05, 5.0),
+                    (WField::PatchStrip, Kind::Fixture(Fixture { patch: Some(p), .. })) => p.strip = v.round().clamp(0.0, 255.0) as u8,
+                    (WField::PatchStart, Kind::Fixture(Fixture { patch: Some(p), .. })) => p.start = v.round().max(0.0) as u32,
                     (_, Kind::Fixture(f)) => match (&mut f.kind, field) {
                         (FixtureKind::Beam { softness, .. }, WField::Softness) => *softness = v.clamp(0.0, 1.0),
                         (FixtureKind::Laser { beams, .. }, WField::Beams) => *beams = v.round().clamp(1.0, 64.0) as u32,
@@ -456,16 +493,16 @@ impl FeedbackApp {
             "laser" => {
                 let t = Transform { position: [target.x, 4.0, target.z], rotation: [0.0, -10.0, 0.0], ..Default::default() };
                 let kind = FixtureKind::Laser { pattern: LaserPattern::Fan, beams: 7, spread: 60.0, speed: 0.25 };
-                w.add("laser", t, Kind::Fixture(Fixture { kind, color: [0.1, 1.0, 0.2], dimmer: 1.0, strobe: 0.0 }))
+                w.add("laser", t, Kind::Fixture(Fixture { kind, color: [0.1, 1.0, 0.2], dimmer: 1.0, strobe: 0.0, patch: None }))
             }
             "LED strip" => {
                 let kind = FixtureKind::Strip { length: 1.0, pixels: 144, colors: StripColors::Gradient([0.1, 0.3, 1.0]) };
-                w.add("strip", Transform::at([target.x, 1.0, target.z]), Kind::Fixture(Fixture { kind, color: [1.0, 0.1, 0.5], dimmer: 1.0, strobe: 0.0 }))
+                w.add("strip", Transform::at([target.x, 1.0, target.z]), Kind::Fixture(Fixture { kind, color: [1.0, 0.1, 0.5], dimmer: 1.0, strobe: 0.0, patch: None }))
             }
             "LED screen" => {
                 let t = Transform { position: [target.x, 2.0, target.z], scale: [3.2, 1.8, 1.0], ..Default::default() };
                 let source = self_node_source;
-                w.add("screen", t, Kind::Fixture(Fixture { kind: FixtureKind::Screen { source }, color: [1.0; 3], dimmer: 1.0, strobe: 0.0 }))
+                w.add("screen", t, Kind::Fixture(Fixture { kind: FixtureKind::Screen { source }, color: [1.0; 3], dimmer: 1.0, strobe: 0.0, patch: None }))
             }
             "air" => {
                 let t = Transform { position: [target.x, 3.0, target.z], scale: [12.0, 6.0, 12.0], ..Default::default() };
@@ -1206,6 +1243,8 @@ impl FeedbackApp {
                 .child(section("WORLD"))
                 .child(div().px_2().flex().flex_col().gap_1().child(self.haze_row(id, cx))
                 .child(field("ambient".into(), None, WField::Ambient, None, cx)).child(field("background".into(), None, WField::Background, None, cx)))
+                .child(section("REAL LIGHTS"))
+                .child(self.outputs_section(id, &world, cx))
                 .child(section("OBJECTS"))
                 .child(outliner)
                 .children(inspector.map(|i| div().child(section("SELECTED")).child(i))),
@@ -1314,6 +1353,7 @@ impl FeedbackApp {
                     .child(scrub("beams", WField::Beams, cx));
             }
             FixtureKind::Strip { colors, .. } => {
+                d = d.child(self.patch_rows(id, oid, f, cx));
                 let which = match colors {
                     StripColors::Solid => "solid".to_string(),
                     StripColors::Gradient(_) => "gradient".to_string(),
@@ -1393,6 +1433,296 @@ impl FeedbackApp {
                     )
                 })));
             }
+        }
+        d
+    }
+
+    /// The world's outputs to real lights: blackout, adding one, and each one's settings.
+    fn outputs_section(&self, id: NodeId, world: &World, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        use super::modulators_ui::chip;
+        let blackout = self.world_ui.blackout;
+        let mut d = div().px_2().flex().flex_col().gap_1().child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_1()
+                .child(
+                    chip(format!("w-blackout-{id}"), if blackout { "BLACKOUT".into() } else { "blackout".into() }, blackout)
+                        .when(blackout, |c| c.text_color(rgb(colors::PORT_OUT)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.world_ui.blackout = !this.world_ui.blackout;
+                                this.push_scene();
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .children(Protocol::ALL.into_iter().map(|p| {
+                    chip(format!("w-out-add-{id}-{}", p.label()), format!("+ {}", p.label()), false).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.checkpoint();
+                            if let Some(w) = this.world_mut(id) {
+                                let next = w.outputs.iter().map(|o| o.id + 1).max().unwrap_or(1);
+                                w.outputs.push(LightOutput::new(next, p));
+                            }
+                            this.push_scene();
+                            cx.notify();
+                        }),
+                    )
+                })),
+        );
+        if world.outputs.is_empty() {
+            d = d.child(div().text_xs().text_color(rgb(colors::MUTED)).child("Add an output, then patch LED strips to it (select a strip: sends to)."));
+        }
+        for out in &world.outputs {
+            let oid = out.id;
+            let editing = self.world_ui.addr_edit.as_ref().filter(|(n, o, _, _)| *n == id && *o == oid).map(|(_, _, input, _)| input.clone());
+            let scrub = |label: &'static str, k: usize, cx: &mut Context<Self>| {
+                let field = WField::Out(oid, k);
+                let v = self.world_field(id, None, field);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().w(px(70.)).text_xs().text_color(rgb(colors::MUTED)).child(label))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("w-out-{id}-{oid}-{k}")))
+                            .flex_1()
+                            .px_1()
+                            .rounded_sm()
+                            .bg(rgb(colors::BG))
+                            .cursor_ew_resize()
+                            .font_family("Consolas")
+                            .text_xs()
+                            .text_color(rgb(colors::TEXT))
+                            .child(format!("{v:.3}"))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.checkpoint();
+                                    let start = this.world_field(id, None, field);
+                                    this.drag = Some(Drag::WorldField { node: id, object: None, field, start_x: ev.position.x, start });
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+            };
+            let (protocol, order, enabled, hdr) = (out.protocol, out.order, out.enabled, out.hdr);
+            let mut row = div()
+                .mt_1()
+                .p_1()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(colors::BORDER))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(div().text_sm().text_color(rgb(colors::TEXT)).child(out.name.clone()))
+                        .child(div().flex_1())
+                        .child(chip(format!("w-out-on-{id}-{oid}"), if enabled { "on".into() } else { "off".into() }, enabled).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.edit_output(id, oid, |o| o.enabled = !o.enabled, cx);
+                            }),
+                        ))
+                        .child(chip(format!("w-out-del-{id}-{oid}"), "×".into(), false).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.checkpoint();
+                                if let Some(w) = this.world_mut(id) {
+                                    w.outputs.retain(|o| o.id != oid);
+                                    for o in &mut w.objects {
+                                        if let Kind::Fixture(f) = &mut o.kind {
+                                            if f.patch.is_some_and(|p| p.output == oid) {
+                                                f.patch = None;
+                                            }
+                                        }
+                                    }
+                                }
+                                this.push_scene();
+                                cx.notify();
+                            }),
+                        )),
+                );
+            row = match editing {
+                Some(input) => row.child(Input::new(&input).xsmall()),
+                None => row.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(div().w(px(70.)).text_xs().text_color(rgb(colors::MUTED)).child("address"))
+                        .child(
+                            chip(format!("w-out-addr-{id}-{oid}"), if out.address.is_empty() { "(multicast)".into() } else { out.address.clone() }, false)
+                                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("click to type ip:port").build(window, cx))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.begin_addr_edit(id, oid, window, cx);
+                                    }),
+                                ),
+                        ),
+                ),
+            };
+            row = row.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(chip(format!("w-out-order-{id}-{oid}"), format!("order {}", order.label()), false).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.edit_output(id, oid, |o| {
+                                let i = ColorOrder::ALL.iter().position(|c| *c == o.order).unwrap_or(0);
+                                o.order = ColorOrder::ALL[(i + 1) % ColorOrder::ALL.len()];
+                            }, cx);
+                        }),
+                    ))
+                    .when(protocol == Protocol::RawUdp, |d| {
+                        d.child(chip(format!("w-out-hdr-{id}-{oid}"), "5-bit HDR".into(), hdr).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.edit_output(id, oid, |o| o.hdr = !o.hdr, cx);
+                            }),
+                        ))
+                    }),
+            );
+            if matches!(protocol, Protocol::ArtNet | Protocol::Sacn) {
+                row = row.child(scrub("universe", 0, cx));
+            }
+            row = row.child(scrub("gamma", 1, cx)).child(scrub("max", 2, cx)).child(scrub("delay ms", 3, cx));
+            d = d.child(row);
+        }
+        d
+    }
+
+    fn edit_output(&mut self, node: NodeId, out: u32, f: impl FnOnce(&mut LightOutput), cx: &mut Context<Self>) {
+        self.checkpoint();
+        if let Some(o) = self.world_mut(node).and_then(|w| w.outputs.iter_mut().find(|o| o.id == out)) {
+            f(o);
+        }
+        self.push_scene();
+        cx.notify();
+    }
+
+    fn begin_addr_edit(&mut self, node: NodeId, out: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.world(node).and_then(|w| w.outputs.iter().find(|o| o.id == out)).map(|o| o.address.clone()).unwrap_or_default();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(current).placeholder("ip:port"));
+        let sub = cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                let text = input.read(cx).value().trim().to_string();
+                this.world_ui.addr_edit = None;
+                this.edit_output(node, out, |o| o.address = text, cx);
+            }
+        });
+        input.update(cx, |i, cx| i.focus(window, cx));
+        self.world_ui.addr_edit = Some((node, out, input, sub));
+        cx.notify();
+    }
+
+    /// Which output a strip sends to, and its place there.
+    fn patch_rows(&self, id: NodeId, oid: ObjectId, f: &Fixture, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        use super::modulators_ui::chip;
+        let outputs: Vec<(u32, String, Protocol)> = self.world(id).map(|w| w.outputs.iter().map(|o| (o.id, o.name.clone(), o.protocol)).collect()).unwrap_or_default();
+        let patch = f.patch;
+        let set_patch = move |this: &mut Self, p: Option<world::Patch>, cx: &mut Context<Self>| {
+            this.checkpoint();
+            if let Some(Kind::Fixture(fx)) = this.world_mut(id).and_then(|w| w.object_mut(oid)).map(|o| &mut o.kind) {
+                fx.patch = p;
+            }
+            this.push_scene();
+            cx.notify();
+        };
+        let mut d = div().flex().flex_col().gap_1().child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .child(div().w(px(70.)).text_xs().text_color(rgb(colors::MUTED)).child("sends to"))
+                .child(chip(format!("w-patch-none-{oid}"), "nothing".into(), patch.is_none()).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        set_patch(this, None, cx);
+                    }),
+                ))
+                .children(outputs.iter().cloned().map(|(out, name, _)| {
+                    chip(format!("w-patch-{oid}-{out}"), name, patch.is_some_and(|p| p.output == out)).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let p = match patch {
+                                Some(p) => world::Patch { output: out, ..p },
+                                None => world::Patch { output: out, strip: 0, start: 0, reverse: false },
+                            };
+                            set_patch(this, Some(p), cx);
+                        }),
+                    )
+                })),
+        );
+        if let Some(p) = patch {
+            let protocol = outputs.iter().find(|o| o.0 == p.output).map(|o| o.2);
+            let scrub = |label: &'static str, field: WField, cx: &mut Context<Self>| {
+                let v = self.world_field(id, Some(oid), field);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().w(px(70.)).text_xs().text_color(rgb(colors::MUTED)).child(label))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("w-patch-{oid}-{field:?}")))
+                            .flex_1()
+                            .px_1()
+                            .rounded_sm()
+                            .bg(rgb(colors::BG))
+                            .cursor_ew_resize()
+                            .font_family("Consolas")
+                            .text_xs()
+                            .text_color(rgb(colors::TEXT))
+                            .child(format!("{v:.0}"))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.checkpoint();
+                                    let start = this.world_field(id, Some(oid), field);
+                                    this.drag = Some(Drag::WorldField { node: id, object: Some(oid), field, start_x: ev.position.x, start });
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+            };
+            match protocol {
+                Some(Protocol::Ddp) => d = d.child(scrub("start pixel", WField::PatchStart, cx)),
+                Some(Protocol::ArtNet | Protocol::Sacn) => d = d.child(scrub("+ universe", WField::PatchStrip, cx)),
+                _ => d = d.child(scrub("strip id", WField::PatchStrip, cx)),
+            }
+            d = d.child(chip(format!("w-patch-rev-{oid}"), if p.reverse { "reversed".into() } else { "forward".into() }, p.reverse).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    set_patch(this, Some(world::Patch { reverse: !p.reverse, ..p }), cx);
+                }),
+            ));
         }
         d
     }

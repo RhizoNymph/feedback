@@ -3,10 +3,10 @@
 > **Status (2026-11-04): every phase, the Later list, Phase 8 (fractal music), Phase 9
 > (script modulators), Phase 10 (live tweaking) and Phase 11 (devices and tracks) are cleared.** Each phase's final code is on its own branch
 > (`phase-1-transport-modulation` to `phase-11-devices`), and `main` holds all of it. What's left:
-> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-35, each
+> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-36, each
 >   with a `done` field).
 > - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-65).
-> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-87, each with an
+> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-88, each with an
 >   `overruled` field).
 > - **Performance (2026-10-31):** on the RTX 3050 Ti laptop, the heavy benchmark (38 nodes at
 >   1080p plus a 9-node audio chain) holds 60.00 fps over 95 s with a 2560×1440 output window
@@ -510,11 +510,10 @@ Decision: ADR-83 (proposed). Nothing is built or measured yet; the costs in it a
 A World node renders a 3D scene from its active camera into the graph like any other node, so
 everything downstream (effects, feedback, tracks, OUT, NDI, export) works on it unchanged.
 
-- Phase L1, LED output (needs no 3D; done when the user's boards are ready): real LED strips
-  mapped over a node's picture and sent as raw UDP to the user's SK9822 firmware (strip id,
-  then brightness and colour bytes per pixel), later Art-Net, sACN and DDP; gamma, colour
-  order, a brightness limit and a delay per output. The same strips are later placed and
-  drawn in the world.
+- ~~Phase L1, LED output~~ (branch `led-output`, ADR-88, UA-36): world LED strips patched to
+  outputs (raw UDP for the user's SK9822 firmware, Art-Net, sACN, DDP) with colour order,
+  gamma, a cap, a delay and blackout; what's drawn is what's sent, node colours read back from
+  the GPU; a sender thread of its own.
 - ~~Phase W1, world core~~ (branch `world-core`, ADR-84, UA-32): the data model, a mesh
   renderer for primitives with 4x MSAA and point and sun lights, cameras, the World node, the
   editor in the pane (orbit, pick, move) and the right panel (add, outliner, inspector,

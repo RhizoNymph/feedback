@@ -518,11 +518,32 @@ two cameras) or **World: empty** (just a camera). Units are metres, with Y up.
     back to the start, and the same take gives the same smoke. Make **output** a control (◇) to
     fire the fog machine on the beat or from MIDI.
   - The stage starter has an air box with a fog machine on the stage and a hazer at the side.
+- **Real lights** (ADR-88): LED strips can drive real ones. In the World node's right panel,
+  **REAL LIGHTS**:
+  - **+ raw UDP**, **+ Art-Net**, **+ sACN** or **+ DDP** adds an output. Click its address to
+    type `ip:port` (sACN: leave empty for multicast).
+  - Per output: **order** (the colour byte order; BGR is the default for SK9822), **gamma** (1 =
+    linear, as drawn), **max** (a cap on every channel, a power limit for home-built strips;
+    0.6 to start), **delay ms** (holds the lights back to line up with sound and screen), and
+    **on**/**off**. Art-Net and sACN have a first **universe**.
+  - Select a strip: **sends to** picks the output. Then **strip id** (raw UDP), **+ universe**
+    (Art-Net, sACN: 170 pixels a universe, running on into the next) or **start pixel** (DDP),
+    and **forward**/**reversed** for strips wired from the other end.
+  - What's sent is what's drawn: solid and gradient colours, colours sampled from a node, the
+    dimmer, strobe, groups and chases. Strips coloured from a node are read back from the GPU
+    with the frame (about 16 ms later than the picture; use **delay ms** on faster paths to
+    match).
+  - **blackout** turns every real light off; they also go dark when the app closes or the
+    project changes.
+  - **Raw UDP** is for the user's SK9822 firmware. Each strip is one datagram per frame:
+    `[strip id][pixel count, 2 bytes big-endian]`, then 4 bytes per pixel, `[brightness 0..31]`
+    and the colour bytes in the output's order. With **5-bit HDR** on, dim pixels use a low
+    brightness and keep full colour resolution, so fades stay smooth; off, the brightness is
+    31 (0 for black).
 - The world is saved inside `project.json` with its node, and undo covers it.
 - **Cost:** about 200 objects with 8 lights at 1080p take 1.2 ms of render work (median, RTX
   3050 Ti), with 4x anti-aliasing.
-- **Coming next** (ADR-83): output to real lights (the LED strips first), then model import and
-  light scripts.
+- **Coming next** (ADR-83): model import, light scripts, and moving heads over DMX.
 
 ## Audio engine and instruments
 

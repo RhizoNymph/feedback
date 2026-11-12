@@ -1,0 +1,16 @@
+id = 36
+title = "Point the app at your SK9822 boards"
+phase = "14"
+blocking = false
+why = """The packets are tested byte for byte against a local socket, but your boards and firmware are the real check, and the raw UDP layout is a proposal to match to the firmware."""
+steps = [
+  "In a world (Library → 3D → World: empty), add + raw UDP and set its address to your first board's ip:port.",
+  "Add an LED strip (+ LED strip), set pixels to 144, sends to: your output, strip id 0. Repeat for the others with their ids (and their boards' outputs if each board has its own IP).",
+  "Check the firmware reads [strip id][count high][count low] then [brightness 0..31][B][G][R] per pixel. If it expects something else (no count, a different brightness byte like 0xE0|level, another order), tell me and I'll change the one function that builds it.",
+  "Start with max at 0.6 and raise it once the power supply is proven. Toggle 5-bit HDR and compare slow fades at low brightness.",
+  "Colour a strip from a node (from <node>) and play a shader on it; set delay ms if the strips run ahead of the sound.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

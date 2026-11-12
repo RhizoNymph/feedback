@@ -25,7 +25,23 @@ use glam::{Mat3, Mat4, Quat, Vec3};
 use wgpu::util::DeviceExt;
 
 use super::smoke;
-use crate::world::{Eye, FixtureKind, Kind, LaserPattern, LightKind, NodeRef, Shape, StripColors, World};
+use crate::world::{Eye, FixtureKind, Kind, LaserPattern, LightKind, LightOutput, NodeRef, Patch, Shape, StripColors, World};
+
+/// A patched strip's pixels this frame, for the real lights (L1).
+pub struct StripPlan {
+    pub output: LightOutput,
+    pub patch: Patch,
+    /// The dimmer with strobe, applied to the colours.
+    pub level: f32,
+    pub colors: StripSource,
+}
+
+pub enum StripSource {
+    /// Worked out here (solid and gradient strips).
+    Cpu(Vec<[f32; 3]>),
+    /// In the light texture, from `start`, `count` texels (strips coloured from a node).
+    Texture { start: u32, count: u32 },
+}
 
 const SAMPLES: u32 = 4;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -709,7 +725,6 @@ impl WorldRenderer {
     }
 
     /// The light texture of render `key` and how many LED pixels it holds (for L1's readback).
-    #[allow(dead_code)]
     pub fn light_texture(&self, key: u64) -> Option<(&wgpu::Texture, u32)> {
         self.slots.get(&key).map(|s| (&s.light, s.light_len))
     }
@@ -729,7 +744,8 @@ impl WorldRenderer {
         size: [u32; 2],
         format: wgpu::TextureFormat,
         moment: &Moment,
-    ) {
+    ) -> Vec<StripPlan> {
+        let mut plans = Vec::new();
         // Surfaces: meshes by shape, then LED pixels as small boxes.
         let mut groups: Vec<Vec<Instance>> = vec![Vec::new(); Shape::ALL.len()];
         let col = |v: Vec3| [v.x, v.y, v.z, 0.0];
@@ -827,6 +843,25 @@ impl WorldRenderer {
                                     None => [0.4, 0.0, 0.0, 0.0],
                                 };
                                 push(&mut groups, Shape::Box, cell, [color[0], color[1], color[2], level * 4.0], material);
+                            }
+                            // Patched to an output: what's drawn goes to the real strip too.
+                            let output = f.patch.and_then(|p| world.outputs.iter().find(|o| o.id == p.output && o.enabled).map(|o| (p, o.clone())));
+                            if let Some((patch, output)) = output {
+                                let colors = match from_node {
+                                    Some(start) => StripSource::Texture { start, count: n },
+                                    None => StripSource::Cpu(
+                                        (0..n)
+                                            .map(|i| {
+                                                let t = i as f32 / (n - 1).max(1) as f32;
+                                                match colors {
+                                                    StripColors::Gradient(end) => [0, 1, 2].map(|k| f.color[k] + (end[k] - f.color[k]) * t),
+                                                    _ => f.color,
+                                                }
+                                            })
+                                            .collect(),
+                                    ),
+                                };
+                                plans.push(StripPlan { output, patch, level, colors });
                             }
                             if from_node.is_some() {
                                 led_len += n;
@@ -998,6 +1033,7 @@ impl WorldRenderer {
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..laser_verts.len() as u32, 0..1);
         }
+        plans
     }
 
     fn ensure_slot(&mut self, device: &wgpu::Device, key: u64, size: [u32; 2], instances: usize, leds: u32, format: wgpu::TextureFormat) {
