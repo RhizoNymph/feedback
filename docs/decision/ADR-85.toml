@@ -1,0 +1,47 @@
+id = 85
+title = "Camera paths (W2): path objects through key poses, cameras riding them by bars or by a control, and the active camera as a control"
+status = "accepted"
+date = "2026-11-11"
+phase = "14"
+context = """W2 of ADR-83: design a camera path and move through the world as part of the scene, with the active camera switchable in performance."""
+decision = """**Paths.**
+- A path is a world object (`Kind::Path`) holding key poses: position, rotation and field of view. It can be open or closed.
+- The curve is centripetal Catmull-Rom (Barry and Goldman's form): it never loops or overshoots between unevenly spaced keys, which uniform Catmull-Rom did in testing.
+- An open path is continued straight past its ends, so the first and last segments don't bend back.
+- It's travelled by distance: a table of 24 samples per segment maps 0..1 of the length to a point, so the camera moves evenly whatever the key spacing.
+- Rotation slerps and field of view lerps between the keys around the point, with smoothstep easing so turns settle at each key.
+
+**Rigs.**
+- `Camera::rig`: a path, `bars` (one trip's length on the transport's beat), `start_bar`, `looped`, and `along`.
+- With `bars` above 0, progress is (bar - start bar) / bars, looping or held at the ends. With `bars` at 0 it's `along`: a property (`Prop::Along`), so a control, the timeline's keyframe lanes or Live can drive or scrub it.
+- The renderer asks for the eye at the frame's beat (`World::eye_at`). Live, export and Live-following are then on the same timeline, and export is reproducible because the pose is a pure function of the beat.
+- Deleting a path puts its cameras back on their own transforms.
+
+**Cuts.**
+- `Prop::Camera` binds the world's active camera (binding object 0) to a control: 0, 1, 2... in camera order, rounded and clamped. That one control puts cuts into takes, scenes, the timeline, MIDI, modulators and Push without a new event type, rather than adding a `RecEvent::Camera` as ADR-83 sketched.
+- Clicking a camera chip sets the control when there is one (so the cut is recorded), and the world's camera when there isn't.
+
+**Editor.**
+- The overlay draws paths (cyan, brighter when selected), a square per key (bigger for the selected key) with a tick showing where it looks, and every camera's frustum where it is right now. Cameras on paths are seen moving.
+- A press within 12 px of a selected path's key drags that key, across the floor or (Shift) up and down. A path is also picked by its keys.
+- The inspector:
+  - **For a path:** + key from view (after the selected key), open/closed, and per key: look (puts the editor view there), ← view (sets the key from the view), ×.
+  - **For a camera:** rides fixed/<paths>, then bars, start bar and loop/once when it rides one. Its properties become along and fov.
+- The stage starter gains a sweep path and a dolly camera riding it in 8 bars.
+
+**Checked:**
+- Model tests:
+  - Paths start and end on their keys and step evenly (within 10%) over unevenly spaced keys.
+  - Rotation and field of view arrive at the last key, and a closed path returns to its start.
+  - Rigs time trips in bars, loop or hold, wait before their start bar, and follow `along` when untimed.
+  - A camera on a 1-bar path is at the start at beat 0, half way at beat 2 and at the end at beat 4.
+  - A camera control cuts to the second camera; deleting a path frees its camera.
+- In the app (real clicks): the stage project with the pane open. Cutting to dolly1 put the moving dolly shot into the node's picture (and through Glow to the background); selecting the sweep showed its curve, keys and the dolly frustum riding it, and the key list."""
+alternatives = """- **A camera-cut event in takes (`RecEvent::Camera`).** A control does the same and reaches MIDI, scenes and modulators too.
+- **Keys with their own beats** (a key at bar 3, another at bar 5). It's more control, but the speed is then uneven unless every key's beat is set. Even speed with bars per trip is the simpler default; timed keys can come later.
+- **Uniform Catmull-Rom.** It's simpler, but loops when neighbouring keys are far apart."""
+consequences = """- A camera riding a path ignores its own transform (and its x/y/z, yaw/pitch/roll properties) until it's put back to fixed.
+- Rolls are kept from the keys; there's no banking into turns yet.
+- The overlay's key squares are small at a distance; selection by the key list is the reliable way on big stages."""
+overruled = false
+overrule_notes = ""

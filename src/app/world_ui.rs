@@ -8,7 +8,7 @@
 use glam::Vec3;
 
 use crate::graph::{ControlKind, NodeId, Scope};
-use crate::world::{self, Kind, LightKind, Mesh, ObjectId, Orbit, Prop, Shape, Transform, World};
+use crate::world::{self, Kind, LightKind, Mesh, ObjectId, Orbit, PathKey, Prop, Shape, Transform, World};
 
 use super::*;
 
@@ -22,6 +22,10 @@ pub(super) enum WField {
     Ambient,
     /// The world's background brightness.
     Background,
+    /// A camera rig's trip length in bars (0: by its `along` instead).
+    Bars,
+    /// The bar a camera rig's trip starts on.
+    StartBar,
 }
 
 impl WField {
@@ -33,6 +37,7 @@ impl WField {
             WField::Prop(Prop::Fov) => 0.25,
             WField::Prop(Prop::Brightness) | WField::Range => 0.02,
             WField::Prop(Prop::Scale) => 0.01,
+            WField::Bars | WField::StartBar => 0.05,
             _ => 0.004,
         }
     }
@@ -47,6 +52,8 @@ pub(super) struct WorldUi {
     pub selected: HashMap<NodeId, ObjectId>,
     /// World nodes whose pane shows their own camera's picture instead of the editor view.
     pub camera_view: HashSet<NodeId>,
+    /// The selected key of the selected path, per World node.
+    pub key: HashMap<NodeId, usize>,
 }
 
 impl FeedbackApp {
@@ -117,6 +124,10 @@ impl FeedbackApp {
     pub(super) fn world_pane_press(&mut self, node: NodeId, ev: &MouseDownEvent, cx: &mut Context<Self>) {
         let right = ev.button == MouseButton::Right;
         let (origin, dir) = self.pane_ray(node, ev.position);
+        if !right && self.press_path_key(node, ev) {
+            cx.notify();
+            return;
+        }
         let hit = (!right).then(|| self.world(node).and_then(|w| w.pick(origin, dir))).flatten();
         match hit {
             Some((object, t)) => {
@@ -144,6 +155,34 @@ impl FeedbackApp {
         cx.notify();
     }
 
+    /// A press near one of the selected path's keys selects it and starts moving it.
+    fn press_path_key(&mut self, node: NodeId, ev: &MouseDownEvent) -> bool {
+        let Some(path) = self.world_ui.selected.get(&node).copied() else { return false };
+        let Some(Kind::Path(p)) = self.world(node).and_then(|w| w.object(path)).map(|o| &o.kind) else { return false };
+        let (x, y, w, h) = self.pane_picture();
+        let eye = self.world_ui.orbits.get(&node).copied().unwrap_or_default().eye();
+        let (mx, my) = (f32::from(ev.position.x) - x, f32::from(ev.position.y) - y);
+        let near = p.keys.iter().enumerate().filter_map(|(i, k)| {
+            let q = eye.project(Vec3::from(k.position), w, h)?;
+            let d = ((q[0] - mx).powi(2) + (q[1] - my).powi(2)).sqrt();
+            (d < 12.0).then_some((i, d))
+        });
+        let Some((key, _)) = near.min_by(|a, b| a.1.total_cmp(&b.1)) else { return false };
+        let pos = Vec3::from(p.keys[key].position);
+        let normal = if ev.modifiers.shift {
+            let f = eye.rotation * Vec3::NEG_Z;
+            Vec3::new(f.x, 0.0, f.z).normalize_or(Vec3::Z)
+        } else {
+            Vec3::Y
+        };
+        let (origin, dir) = self.pane_ray(node, ev.position);
+        let on_plane = ray_plane(origin, dir, pos, normal).unwrap_or(pos);
+        self.world_ui.key.insert(node, key);
+        self.checkpoint();
+        self.drag = Some(Drag::WorldKey { node, object: path, key, plane_point: pos, normal, offset: pos - on_plane });
+        true
+    }
+
     /// Drags in the editor view (called from `on_drag_move`).
     pub(super) fn world_drag(&mut self, position: Point<Pixels>) {
         if let Some(Drag::WorldOrbit { node, last, pan }) = &mut self.drag {
@@ -165,6 +204,16 @@ impl FeedbackApp {
                 let to = hit + offset;
                 if let Some(o) = self.world_mut(node).and_then(|w| w.object_mut(object)) {
                     o.transform.position = to.into();
+                }
+            }
+        } else if let Some(Drag::WorldKey { node, object, key, plane_point, normal, offset }) = &self.drag {
+            let (node, object, key, plane_point, normal, offset) = (*node, *object, *key, *plane_point, *normal, *offset);
+            let (origin, dir) = self.pane_ray(node, position);
+            if let Some(hit) = ray_plane(origin, dir, plane_point, normal) {
+                if let Some(Kind::Path(p)) = self.world_mut(node).and_then(|w| w.object_mut(object)).map(|o| &mut o.kind) {
+                    if let Some(k) = p.keys.get_mut(key) {
+                        k.position = (hit + offset).into();
+                    }
                 }
             }
         } else if let Some(Drag::WorldField { node, object, field, start_x, start }) = &self.drag {
@@ -210,6 +259,10 @@ impl FeedbackApp {
             },
             WField::Ambient => w.ambient[0],
             WField::Background => w.background[0],
+            WField::Bars | WField::StartBar => match o.map(|o| &o.kind) {
+                Some(Kind::Camera(world::Camera { rig: Some(r), .. })) => if field == WField::Bars { r.bars } else { r.start_bar },
+                _ => 0.0,
+            },
         }
     }
 
@@ -233,6 +286,8 @@ impl FeedbackApp {
                     (WField::Prop(p), _) => o.set(p, v),
                     (WField::Roughness, Kind::Mesh(m)) => m.roughness = v.clamp(0.0, 1.0),
                     (WField::Range, Kind::Light(l)) => l.range = v.max(0.1),
+                    (WField::Bars, Kind::Camera(world::Camera { rig: Some(r), .. })) => r.bars = (v * 4.0).round().max(0.0) / 4.0,
+                    (WField::StartBar, Kind::Camera(world::Camera { rig: Some(r), .. })) => r.start_bar = v.round(),
                     _ => {}
                 }
             }
@@ -252,8 +307,12 @@ impl FeedbackApp {
             if let Some(w) = self.world_mut(node) {
                 w.bindings.retain(|b| !(b.object == object && b.prop == prop));
                 // The property keeps where the control left it.
-                if let (Some(v), Some(o)) = (value, w.object_mut(object)) {
-                    o.set(prop, v);
+                if let Some(v) = value {
+                    if prop == Prop::Camera {
+                        w.set_camera_index(v);
+                    } else if let Some(o) = w.object_mut(object) {
+                        o.set(prop, v);
+                    }
                 }
             }
             self.status = Some(format!("{} no longer follows its control", prop.label()).into());
@@ -261,10 +320,19 @@ impl FeedbackApp {
             cx.notify();
             return;
         }
-        let Some((oname, current)) = self.world(node).and_then(|w| w.object(object)).map(|o| (o.name.clone(), o.get(prop))) else { return };
+        let target = if prop == Prop::Camera {
+            let node_name = self.graph.node(node).map(|n| n.name.clone()).unwrap_or_default();
+            self.world(node).map(|w| (node_name, w.camera.and_then(|c| w.camera_ids().iter().position(|i| *i == c)).unwrap_or(0) as f32))
+        } else {
+            self.world(node).and_then(|w| w.object(object)).map(|o| (o.name.clone(), o.get(prop)))
+        };
+        let Some((oname, current)) = target else { return };
         let base: String = format!("{oname}_{}", prop.label()).chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
         let name = (0..).map(|i| if i == 0 { base.clone() } else { format!("{base}{i}") }).find(|n| self.graph.params.iter().all(|p| &p.name != n)).unwrap();
-        let (lo, hi) = prop.range();
+        let (lo, hi) = match prop {
+            Prop::Camera => (0.0, self.world(node).map_or(1, |w| w.camera_ids().len().max(2) - 1) as f32),
+            _ => prop.range(),
+        };
         let id = self.graph.add_param(ControlKind::Knob, Scope::Nodes(vec![node]));
         if let Some(p) = self.graph.param_mut(id) {
             p.name = name.clone();
@@ -283,7 +351,8 @@ impl FeedbackApp {
 
     fn add_object(&mut self, node: NodeId, what: &str, cx: &mut Context<Self>) {
         self.checkpoint();
-        let target = self.world_ui.orbits.get(&node).copied().unwrap_or_default().target;
+        let orbit = self.world_ui.orbits.get(&node).copied().unwrap_or_default();
+        let (target, eye) = (orbit.target, orbit.eye());
         let at = Transform::at([target.x, 0.5, target.z]);
         let id = self.world_mut(node).map(|w| match what {
             "point light" => w.add("light", Transform::at([target.x, 3.0, target.z]), Kind::Light(world::Light { kind: LightKind::Point, color: [1.0; 3], intensity: 5.0, range: 10.0 })),
@@ -292,6 +361,7 @@ impl FeedbackApp {
                 w.add("sun", t, Kind::Light(world::Light { kind: LightKind::Directional, color: [1.0; 3], intensity: 1.0, range: 0.0 }))
             }
             "camera" => w.add("camera", Transform::at([target.x, 1.6, target.z + 6.0]), Kind::Camera(world::Camera::default())),
+            "path" => w.add("path", Transform::default(), Kind::Path(world::Path { keys: vec![key_from(&eye)], closed: false })),
             shape => {
                 let shape = Shape::ALL.into_iter().find(|s| s.label() == shape).unwrap_or(Shape::Box);
                 w.add(shape.label(), at, Kind::Mesh(Mesh::new(shape, [0.7, 0.7, 0.72])))
@@ -335,6 +405,71 @@ impl FeedbackApp {
         cx.notify();
     }
 
+    /// Path keys: add one at the editor view (after the selected key, or at the end), set one to
+    /// the view, look through one, delete one.
+    fn path_key_action(&mut self, node: NodeId, path: ObjectId, key: Option<usize>, action: &str, cx: &mut Context<Self>) {
+        let eye = self.world_ui.orbits.get(&node).copied().unwrap_or_default().eye();
+        if action == "look" {
+            if let Some(k) = key.and_then(|k| match self.world(node).and_then(|w| w.object(path)).map(|o| &o.kind) {
+                Some(Kind::Path(p)) => p.keys.get(k).copied(),
+                _ => None,
+            }) {
+                self.look_from(node, Vec3::from(k.position), Transform { rotation: k.rotation, ..Default::default() }.rotation_quat());
+                self.world_ui.key.insert(node, key.unwrap());
+            }
+            cx.notify();
+            return;
+        }
+        self.checkpoint();
+        let selected_key = self.world_ui.key.get(&node).copied();
+        let mut new_selected = selected_key;
+        if let Some(Kind::Path(p)) = self.world_mut(node).and_then(|w| w.object_mut(path)).map(|o| &mut o.kind) {
+            match (action, key) {
+                ("add", _) => {
+                    let at = selected_key.map_or(p.keys.len(), |k| (k + 1).min(p.keys.len()));
+                    p.keys.insert(at, key_from(&eye));
+                    new_selected = Some(at);
+                }
+                ("set", Some(k)) if k < p.keys.len() => p.keys[k] = key_from(&eye),
+                ("delete", Some(k)) if k < p.keys.len() => {
+                    p.keys.remove(k);
+                    new_selected = None;
+                }
+                ("closed", _) => p.closed = !p.closed,
+                _ => {}
+            }
+        }
+        match new_selected {
+            Some(k) => self.world_ui.key.insert(node, k),
+            None => self.world_ui.key.remove(&node),
+        };
+        self.push_scene();
+        cx.notify();
+    }
+
+    /// Puts the editor view at `position`, looking along `rotation`.
+    fn look_from(&mut self, node: NodeId, position: Vec3, rotation: glam::Quat) {
+        let o = self.world_ui.orbits.entry(node).or_default();
+        let (y, p, _) = rotation.to_euler(glam::EulerRot::YXZ);
+        o.yaw = y.to_degrees();
+        o.pitch = p.to_degrees().clamp(-89.0, 89.0);
+        o.target = position + rotation * Vec3::NEG_Z * o.distance;
+        self.push_scene();
+    }
+
+    /// Puts a camera on a path (or takes it off, with `None`): a 4-bar loop from bar 0.
+    fn set_rig(&mut self, node: NodeId, camera: ObjectId, path: Option<ObjectId>, cx: &mut Context<Self>) {
+        self.checkpoint();
+        if let Some(Kind::Camera(c)) = self.world_mut(node).and_then(|w| w.object_mut(camera)).map(|o| &mut o.kind) {
+            c.rig = path.map(|path| match c.rig {
+                Some(r) => world::Rig { path, ..r },
+                None => world::Rig { path, bars: 4.0, looped: true, start_bar: 0.0, along: 0.0 },
+            });
+        }
+        self.push_scene();
+        cx.notify();
+    }
+
     /// Copies the editor view onto the selected camera, or the selected camera onto the view.
     fn camera_from_view(&mut self, node: NodeId, object: ObjectId, cx: &mut Context<Self>) {
         let eye = self.world_ui.orbits.get(&node).copied().unwrap_or_default().eye();
@@ -367,6 +502,8 @@ impl FeedbackApp {
         let eye = self.world_ui.orbits.get(&node).copied().unwrap_or_default().eye();
         let world = self.world(node).cloned();
         let selected = self.world_ui.selected.get(&node).copied();
+        let selected_key = self.world_ui.key.get(&node).copied();
+        let (beat, per_bar) = (self.beat_now(), self.graph.tempo.beats_per_bar);
         canvas(
             |_, _, _| {},
             move |_, _, window, _| {
@@ -418,10 +555,11 @@ impl FeedbackApp {
                                 line(p, p + o.transform.forward() * 1.5, c, 1.0);
                             }
                         }
-                        Kind::Camera(c) => {
-                            // Its frustum, 1 m deep.
-                            let q = o.transform.rotation_quat();
-                            let t = (c.fov.to_radians() * 0.5).tan();
+                        Kind::Camera(_) => {
+                            // Its frustum, 1 m deep, where it is now (cameras on paths move).
+                            let Some(now) = world.camera_eye(o.id, beat, per_bar) else { continue };
+                            let (p, q) = (now.position, now.rotation);
+                            let t = (now.fov.to_radians() * 0.5).tan();
                             let (hw, hh) = (t * 16.0 / 9.0, t);
                             let corners = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)].map(|(a, b)| p + q * Vec3::new(a, b, -1.0));
                             let active = world.camera == Some(o.id);
@@ -431,6 +569,26 @@ impl FeedbackApp {
                                 line(p, corners[k], col, wdt);
                                 line(corners[k], corners[(k + 1) % 4], col, wdt);
                             }
+                        }
+                        Kind::Path(path) => {
+                            let col = if sel { 0x40f0e0ff } else { 0x40f0e080 };
+                            let pts = path.polyline(16);
+                            for pair in pts.windows(2) {
+                                line(pair[0], pair[1], col, if sel { 2.0 } else { 1.0 });
+                            }
+                            // Keys: a small square each (the selected key bigger), and which way it looks.
+                            for (i, k) in path.keys.iter().enumerate() {
+                                let kp = Vec3::from(k.position);
+                                let r = if sel && selected_key == Some(i) { 0.25 } else { 0.12 };
+                                let (dx, dz) = (Vec3::X * r, Vec3::Z * r);
+                                line(kp - dx - dz, kp + dx - dz, col, 2.0);
+                                line(kp + dx - dz, kp + dx + dz, col, 2.0);
+                                line(kp + dx + dz, kp - dx + dz, col, 2.0);
+                                line(kp - dx + dz, kp - dx - dz, col, 2.0);
+                                let look = Transform { rotation: k.rotation, ..Default::default() }.forward();
+                                line(kp, kp + look * 0.6, col, 1.0);
+                            }
+                            continue;
                         }
                         Kind::Mesh(_) => {}
                     }
@@ -458,7 +616,7 @@ impl FeedbackApp {
         let selected = self.world_ui.selected.get(&id).copied().filter(|s| world.object(*s).is_some());
 
         let section = |title: &'static str| div().mt_2().px_2().text_xs().text_color(rgb(colors::MUTED)).child(title);
-        let adds = div().px_2().flex().flex_wrap().gap_1().children(["box", "plane", "sphere", "cylinder", "point light", "sun", "camera"].into_iter().map(|what| {
+        let adds = div().px_2().flex().flex_wrap().gap_1().children(["box", "plane", "sphere", "cylinder", "point light", "sun", "camera", "path"].into_iter().map(|what| {
             chip(format!("w-add-{what}"), format!("+ {what}"), false).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -468,21 +626,61 @@ impl FeedbackApp {
             )
         }));
 
-        let cameras = div().px_2().flex().flex_wrap().gap_1().children(world.cameras().map(|c| {
-            let cid = c.id;
-            chip(format!("w-cam-{cid}"), c.name.clone(), world.camera == Some(cid)).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.checkpoint();
-                    if let Some(w) = this.world_mut(id) {
-                        w.camera = Some(cid);
-                    }
-                    this.push_scene();
-                    cx.notify();
-                }),
-            )
-        }));
+        let camera_control = self.binding(id, 0, Prop::Camera).and_then(|p| self.graph.param(p)).map(|p| (p.id, p.name.clone()));
+        // With the camera as a control, the picture follows the control's value.
+        let shown = match &camera_control {
+            Some((_, name)) => {
+                let v = self.modulated.get(name).map(|v| v[0]).or_else(|| self.graph.params.iter().find(|p| &p.name == name).map(|p| p.value[0])).unwrap_or(0.0);
+                let ids = world.camera_ids();
+                (!ids.is_empty()).then(|| ids[(v.round().max(0.0) as usize).min(ids.len() - 1)])
+            }
+            None => world.camera,
+        };
+        let cameras = div()
+            .px_2()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .children(world.cameras().enumerate().map(|(i, c)| {
+                let cid = c.id;
+                let control = camera_control.as_ref().map(|c| c.0);
+                chip(format!("w-cam-{cid}"), c.name.clone(), shown == Some(cid)).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.checkpoint();
+                        match control {
+                            // A cut is a change of the control, so takes and scenes keep it.
+                            Some(param) => {
+                                if let Some(p) = this.graph.param_mut(param) {
+                                    p.value[0] = i as f32;
+                                }
+                            }
+                            None => {
+                                if let Some(w) = this.world_mut(id) {
+                                    w.camera = Some(cid);
+                                }
+                            }
+                        }
+                        this.push_scene();
+                        cx.notify();
+                    }),
+                )
+            }))
+            .child(
+                chip(format!("w-cam-bind-{id}"), if camera_control.is_some() { "◆ control".into() } else { "◇ as control".into() }, camera_control.is_some())
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("The active camera as a control: cuts go into takes, scenes and the timeline, and MIDI or a modulator can cut")
+                            .build(window, cx)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_binding(id, 0, Prop::Camera, cx);
+                        }),
+                    ),
+            );
 
         let outliner = div().px_1().flex().flex_col().children(world.objects.iter().map(|o| {
             let oid = o.id;
@@ -621,6 +819,116 @@ impl FeedbackApp {
             for p in Prop::of(&o.kind) {
                 d = d.child(field(p.label().to_string(), Some(oid), WField::Prop(*p), Some(*p), cx));
             }
+            if let Kind::Camera(c) = &o.kind {
+                let rig = c.rig;
+                let paths: Vec<(ObjectId, String)> = world.objects.iter().filter(|p| matches!(p.kind, Kind::Path(_))).map(|p| (p.id, p.name.clone())).collect();
+                d = d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(div().w(px(70.)).text_xs().text_color(rgb(colors::MUTED)).child("rides"))
+                        .child(chip(format!("w-rig-none-{oid}"), "fixed".into(), rig.is_none()).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.set_rig(id, oid, None, cx);
+                            }),
+                        ))
+                        .children(paths.into_iter().map(|(pid, name)| {
+                            chip(format!("w-rig-{oid}-{pid}"), name, rig.is_some_and(|r| r.path == pid)).on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_rig(id, oid, Some(pid), cx);
+                                }),
+                            )
+                        })),
+                );
+                if let Some(r) = rig {
+                    d = d
+                        .child(field("bars (0: along)".into(), Some(oid), WField::Bars, None, cx))
+                        .child(field("start bar".into(), Some(oid), WField::StartBar, None, cx))
+                        .child(chip(format!("w-loop-{oid}"), if r.looped { "loops".into() } else { "once, then holds".into() }, r.looped).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.checkpoint();
+                                if let Some(Kind::Camera(world::Camera { rig: Some(r), .. })) = this.world_mut(id).and_then(|w| w.object_mut(oid)).map(|o| &mut o.kind) {
+                                    r.looped = !r.looped;
+                                }
+                                this.push_scene();
+                                cx.notify();
+                            }),
+                        ));
+                }
+            }
+            if let Kind::Path(p) = &o.kind {
+                let selected_key = self.world_ui.key.get(&id).copied();
+                d = d.child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(chip(format!("w-key-add-{oid}"), "+ key from view".into(), false).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.path_key_action(id, oid, None, "add", cx);
+                            }),
+                        ))
+                        .child(chip(format!("w-key-closed-{oid}"), if p.closed { "closed loop".into() } else { "open".into() }, p.closed).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.path_key_action(id, oid, None, "closed", cx);
+                            }),
+                        )),
+                );
+                for (k, key) in p.keys.iter().enumerate() {
+                    let on = selected_key == Some(k);
+                    d = d.child(
+                        div()
+                            .id(SharedString::from(format!("w-key-{oid}-{k}")))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .px_1()
+                            .rounded_sm()
+                            .when(on, |d| d.bg(rgb(0x22344d)))
+                            .child(div().w(px(46.)).text_xs().text_color(rgb(colors::TEXT)).child(format!("key {}", k + 1)))
+                            .child(div().flex_1().font_family("Consolas").text_xs().text_color(rgb(colors::MUTED)).child(format!(
+                                "{:.1} {:.1} {:.1}",
+                                key.position[0], key.position[1], key.position[2]
+                            )))
+                            .child(chip(format!("w-key-look-{oid}-{k}"), "look".into(), false).on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.path_key_action(id, oid, Some(k), "look", cx);
+                                }),
+                            ))
+                            .child(chip(format!("w-key-set-{oid}-{k}"), "← view".into(), false).on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.path_key_action(id, oid, Some(k), "set", cx);
+                                }),
+                            ))
+                            .child(chip(format!("w-key-del-{oid}-{k}"), "×".into(), false).on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.path_key_action(id, oid, Some(k), "delete", cx);
+                                }),
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.world_ui.key.insert(id, k);
+                                cx.notify();
+                            })),
+                    );
+                }
+            }
             match &o.kind {
                 Kind::Mesh(_) => d = d.child(field("roughness".into(), Some(oid), WField::Roughness, None, cx)),
                 Kind::Light(l) if l.kind == LightKind::Point => d = d.child(field("range".into(), Some(oid), WField::Range, None, cx)),
@@ -665,6 +973,12 @@ impl FeedbackApp {
                 .children(inspector.map(|i| div().child(section("SELECTED")).child(i))),
         )
     }
+}
+
+/// A path key at the editor view's pose.
+fn key_from(eye: &world::Eye) -> PathKey {
+    let (y, p, r) = eye.rotation.to_euler(glam::EulerRot::YXZ);
+    PathKey { position: eye.position.into(), rotation: [y.to_degrees(), p.to_degrees(), r.to_degrees()], fov: eye.fov }
 }
 
 /// Where a ray meets a plane (through `p`, facing `n`), if in front.

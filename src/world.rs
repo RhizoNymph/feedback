@@ -7,6 +7,11 @@
 //!
 //! Object properties can follow controls (`Binding`), so modulators, MIDI, audio, takes and
 //! Live move things in the world the way they move anything else.
+//!
+//! Camera paths (W2): a `Path` object is a spline through key poses. A camera rides one, timed
+//! by bars of the transport's beat or by its `Along` property (0..1, which can be a control).
+//! The active camera can be a control too (`Prop::Camera`), so takes, scenes and MIDI cut
+//! between cameras.
 
 use std::sync::Arc;
 
@@ -84,6 +89,7 @@ pub enum Kind {
     Mesh(Mesh),
     Camera(Camera),
     Light(Light),
+    Path(Path),
 }
 
 impl Kind {
@@ -95,6 +101,7 @@ impl Kind {
                 LightKind::Point => "point light",
                 LightKind::Directional => "sun",
             },
+            Kind::Path(_) => "path",
         }
     }
 }
@@ -147,11 +154,155 @@ pub struct Camera {
     pub fov: f32,
     pub near: f32,
     pub far: f32,
+    /// Riding a path instead of standing at its own transform.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rig: Option<Rig>,
 }
 
 impl Default for Camera {
     fn default() -> Self {
-        Self { fov: 50.0, near: 0.05, far: 500.0 }
+        Self { fov: 50.0, near: 0.05, far: 500.0, rig: None }
+    }
+}
+
+/// A camera on a path.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Rig {
+    pub path: ObjectId,
+    /// Bars for one trip along the path, on the transport's beat; 0 = by `along` instead.
+    pub bars: f32,
+    /// Start again at the end (otherwise stay there).
+    pub looped: bool,
+    /// The bar the trip starts on (counting from 0, as `iBar` does).
+    pub start_bar: f32,
+    /// Where along the path, 0..1, when `bars` is 0 (`Prop::Along`, usually a control).
+    pub along: f32,
+}
+
+impl Rig {
+    /// How far along its path the camera is at `beat`: by bars from `start_bar`, looping or
+    /// held at the ends, or `along` when untimed.
+    pub fn progress(&self, beat: f64, beats_per_bar: u32) -> f32 {
+        if self.bars <= 0.0 {
+            return self.along.clamp(0.0, 1.0);
+        }
+        let bars = beat / beats_per_bar.max(1) as f64 - self.start_bar as f64;
+        let t = bars / self.bars as f64;
+        if self.looped { t.rem_euclid(1.0) as f32 } else { t.clamp(0.0, 1.0) as f32 }
+    }
+}
+
+/// A key pose on a path.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct PathKey {
+    pub position: [f32; 3],
+    /// Degrees, as `Transform::rotation`.
+    pub rotation: [f32; 3],
+    pub fov: f32,
+}
+
+/// A spline through key poses: Catmull-Rom through the positions, taken by distance along it
+/// (so a camera moves evenly), turning and zooming between the keys as it passes them.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct Path {
+    pub keys: Vec<PathKey>,
+    /// Back from the last key to the first.
+    #[serde(default)]
+    pub closed: bool,
+}
+
+/// Samples per segment for the distance table.
+const PATH_SAMPLES: usize = 24;
+
+impl Path {
+    fn segments(&self) -> usize {
+        match self.keys.len() {
+            0 | 1 => 0,
+            n if self.closed => n,
+            n => n - 1,
+        }
+    }
+
+    fn key(&self, i: isize) -> &PathKey {
+        let n = self.keys.len() as isize;
+        let i = if self.closed { i.rem_euclid(n) } else { i.clamp(0, n - 1) };
+        &self.keys[i as usize]
+    }
+
+    /// The position on segment `seg` (from key `seg` to the next) at `u` in 0..1: centripetal
+    /// Catmull-Rom, which never loops or overshoots between unevenly spaced keys. An open
+    /// path's ends are continued in a straight line past the first and last keys.
+    fn point(&self, seg: usize, u: f32) -> Vec3 {
+        let s = seg as isize;
+        let n = self.keys.len() as isize;
+        let p = |i: isize| Vec3::from(self.key(i).position);
+        let (p1, p2) = (p(s), p(s + 1));
+        let p0 = if !self.closed && s == 0 { 2.0 * p1 - p2 } else { p(s - 1) };
+        let p3 = if !self.closed && s + 2 >= n { 2.0 * p2 - p1 } else { p(s + 2) };
+        // Knots spaced by the square root of the distances (Barry and Goldman's form).
+        let gap = |a: Vec3, b: Vec3| (a - b).length().sqrt().max(1e-4);
+        let (t0, t1) = (0.0, gap(p0, p1));
+        let t2 = t1 + gap(p1, p2);
+        let t3 = t2 + gap(p2, p3);
+        let t = t1 + (t2 - t1) * u;
+        let lerp = |a: Vec3, b: Vec3, ta: f32, tb: f32| a * ((tb - t) / (tb - ta)) + b * ((t - ta) / (tb - ta));
+        let a1 = lerp(p0, p1, t0, t1);
+        let a2 = lerp(p1, p2, t1, t2);
+        let a3 = lerp(p2, p3, t2, t3);
+        let b1 = lerp(a1, a2, t0, t2);
+        let b2 = lerp(a2, a3, t1, t3);
+        lerp(b1, b2, t1, t2)
+    }
+
+    /// Points along the whole path (for drawing it), `per` per segment.
+    pub fn polyline(&self, per: usize) -> Vec<Vec3> {
+        let segs = self.segments();
+        if segs == 0 {
+            return self.keys.iter().map(|k| Vec3::from(k.position)).collect();
+        }
+        let mut out = Vec::with_capacity(segs * per + 1);
+        for s in 0..segs {
+            for j in 0..per {
+                out.push(self.point(s, j as f32 / per as f32));
+            }
+        }
+        out.push(self.point(segs - 1, 1.0));
+        out
+    }
+
+    /// The pose at `t` (0..1 of the path's length): position, rotation, field of view.
+    pub fn sample(&self, t: f32) -> Option<(Vec3, Quat, f32)> {
+        let rot = |k: &PathKey| Transform { rotation: k.rotation, ..Default::default() }.rotation_quat();
+        match self.keys.len() {
+            0 => return None,
+            1 => return Some((Vec3::from(self.keys[0].position), rot(&self.keys[0]), self.keys[0].fov)),
+            _ => {}
+        }
+        // Distance table: cumulative length at each sample.
+        let segs = self.segments();
+        let mut lengths = Vec::with_capacity(segs * PATH_SAMPLES + 1);
+        let mut total = 0.0;
+        let mut last = self.point(0, 0.0);
+        lengths.push(0.0);
+        for s in 0..segs {
+            for j in 1..=PATH_SAMPLES {
+                let p = self.point(s, j as f32 / PATH_SAMPLES as f32);
+                total += (p - last).length();
+                lengths.push(total);
+                last = p;
+            }
+        }
+        let want = t.clamp(0.0, 1.0) * total;
+        let i = lengths.partition_point(|l| *l < want).clamp(1, lengths.len() - 1);
+        let (l0, l1) = (lengths[i - 1], lengths[i]);
+        let f = if l1 > l0 { (want - l0) / (l1 - l0) } else { 0.0 };
+        let sample = (i - 1) as f32 + f;
+        let seg = ((sample / PATH_SAMPLES as f32) as usize).min(segs - 1);
+        let u = (sample / PATH_SAMPLES as f32 - seg as f32).clamp(0.0, 1.0);
+        let (a, b) = (self.key(seg as isize), self.key(seg as isize + 1));
+        // Ease the turn and zoom through each key.
+        let e = u * u * (3.0 - 2.0 * u);
+        Some((self.point(seg, u), rot(a).slerp(rot(b), e), a.fov + (b.fov - a.fov) * e))
     }
 }
 
@@ -190,6 +341,11 @@ pub enum Prop {
     Brightness,
     /// Field of view for cameras.
     Fov,
+    /// Where a camera is along its path, 0..1 (when its trip isn't timed in bars).
+    Along,
+    /// The world's active camera, by its place among the cameras (0, 1, 2...). Bound on the
+    /// world itself (object 0).
+    Camera,
 }
 
 impl Prop {
@@ -207,6 +363,8 @@ impl Prop {
             Prop::Blue => "blue",
             Prop::Brightness => "brightness",
             Prop::Fov => "fov",
+            Prop::Along => "along",
+            Prop::Camera => "camera",
         }
     }
 
@@ -215,8 +373,10 @@ impl Prop {
         use Prop::*;
         match kind {
             Kind::Mesh(_) => &[X, Y, Z, Yaw, Pitch, Roll, Scale, Red, Green, Blue, Brightness],
+            Kind::Camera(c) if c.rig.is_some() => &[Along, Fov],
             Kind::Camera(_) => &[X, Y, Z, Yaw, Pitch, Roll, Fov],
             Kind::Light(_) => &[X, Y, Z, Yaw, Pitch, Red, Green, Blue, Brightness],
+            Kind::Path(_) => &[],
         }
     }
 
@@ -230,6 +390,8 @@ impl Prop {
             Prop::Red | Prop::Green | Prop::Blue => (0.0, 1.0),
             Prop::Brightness => (0.0, 10.0),
             Prop::Fov => (10.0, 120.0),
+            Prop::Along => (0.0, 1.0),
+            Prop::Camera => (0.0, 3.0),
         }
     }
 }
@@ -256,19 +418,24 @@ impl Object {
                 let c = match &self.kind {
                     Kind::Mesh(m) => m.color,
                     Kind::Light(l) => l.color,
-                    Kind::Camera(_) => [0.0; 3],
+                    Kind::Camera(_) | Kind::Path(_) => [0.0; 3],
                 };
                 c[prop as usize - Prop::Red as usize]
             }
             Prop::Brightness => match &self.kind {
                 Kind::Mesh(m) => m.emissive,
                 Kind::Light(l) => l.intensity,
-                Kind::Camera(_) => 0.0,
+                Kind::Camera(_) | Kind::Path(_) => 0.0,
             },
             Prop::Fov => match &self.kind {
                 Kind::Camera(c) => c.fov,
                 _ => 0.0,
             },
+            Prop::Along => match &self.kind {
+                Kind::Camera(Camera { rig: Some(r), .. }) => r.along,
+                _ => 0.0,
+            },
+            Prop::Camera => 0.0,
         }
     }
 
@@ -287,19 +454,26 @@ impl Object {
                 match &mut self.kind {
                     Kind::Mesh(m) => m.color[i] = v,
                     Kind::Light(l) => l.color[i] = v,
-                    Kind::Camera(_) => {}
+                    Kind::Camera(_) | Kind::Path(_) => {}
                 }
             }
             Prop::Brightness => match &mut self.kind {
                 Kind::Mesh(m) => m.emissive = v.max(0.0),
                 Kind::Light(l) => l.intensity = v.max(0.0),
-                Kind::Camera(_) => {}
+                Kind::Camera(_) | Kind::Path(_) => {}
             },
             Prop::Fov => {
                 if let Kind::Camera(c) = &mut self.kind {
                     c.fov = v.clamp(1.0, 170.0);
                 }
             }
+            Prop::Along => {
+                if let Kind::Camera(Camera { rig: Some(r), .. }) = &mut self.kind {
+                    r.along = v;
+                }
+            }
+            // The world's, set by `World::set_camera_index`.
+            Prop::Camera => {}
         }
     }
 }
@@ -401,6 +575,13 @@ impl World {
 
     pub fn remove(&mut self, id: ObjectId) {
         self.objects.retain(|o| o.id != id);
+        for o in &mut self.objects {
+            if let Kind::Camera(c) = &mut o.kind {
+                if c.rig.is_some_and(|r| r.path == id) {
+                    c.rig = None;
+                }
+            }
+        }
         self.bindings.retain(|b| b.object != id);
         if self.camera == Some(id) {
             self.camera = self.objects.iter().find(|o| matches!(o.kind, Kind::Camera(_))).map(|o| o.id);
@@ -411,17 +592,39 @@ impl World {
         self.objects.iter().filter(|o| matches!(o.kind, Kind::Camera(_)))
     }
 
-    /// The eye of the active camera (or a default view of the origin).
+    /// The eye of the active camera when it stands still (or a default view of the origin).
+    #[cfg(test)]
     pub fn eye(&self) -> Eye {
-        match self.camera.and_then(|id| self.object(id)) {
-            Some(Object { transform, kind: Kind::Camera(c), .. }) => Eye {
-                position: Vec3::from(transform.position),
-                rotation: transform.rotation_quat(),
-                fov: c.fov,
-                near: c.near,
-                far: c.far,
-            },
-            _ => Orbit::default().eye(),
+        self.eye_at(0.0, 4)
+    }
+
+    /// The eye of the active camera at transport beat `beat` (cameras on paths move with it).
+    pub fn eye_at(&self, beat: f64, beats_per_bar: u32) -> Eye {
+        self.camera.and_then(|id| self.camera_eye(id, beat, beats_per_bar)).unwrap_or_else(|| Orbit::default().eye())
+    }
+
+    /// Camera `id`'s eye at `beat`: on its path if it rides one, else at its transform.
+    pub fn camera_eye(&self, id: ObjectId, beat: f64, beats_per_bar: u32) -> Option<Eye> {
+        let o = self.object(id)?;
+        let Kind::Camera(c) = &o.kind else { return None };
+        let still = Eye { position: Vec3::from(o.transform.position), rotation: o.transform.rotation_quat(), fov: c.fov, near: c.near, far: c.far };
+        let Some(rig) = c.rig else { return Some(still) };
+        let Some(Kind::Path(path)) = self.object(rig.path).map(|p| &p.kind) else { return Some(still) };
+        let t = rig.progress(beat, beats_per_bar);
+        let Some((position, rotation, fov)) = path.sample(t) else { return Some(still) };
+        Some(Eye { position, rotation, fov, ..still })
+    }
+
+    /// The cameras' ids in list order (what `Prop::Camera` counts).
+    pub fn camera_ids(&self) -> Vec<ObjectId> {
+        self.cameras().map(|o| o.id).collect()
+    }
+
+    /// Makes the camera at `index` among the cameras (rounded, clamped) the active one.
+    pub fn set_camera_index(&mut self, index: f32) {
+        let ids = self.camera_ids();
+        if !ids.is_empty() {
+            self.camera = Some(ids[(index.round().max(0.0) as usize).min(ids.len() - 1)]);
         }
     }
 
@@ -445,6 +648,12 @@ impl World {
                         (o.transform.matrix().transform_point3(lo + ld * t) - origin).length()
                     })
                 }
+                // A path is picked by its keys.
+                Kind::Path(p) => p
+                    .keys
+                    .iter()
+                    .filter_map(|k| ray_sphere(origin, dir, Vec3::from(k.position), 0.3))
+                    .min_by(f32::total_cmp),
                 _ => ray_sphere(origin, dir, Vec3::from(o.transform.position), 0.35),
             };
             if let Some(t) = hit {
@@ -490,6 +699,20 @@ impl World {
         let cam = w.add("camera", front, Kind::Camera(Camera::default()));
         let side = Transform { position: [7.0, 3.0, 5.0], rotation: [50.0, -15.0, 0.0], ..Default::default() };
         w.add("camera", side, Kind::Camera(Camera::default()));
+        // A dolly: a sweep across the front of the stage, an 8-bar loop.
+        let key = |position: [f32; 3], yaw: f32, pitch: f32, fov: f32| PathKey { position, rotation: [yaw, pitch, 0.0], fov };
+        let sweep = Path {
+            keys: vec![
+                key([-7.0, 1.2, 6.0], -40.0, -2.0, 55.0),
+                key([-2.5, 2.4, 3.5], -15.0, -12.0, 45.0),
+                key([2.5, 2.4, 3.5], 15.0, -12.0, 45.0),
+                key([7.0, 1.2, 6.0], 40.0, -2.0, 55.0),
+            ],
+            closed: false,
+        };
+        let path = w.add("sweep", Transform::default(), Kind::Path(sweep));
+        let rig = Rig { path, bars: 8.0, looped: true, start_bar: 0.0, along: 0.0 };
+        w.add("dolly", Transform::at([0.0, 2.0, 5.0]), Kind::Camera(Camera { rig: Some(rig), ..Camera::default() }));
         w.camera = Some(cam);
         w
     }
@@ -536,7 +759,10 @@ impl WorldDesc {
         }
         let mut w = (*self.world).clone();
         for (object, prop, name) in self.bound.iter() {
-            if let (Some(v), Some(o)) = (values.get(name), w.object_mut(*object)) {
+            let Some(v) = values.get(name) else { continue };
+            if *prop == Prop::Camera {
+                w.set_camera_index(v[0]);
+            } else if let Some(o) = w.object_mut(*object) {
                 o.set(*prop, v[0]);
             }
         }
@@ -590,6 +816,70 @@ mod tests {
         // Removing the object drops its bindings.
         w.remove(ball);
         assert!(w.bindings.is_empty());
+    }
+
+    fn key(x: f32, z: f32) -> PathKey {
+        PathKey { position: [x, 1.5, z], rotation: [0.0; 3], fov: 50.0 }
+    }
+
+    #[test]
+    fn paths_start_and_end_on_their_keys_and_move_evenly() {
+        let p = Path { keys: vec![key(0.0, 0.0), key(1.0, 0.0), key(10.0, 0.0)], closed: false };
+        let (a, _, _) = p.sample(0.0).unwrap();
+        let (b, _, _) = p.sample(1.0).unwrap();
+        assert!((a - Vec3::new(0.0, 1.5, 0.0)).length() < 1e-3 && (b - Vec3::new(10.0, 1.5, 0.0)).length() < 1e-3);
+        // Equal steps of t cover equal distance, though the keys are unevenly spaced.
+        let pts: Vec<Vec3> = (0..=10).map(|i| p.sample(i as f32 / 10.0).unwrap().0).collect();
+        let steps: Vec<f32> = pts.windows(2).map(|w| (w[1] - w[0]).length()).collect();
+        let (lo, hi) = steps.iter().fold((f32::MAX, 0.0f32), |(l, h), s| (l.min(*s), h.max(*s)));
+        assert!(hi / lo < 1.1, "steps {steps:?}");
+        // Field of view and turning ease between keys.
+        let mut q = p.clone();
+        q.keys[2].fov = 90.0;
+        q.keys[2].rotation = [90.0, 0.0, 0.0];
+        let (_, r, fov) = q.sample(1.0).unwrap();
+        assert!((fov - 90.0).abs() < 1e-3);
+        assert!((r * Vec3::NEG_Z - Vec3::NEG_X).length() < 1e-3, "faces -X at the end");
+        // A closed path comes back to its start.
+        let c = Path { closed: true, ..p };
+        assert!((c.sample(1.0).unwrap().0 - Vec3::new(0.0, 1.5, 0.0)).length() < 1e-3);
+    }
+
+    #[test]
+    fn rigs_time_trips_in_bars_or_by_along() {
+        let r = Rig { path: 1, bars: 2.0, looped: true, start_bar: 1.0, along: 0.3 };
+        // 4/4: bar 1 is beat 4; a 2-bar trip is 8 beats.
+        assert_eq!(r.progress(4.0, 4), 0.0);
+        assert_eq!(r.progress(8.0, 4), 0.5);
+        assert_eq!(r.progress(12.0, 4), 0.0, "loops");
+        let once = Rig { looped: false, ..r };
+        assert_eq!(once.progress(20.0, 4), 1.0, "holds at the end");
+        assert_eq!(once.progress(0.0, 4), 0.0, "waits at the start");
+        let by_control = Rig { bars: 0.0, ..r };
+        assert_eq!(by_control.progress(123.0, 4), 0.3);
+    }
+
+    #[test]
+    fn a_camera_on_a_path_moves_with_the_beat_and_cuts_follow_the_camera_control() {
+        let mut w = World::empty();
+        let path = w.add("path", Transform::default(), Kind::Path(Path { keys: vec![key(-5.0, 4.0), key(5.0, 4.0)], closed: false }));
+        let cam = w.camera.unwrap();
+        if let Kind::Camera(c) = &mut w.object_mut(cam).unwrap().kind {
+            c.rig = Some(Rig { path, bars: 1.0, looped: false, start_bar: 0.0, along: 0.0 });
+        }
+        assert!((w.eye_at(0.0, 4).position.x + 5.0).abs() < 1e-3);
+        assert!(w.eye_at(2.0, 4).position.x.abs() < 0.05, "half way at beat 2");
+        assert!((w.eye_at(4.0, 4).position.x - 5.0).abs() < 1e-3);
+        // A second camera, and the active camera as a control.
+        let other = w.add("camera", Transform::at([0.0, 9.0, 0.0]), Kind::Camera(Camera::default()));
+        w.bindings.push(Binding { object: 0, prop: Prop::Camera, param: 3 });
+        let desc = WorldDesc { world: Arc::new(w.clone()), bound: vec![(0, Prop::Camera, "cut".to_string())].into() };
+        let r = desc.resolve(&std::collections::HashMap::from([("cut".to_string(), [1.0, 0.0])]));
+        assert_eq!(r.camera, Some(other));
+        assert_eq!(r.eye_at(0.0, 4).position.y, 9.0);
+        // Deleting the path frees the camera.
+        w.remove(path);
+        assert!(matches!(w.object(cam).unwrap().kind, Kind::Camera(Camera { rig: None, .. })));
     }
 
     #[test]

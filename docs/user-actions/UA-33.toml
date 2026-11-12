@@ -1,0 +1,15 @@
+id = 33
+title = "Lay a camera path through a stage and cut between cameras in a take"
+phase = "14"
+blocking = false
+why = """Paths, rigs and camera controls are tested in the model, and riding and cutting were checked in the app with clicks. Adding keys by flying the view and recording a take of cuts weren't driven from here."""
+steps = [
+  "In a World: stage, cut to dolly1: the node's picture sweeps across the stage over 8 bars.",
+  "Add a path (+ path), orbit the editor view somewhere else, + key from view; repeat a few times. Put camera2 on it (rides → your path) and set bars to 4.",
+  "Set the rig's bars to 0, click ◇ beside along, and drive the new knob by hand or from an LFO: the camera scrubs along the path.",
+  "Click ◇ as control under ACTIVE CAMERA, record a take while clicking cameras on the beat, play it back: the cuts come back where you made them.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

@@ -903,7 +903,7 @@ impl Renderer {
                     encoder,
                     *id as u64,
                     &w,
-                    &w.eye(),
+                    &w.eye_at(time.clock.beat, time.tempo.beats_per_bar),
                     &node.textures[write_index],
                     node.size,
                     NODE_FORMAT,

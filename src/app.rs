@@ -165,6 +165,8 @@ enum Drag {
     WorldOrbit { node: NodeId, last: Point<Pixels>, pan: bool },
     /// Moving an object in a world across a plane (through `plane_point`, facing `normal`).
     WorldMove { node: NodeId, object: crate::world::ObjectId, plane_point: glam::Vec3, normal: glam::Vec3, offset: glam::Vec3 },
+    /// Moving one of a path's keys (index `key`) across a plane, like `WorldMove`.
+    WorldKey { node: NodeId, object: crate::world::ObjectId, key: usize, plane_point: glam::Vec3, normal: glam::Vec3, offset: glam::Vec3 },
     /// Scrubbing a number in the world inspector.
     WorldField { node: NodeId, object: Option<crate::world::ObjectId>, field: world_ui::WField, start_x: Pixels, start: f32 },
 }
@@ -1070,7 +1072,7 @@ impl FeedbackApp {
                 self.drag_band(id, start_hz, position);
                 self.push_scene();
             }
-            Some(Drag::WorldOrbit { .. } | Drag::WorldMove { .. } | Drag::WorldField { .. }) => self.world_drag(position),
+            Some(Drag::WorldOrbit { .. } | Drag::WorldMove { .. } | Drag::WorldKey { .. } | Drag::WorldField { .. }) => self.world_drag(position),
         }
         cx.notify();
     }

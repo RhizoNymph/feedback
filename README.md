@@ -469,11 +469,22 @@ two cameras) or **World: empty** (just a camera). Units are metres, with Y up.
 - **◇ beside a property makes it a control**: a knob over the property's range, set to its
   value, which then drives it (◆). From there it's like any control: modulators, audio bands,
   MIDI, scripts, takes and scenes, and Live all move objects, lights and cameras. Click ◆ to let go.
+- **Camera paths:**
+  - **+ path** adds a path with one key where the editor's view is.
+  - With the path selected, **+ key from view** adds a key at the view, after the selected key. Each key in the list can be looked through, set from the view (**← view**) or deleted (**×**).
+  - **open / closed loop** joins the last key back to the first.
+  - Keys can be dragged in the pane (Shift: up and down).
+  - The path goes smoothly through its keys and is travelled at an even speed, easing the turn and zoom (field of view) from key to key.
+- **A camera rides a path:** under **rides**, pick the path instead of **fixed**.
+  - **bars** is how long one trip takes on the transport's beat, starting at **start bar**. It either **loops** or goes **once, then holds**.
+  - With **bars** at 0, the camera sits at **along** (0..1). Make that a control (◇) to drive it with a knob, an LFO, the timeline's keyframes or Live.
+  - The stage starter has one: **dolly1** sweeps across the front in 8 bars.
+- **Cutting between cameras:** click a camera under ACTIVE CAMERA. **◇ as control** turns the active camera into a control (0, 1, 2... in camera order). Cuts then go into takes, scenes and the timeline, and MIDI or a modulator can cut.
 - The world is saved inside `project.json` with its node, and undo covers it.
 - **Cost:** about 200 objects with 8 lights at 1080p take 1.2 ms of render work (median, RTX
   3050 Ti), with 4x anti-aliasing.
-- **Coming next** (ADR-83): camera paths keyed on the beat, then stage light (beams, lasers, LED
-  strips and screens, haze), smoke, and output to real lights.
+- **Coming next** (ADR-83): stage light (beams, lasers, LED strips and screens, haze), smoke,
+  and output to real lights.
 
 ## Audio engine and instruments
 
