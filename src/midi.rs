@@ -170,6 +170,19 @@ impl MidiHub {
         outputs.get_mut(name).map(f)
     }
 
+    /// Sends messages to an output port now (opening it the first time). Ports that aren't
+    /// there are skipped without trying to open them.
+    pub fn send(&self, output: &str, msgs: &[[u8; 3]]) {
+        if !self.output_names.iter().any(|o| o == output) {
+            return;
+        }
+        self.with_output(output, |c| {
+            for m in msgs {
+                let _ = c.send(m);
+            }
+        });
+    }
+
     /// Queues LED/fader feedback for the device behind `input`. Only changes are sent, and
     /// each control at most every 33 ms (the newest value wins).
     pub fn feedback(&mut self, input: &str, msg: [u8; 3]) {

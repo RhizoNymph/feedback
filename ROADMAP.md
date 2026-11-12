@@ -3,10 +3,10 @@
 > **Status (2026-11-04): every phase, the Later list, Phase 8 (fractal music), Phase 9
 > (script modulators), Phase 10 (live tweaking) and Phase 11 (devices and tracks) are cleared.** Each phase's final code is on its own branch
 > (`phase-1-transport-modulation` to `phase-11-devices`), and `main` holds all of it. What's left:
-> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-27, each
+> - Hardware and listening checks only you can do: `docs/user-actions/` (UA-1 to UA-28, each
 >   with a `done` field).
 > - Non-blocking improvements: `docs/follow-ups/` (FU-1 to FU-63).
-> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-78, each with an
+> - Decisions you may want to overrule: `docs/decision/` (ADR-1 to ADR-79, each with an
 >   `overruled` field).
 > - **Performance (2026-10-31):** on the RTX 3050 Ti laptop, the heavy benchmark (38 nodes at
 >   1080p plus a 9-node audio chain) holds 60.00 fps over 95 s with a 2560×1440 output window
@@ -493,6 +493,9 @@ crash on the visual side can't take Live down.
 - ~~Phase 1, the bridge~~: `feedback-bridge` (shared memory), the Feedback Bridge and
   Feedback Bridge MIDI plugins (nih-plug, VST3 and CLAP), and the app following Live's clock,
   analysing its tracks (all or one per Audio band) and taking their MIDI as inputs.
+- ~~Song position for the engine and controls into Live~~ (branch `live-sync`, ADR-79,
+  UA-28): the audio engine follows Live's song position through the bridge, ahead of Link;
+  any control can send its value as MIDI CC for Live's MIDI Map mode.
 - Phase 2, controls from Live: plugin parameters (macros) that Live can automate and map,
   arriving in the app as modulators; a preview of the app's picture in the plugin's window.
 - Phase 3, the app's sound in Live: an instrument version that runs the app's audio graph

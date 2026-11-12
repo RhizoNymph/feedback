@@ -216,6 +216,18 @@ pub struct LiveTime {
 }
 
 impl LiveClock {
+    /// Reads slot `slot` of `shared`, taking blocks to be heard `output_latency_ns` after the
+    /// block before them has played out.
+    #[cfg(test)]
+    pub fn new(shared: Arc<Shared>, slot: usize, output_latency_ns: u64) -> Self {
+        Self { shared, slot, output_latency_ns }
+    }
+
+    /// Which slot it reads and with what latency: a new key means a new clock to hand out.
+    pub fn key(&self) -> (usize, u64) {
+        (self.slot, self.output_latency_ns)
+    }
+
     /// The song position being heard at `at`. A block is heard once the one before it has
     /// played out (one block later) plus the interface's output latency.
     pub fn at(&self, at: Instant) -> Option<LiveTime> {

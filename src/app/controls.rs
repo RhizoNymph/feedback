@@ -8,7 +8,7 @@ use crate::graph::{Param, rename_identifier, valid_param_name};
 use crate::modulation::{ModKind, Trigger};
 
 const CARD_W: f32 = 168.0;
-const CARD_EDIT_W: f32 = 220.0;
+const CARD_EDIT_W: f32 = 268.0;
 /// A card's height; the bar is one or two rows of them plus padding.
 pub(super) const CARD_H: f32 = 128.0;
 const GAP: f32 = 8.0;
@@ -50,6 +50,8 @@ pub(super) struct ParamEdit {
     name: Entity<InputState>,
     min: Entity<InputState>,
     max: Entity<InputState>,
+    /// The CC number of its send to Live.
+    cc: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -586,8 +588,25 @@ impl FeedbackApp {
                 }
             })
         };
-        let subs = vec![rename, range(&min, true, cx), range(&max, false, cx)];
-        self.param_edit = Some(ParamEdit { id: param, name, min, max, _subscriptions: subs });
+        let cc = field(p.send.as_ref().map_or(String::new(), |s| s.cc.to_string()), window, cx);
+        let cc_sub = cx.subscribe(&cc, move |this, input, ev: &InputEvent, cx| {
+            if !matches!(ev, InputEvent::Change) {
+                return;
+            }
+            let Ok(n) = input.read(cx).value().trim().parse::<u8>() else { return };
+            let Some(p) = this.graph.param_mut(param) else { return };
+            let axes = p.kind.axes() as u8;
+            if let Some(s) = &mut p.send {
+                let top = if s.fine { 32 - axes } else { 128 - axes };
+                if n < top {
+                    s.cc = n;
+                    this.cc_sent.retain(|(id, _), _| *id != param);
+                    cx.notify();
+                }
+            }
+        });
+        let subs = vec![rename, range(&min, true, cx), range(&max, false, cx), cc_sub];
+        self.param_edit = Some(ParamEdit { id: param, name, min, max, cc, _subscriptions: subs });
         cx.notify();
     }
 
@@ -893,6 +912,7 @@ impl FeedbackApp {
                             .child(labeled("max", Input::new(&edit.max).xsmall())),
                     )
                 })
+                .when(p.kind.is_uniform(), |d| d.child(self.render_cc_send(p, &edit.cc, cx)))
                 .into_any_element(),
             None => self.render_widget(p, cx).into_any_element(),
         };
@@ -992,6 +1012,139 @@ impl FeedbackApp {
             .child(body)
             .children(editing.is_none().then(|| self.render_param_routes(p, cx)).flatten())
             .child(footer)
+    }
+
+    /// The edit panel's "→ Live" row: the control's value as MIDI CC on a port (a loopback
+    /// into Live), which Live's MIDI Map mode ties to any parameter.
+    fn render_cc_send(&self, p: &Param, cc: &Entity<InputState>, cx: &mut Context<Self>) -> AnyElement {
+        use super::modulators_ui::chip;
+        let id = p.id;
+        let Some(send) = &p.send else {
+            return chip(format!("cc-on-{id}"), "→ Live (MIDI CC)".into(), false)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.enable_cc_send(id, window, cx);
+                    }),
+                )
+                .into_any_element();
+        };
+        let port_ok = self.midi.hub.output_names.contains(&send.port);
+        let (fine, channel) = (send.fine, send.channel);
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                chip(format!("cc-port-{id}"), super::midi_ui::short_device(&send.port), port_ok)
+                    .when(!port_ok, |c| c.text_color(rgb(colors::PORT_OUT)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.cycle_cc_port(id, cx);
+                        }),
+                    ),
+            )
+            .child(chip(format!("cc-ch-{id}"), format!("ch{}", channel + 1), false).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.edit_cc_send(id, |s| s.channel = (s.channel + 1) % 16, cx);
+                }),
+            ))
+            .child(div().w(px(56.)).child(labeled("cc", Input::new(cc).xsmall())))
+            .child(chip(format!("cc-fine-{id}"), "14".into(), fine).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let axes = this.graph.param(id).map_or(1, |p| p.kind.axes() as u8);
+                    this.edit_cc_send(id, |s| {
+                        s.fine = !s.fine;
+                        s.cc = s.cc.min(31 - (axes - 1));
+                    }, cx);
+                }),
+            ))
+            .child(chip(format!("cc-send-{id}"), "send".into(), false).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    // Sends the value again now, for Live's MIDI Map mode to pick up.
+                    this.cc_sent.retain(|(p, _), _| *p != id);
+                    this.status = Some("sent: in Live, press Ctrl+M, click a parameter, then click send again".into());
+                    cx.notify();
+                }),
+            ))
+            .child(chip(format!("cc-off-{id}"), "×".into(), false).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.checkpoint();
+                    if let Some(p) = this.graph.param_mut(id) {
+                        p.send = None;
+                    }
+                    cx.notify();
+                }),
+            ))
+            .into_any_element()
+    }
+
+    /// Gives a control a CC send on the likeliest port into Live (a loopback), on the next
+    /// free CC.
+    fn enable_cc_send(&mut self, id: ParamId, window: &mut Window, cx: &mut Context<Self>) {
+        let outs = &self.midi.hub.output_names;
+        let port = outs
+            .iter()
+            .find(|o| {
+                let o = o.to_lowercase();
+                o.contains("loop") || o.contains("feedback") || o.contains("live")
+            })
+            .or_else(|| outs.first())
+            .cloned();
+        let Some(port) = port else {
+            self.status = Some("no MIDI outputs: make a loopback port into Live first (see README, Live: sending controls)".into());
+            cx.notify();
+            return;
+        };
+        let Some(axes) = self.graph.param(id).map(|p| p.kind.axes()) else { return };
+        let Some(cc) = self.graph.free_cc(&port, 0, axes, false) else {
+            self.status = Some(format!("every CC on {port} channel 1 is taken").into());
+            cx.notify();
+            return;
+        };
+        self.checkpoint();
+        if let Some(p) = self.graph.param_mut(id) {
+            p.send = Some(crate::graph::CcSend { port: port.clone(), channel: 0, cc, fine: false });
+        }
+        if let Some(e) = self.param_edit.as_ref().filter(|e| e.id == id) {
+            e.cc.update(cx, |i, cx| i.set_value(cc.to_string(), window, cx));
+        }
+        self.status = Some(format!("sends CC {cc} on {port}: in Live, press Ctrl+M, click a parameter, then move this control (or click send)").into());
+        cx.notify();
+    }
+
+    fn edit_cc_send(&mut self, id: ParamId, f: impl FnOnce(&mut crate::graph::CcSend), cx: &mut Context<Self>) {
+        self.checkpoint();
+        if let Some(s) = self.graph.param_mut(id).and_then(|p| p.send.as_mut()) {
+            f(s);
+        }
+        self.cc_sent.retain(|(p, _), _| *p != id);
+        cx.notify();
+    }
+
+    /// The next MIDI output for a control's send.
+    fn cycle_cc_port(&mut self, id: ParamId, cx: &mut Context<Self>) {
+        let outs = self.midi.hub.output_names.clone();
+        if outs.is_empty() {
+            self.status = Some("no MIDI outputs".into());
+            cx.notify();
+            return;
+        }
+        self.edit_cc_send(id, |s| {
+            let next = outs.iter().position(|o| *o == s.port).map_or(0, |i| (i + 1) % outs.len());
+            s.port = outs[next].clone();
+        }, cx);
     }
 
     /// The value after modulation, when the control is modulated.

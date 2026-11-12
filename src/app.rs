@@ -204,6 +204,10 @@ pub struct FeedbackApp {
     bridge: crate::live_bridge::LiveBridge,
     /// Naming a bridged track: (slot, input).
     live_rename: Option<(usize, Entity<InputState>, Subscription)>,
+    /// The Live clock last handed to the audio engine (outer `None`: nothing sent yet).
+    live_engine_key: Option<Option<(usize, u64)>>,
+    /// The last value each control sent as MIDI CC: (control, axis) -> 7- or 14-bit value.
+    cc_sent: HashMap<(ParamId, usize), u16>,
     graph_view: GraphView,
     /// Periodic fps and timing log, when `FEEDBACK_STATS` is set.
     stats: Option<Stats>,
@@ -408,6 +412,8 @@ impl FeedbackApp {
             group_rename: None,
             bridge: crate::live_bridge::LiveBridge::new(),
             live_rename: None,
+            live_engine_key: None,
+            cc_sent: HashMap::new(),
             graph_view: GraphView::All,
             stats: std::env::var_os("FEEDBACK_STATS").map(|_| Stats::new()),
             selected: None,

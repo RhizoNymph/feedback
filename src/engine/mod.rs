@@ -268,6 +268,9 @@ pub enum Command {
     /// Join a Link session (the instance is created on the UI thread).
     LinkOn(Box<crate::link::Link>),
     LinkOff,
+    /// Follow Live's song position through the Feedback Bridge plugin (`None`: keep our own,
+    /// or Link's). Ahead of Link: Link shares tempo and phase but not where the song is.
+    LiveClock(Option<Box<crate::live_bridge::LiveClock>>),
     /// Modulation for bound audio parameters (`None` when nothing is bound).
     Program(Option<Box<modprog::ModProgram>>),
     /// Recorded MIDI to play along the transport (`None` stops, silencing held notes).
@@ -320,6 +323,7 @@ enum Garbage {
     Processor(#[allow(dead_code)] Box<dyn Processor>),
     Routing(#[allow(dead_code)] Box<Routing>),
     Link(#[allow(dead_code)] Box<crate::link::Link>),
+    LiveClock(#[allow(dead_code)] Box<crate::live_bridge::LiveClock>),
     Program(#[allow(dead_code)] Box<modprog::ModProgram>),
     Sequence(#[allow(dead_code)] Box<Sequence>),
 }
@@ -599,6 +603,7 @@ struct Rt {
     beats_per_bar: u32,
     link: Option<Box<crate::link::Link>>,
     link_edits: crate::link::AudioEdits,
+    live: Option<Box<crate::live_bridge::LiveClock>>,
     program: Option<Box<modprog::ModProgram>>,
     midi: Option<MidiQueue>,
     /// Notes generated for MIDI output ports (`RtMidi::port` indexes the program's ports).
@@ -642,6 +647,7 @@ impl Rt {
             beats_per_bar: 4,
             link: None,
             link_edits: Default::default(),
+            live: None,
             program: None,
             midi: None,
             notes_out: None,
@@ -728,6 +734,11 @@ impl Rt {
                     }
                     self.program = p;
                 }
+                Command::LiveClock(clock) => {
+                    if let Some(old) = std::mem::replace(&mut self.live, clock) {
+                        let _ = self.garbage.push(Garbage::LiveClock(old));
+                    }
+                }
                 Command::LinkOff => {
                     if let Some(old) = self.link.take() {
                         let _ = self.garbage.push(Garbage::Link(old));
@@ -760,6 +771,19 @@ impl Rt {
                 self.stats.link_peers.store(snap.peers, Ordering::Relaxed);
             } else {
                 self.link_edits = Default::default();
+            }
+            // Live's song position (read from shared memory: atomics only) for when this block
+            // is heard. It wins over Link, which only knows the beat within a bar.
+            if let Some(t) = self.live.as_ref().and_then(|l| l.at(block_heard)) {
+                self.beat = t.clock.beat;
+                self.seconds = t.clock.seconds;
+                self.playing = t.playing;
+                if let Some(bpm) = t.bpm {
+                    self.bpm = bpm;
+                }
+                if let Some(n) = t.beats_per_bar {
+                    self.beats_per_bar = n;
+                }
             }
             self.clock.write(self.beat, self.seconds, self.bpm, self.playing, block_heard);
             let ctx = Ctx {
@@ -1103,5 +1127,45 @@ mod tests {
         rt.render(&mut out, 2, now);
         assert!(grx.pop().is_ok());
         assert!(out.iter().all(|s| *s == 0.0));
+    }
+
+    /// With Live bridged, the engine's transport is Live's song position (bar 17 here), even
+    /// with Link on, which only knows the beat within a bar.
+    #[cfg(windows)]
+    #[test]
+    fn the_engine_follows_live_song_position() {
+        use feedback_bridge::{Shared, Transport, Writer};
+        let shared = Shared::open_named(&format!("Local\\FeedbackBridgeEngineTest-{}", std::process::id())).unwrap();
+        let mut w = Writer::claim(shared.clone(), 5, 48_000).unwrap();
+        let t = Transport { playing: true, tempo: Some(100.0), beat: Some(64.0), samples: Some(0), sig: Some((4, 4)), ..Default::default() };
+        w.block(&t, 480, &[], &[]);
+        let (mut tx, rx) = RingBuffer::new(16);
+        let (gtx, mut grx) = RingBuffer::new(16);
+        let (ttx, _trx) = RingBuffer::new(4096);
+        let clock = Arc::new(SharedClock::new());
+        let mut rt = Rt::new(rx, gtx, ttx, clock.clone(), Arc::default(), 48_000.0);
+        let _ = tx.push(Command::LinkOn(Box::new(crate::link::Link::new(120.0))));
+        let live = crate::live_bridge::LiveClock::new(shared.clone(), w.slot(), 0);
+        let _ = tx.push(Command::LiveClock(Some(Box::new(live.clone()))));
+        let mut out = vec![0.0; 2 * 512];
+        // Rendered for when Live's block is heard: its own length (10 ms) after it was written.
+        let heard = Instant::now() + Duration::from_millis(10);
+        rt.render(&mut out, 2, heard);
+        let c = clock.read();
+        assert!((c.beat - 64.0).abs() < 0.01, "engine at Live's beat 64: {c:?}");
+        assert_eq!(c.bpm, 100.0);
+        assert!(c.playing);
+        // Live jumps back to bar 1: the engine goes with it.
+        w.block(&Transport { beat: Some(0.0), ..t }, 480, &[], &[]);
+        rt.render(&mut out, 2, Instant::now() + Duration::from_millis(10));
+        assert!(clock.read().beat.abs() < 0.01, "{:?}", clock.read());
+        // Unbridged, the old clock goes back to the UI thread to be freed.
+        let _ = tx.push(Command::LiveClock(None));
+        rt.render(&mut out, 2, Instant::now());
+        let mut freed = 0;
+        while let Ok(g) = grx.pop() {
+            freed += matches!(g, Garbage::LiveClock(_)) as u32;
+        }
+        assert_eq!(freed, 1);
     }
 }

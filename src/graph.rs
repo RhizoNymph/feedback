@@ -155,6 +155,11 @@ impl ControlKind {
     }
 
     /// Whether the value range is user-editable (switches are always 0/1).
+    /// How many values it has (an XY pad two, the rest one).
+    pub fn axes(self) -> usize {
+        if self == ControlKind::XyPad { 2 } else { 1 }
+    }
+
     pub fn has_range(self) -> bool {
         matches!(
             self,
@@ -215,6 +220,53 @@ pub struct Param {
     /// The node whose control panel it has been moved into, off the control bar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<NodeId>,
+    /// Its value (after modulation) sent out as MIDI CC, e.g. into Live, where MIDI Map mode
+    /// ties it to any parameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send: Option<CcSend>,
+}
+
+/// Where a control's value goes as MIDI CC. An XY pad uses `cc` and `cc + 1`; 14-bit sends
+/// the fine part on `cc + 32` (and `cc + 33`), as MIDI does.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct CcSend {
+    /// MIDI output port name.
+    pub port: String,
+    /// 0..15 (channel 1..16).
+    pub channel: u8,
+    pub cc: u8,
+    /// 14-bit (CC pairs) instead of 7-bit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fine: bool,
+}
+
+impl CcSend {
+    /// The CCs it uses for a control with `axes` values.
+    pub fn ccs(&self, axes: usize) -> Vec<u8> {
+        let mut v: Vec<u8> = (0..axes as u8).map(|a| self.cc + a).collect();
+        if self.fine {
+            v.extend((0..axes as u8).map(|a| self.cc + a + 32));
+        }
+        v
+    }
+
+    /// The messages for normalized values `t` (one per axis).
+    pub fn messages(&self, t: &[f32]) -> Vec<[u8; 3]> {
+        let status = 0xb0 | (self.channel & 15);
+        let mut out = Vec::new();
+        for (a, t) in t.iter().enumerate() {
+            let cc = self.cc + a as u8;
+            let t = t.clamp(0.0, 1.0);
+            if self.fine {
+                let q = (t * 16383.0).round() as u16;
+                out.push([status, cc, (q >> 7) as u8]);
+                out.push([status, cc + 32, (q & 127) as u8]);
+            } else {
+                out.push([status, cc, (t * 127.0).round() as u8]);
+            }
+        }
+        out
+    }
 }
 
 /// Controls kept together in the control bar inside a coloured, labelled border.
@@ -512,6 +564,7 @@ impl Graph {
             scripts: Vec::new(),
             text: String::new(),
             home: None,
+            send: None,
         });
         self.migrate_audio_param(id);
         id
@@ -847,6 +900,22 @@ impl Graph {
         }
         self.node_mut(node)?.set_source(rewritten);
         Some(id)
+    }
+
+    /// A CC on `channel` and `port` that no other control sends on, for a control with
+    /// `axes` values: from 20 up (clear of mod wheel, volume and pan), and below 32 for 14-bit.
+    pub fn free_cc(&self, port: &str, channel: u8, axes: usize, fine: bool) -> Option<u8> {
+        let used: Vec<u8> = self
+            .params
+            .iter()
+            .filter_map(|p| p.send.as_ref().filter(|s| s.port == port && s.channel == channel).map(|s| s.ccs(p.kind.axes())))
+            .flatten()
+            .collect();
+        let top = if fine { 32 - axes as u8 } else { 120 - axes as u8 };
+        (20..=top).find(|cc| {
+            let probe = CcSend { port: port.into(), channel, cc: *cc, fine };
+            probe.ccs(axes).iter().all(|c| !used.contains(c))
+        })
     }
 
     /// The group a control is in.
@@ -1211,6 +1280,29 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cc_sends_encode_values_and_find_free_ccs() {
+        let coarse = CcSend { port: "loop".into(), channel: 2, cc: 20, fine: false };
+        assert_eq!(coarse.messages(&[0.5]), vec![[0xb2, 20, 64]]);
+        let fine = CcSend { fine: true, ..coarse.clone() };
+        // 0.5 of 16383 is 8192: MSB 64, LSB 0, on 20 and 52.
+        assert_eq!(fine.messages(&[0.5, 1.0]), vec![[0xb2, 20, 64], [0xb2, 52, 0], [0xb2, 21, 127], [0xb2, 53, 127]]);
+        assert_eq!(fine.ccs(2), vec![20, 21, 52, 53]);
+
+        let mut g = Graph::default();
+        let xy = g.add_param(ControlKind::XyPad, Scope::All);
+        g.param_mut(xy).unwrap().send = Some(CcSend { port: "loop".into(), channel: 0, cc: 20, fine: false });
+        // The pad takes 20 and 21; other channels and ports are free.
+        assert_eq!(g.free_cc("loop", 0, 1, false), Some(22));
+        assert_eq!(g.free_cc("loop", 1, 1, false), Some(20));
+        assert_eq!(g.free_cc("other", 0, 1, false), Some(20));
+        // 14-bit stays below 32 so its fine half fits.
+        g.param_mut(xy).unwrap().send.as_mut().unwrap().cc = 30;
+        assert_eq!(g.free_cc("loop", 0, 2, true), Some(20));
+        g.param_mut(xy).unwrap().send.as_mut().unwrap().cc = 20;
+        assert_eq!(g.free_cc("loop", 0, 2, true), Some(22));
+    }
 
     #[test]
     fn controls_group_reorder_and_move_into_nodes() {

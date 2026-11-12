@@ -23,6 +23,14 @@ impl FeedbackApp {
         if before != after {
             cx.notify();
         }
+        // The audio engine follows Live's song position too, so the app's sequences, synced
+        // effects and Link line up with the song, not just with the beat.
+        let clock = self.live_clock();
+        let key = clock.as_ref().map(|c| c.key());
+        if self.live_engine_key != Some(key) && self.audio.engine.is_some() {
+            self.live_engine_key = Some(key);
+            self.engine_command(crate::engine::Command::LiveClock(clock.map(Box::new)));
+        }
         if let Some(t) = self.live_clock().and_then(|c| c.at(Instant::now())) {
             // Like Link: Live's tempo, meter and play state win while it's the clock.
             if let Some(bpm) = t.bpm {

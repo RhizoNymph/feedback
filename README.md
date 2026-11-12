@@ -355,6 +355,9 @@ the app: with the app closed, or stalled, Live plays on as if the plugin weren't
 - **Clock:** while a bridged track is processing, the transport follows Live (see **LIVE** under
   Transport), so `iBeat`, `iBar`, `iTime` and every beat-synced modulator are on Live's
   timeline, including loops and jumps. `iTime` is Live's song position in seconds.
+  - The audio engine follows it too: the app's sequences, recorded MIDI and beat-synced sound
+    sit at the same point in the song as Live, with LINK on or off. (Link on its own only
+    shares tempo and the beat within a bar; it can't say where the song is. The plugin can.)
   - **Lining up with the sound:** the visuals are drawn for when Live's audio reaches the
     speakers, assuming 10 ms of output latency. If yours differs (Live shows it in Preferences →
     Audio), set `"live_latency_ms"` in `%APPDATA%\feedback\settings.json`.
@@ -368,6 +371,18 @@ the app: with the app closed, or stalled, Live plays on as if the plugin weren't
   another, whatever the card listens to.
 - **MIDI:** each track's MIDI arrives as an input called `Live · <track>`, for MIDI learn,
   mappings and the instruments' MIDI menus.
+- **Sending controls to Live:** any control can send its value as MIDI CC, so whatever moves
+  it (a modulator, MIDI, a script, the audio) can move any parameter in Live.
+  - **Once:** make a loopback MIDI port, either in Windows MIDI Settings (Windows 11's MIDI
+    Services: add a loopback endpoint) or with loopMIDI. In Live's Preferences → Link, Tempo &
+    MIDI, switch on **Remote** for its input.
+  - **Per control:** ✎ on the card, then **→ Live (MIDI CC)**. It picks a port with "loop",
+    "live" or "feedback" in its name and the next free CC from 20. Click the port to pick
+    another, **ch** for the channel, type the CC, and **14** for 14-bit (CC pairs `n` and
+    `n + 32`, smoother; in Live set the mapping's mode to 14-bit).
+  - **In Live:** press Ctrl+M, click the parameter, then move the control (or click **send**),
+    and Ctrl+M again. The value sent is the control's value after modulation, scaled from its
+    min..max to the parameter's range in Live.
 - **Without Live:** `cargo run --release -p feedback-plugin --example fake_host -- 30 120 Drums`
   loads the plugin in a stand-in host and plays it a beat in real time (needs a release build of
   the plugin).

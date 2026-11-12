@@ -59,6 +59,8 @@ impl FeedbackApp {
         self.engine_command(Command::Transport(TransportCommand::BeatsPerBar(t.beats_per_bar)));
         self.engine_command(Command::Transport(TransportCommand::Play(self.playing)));
         self.sync_link();
+        // A restarted engine needs Live's clock again (sent by the next frame).
+        self.live_engine_key = None;
     }
 
     /// Joins or leaves the Link session to match the project setting. The Link instance is

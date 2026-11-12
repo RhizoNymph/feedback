@@ -431,8 +431,35 @@ impl FeedbackApp {
         self.status = Some(format!("recalled snapshot {}", slot + 1).into());
     }
 
+    /// Sends each control that has a CC send whose value changed: its value after modulation,
+    /// so whatever moves the control (modulators, MIDI, scripts, steps) moves Live too.
+    fn send_controls(&mut self) {
+        let mut live = HashSet::new();
+        for p in &self.graph.params {
+            let Some(send) = &p.send else { continue };
+            let axes = p.kind.axes();
+            let value = self.modulated.get(&p.name).copied().unwrap_or(p.value);
+            let span = (p.max - p.min).abs().max(1e-9);
+            let t: Vec<f32> = (0..axes).map(|a| ((value[a] - p.min.min(p.max)) / span).clamp(0.0, 1.0)).collect();
+            let levels = if send.fine { 16383.0 } else { 127.0 };
+            let mut changed = false;
+            for (a, t) in t.iter().enumerate() {
+                let q = (t * levels).round() as u16;
+                live.insert((p.id, a));
+                if self.cc_sent.insert((p.id, a), q) != Some(q) {
+                    changed = true;
+                }
+            }
+            if changed {
+                self.midi.hub.send(&send.port, &send.messages(&t));
+            }
+        }
+        self.cc_sent.retain(|k, _| live.contains(k));
+    }
+
     /// Sends LED/fader feedback and publishes the clock. Called every frame.
     pub(super) fn midi_frame(&mut self) {
+        self.send_controls();
         let filled: Vec<bool> =
             (0..SNAPSHOT_SLOTS).map(|i| self.graph.snapshots.get(i).is_some_and(|s| s.is_some())).collect();
         let (bank, page, pages) = self.bank();

@@ -1,0 +1,15 @@
+id = 28
+title = "Check the app's sound on Live's song position, and send a control to a Live parameter"
+phase = "13"
+blocking = false
+why = """The engine following Live is tested against a stand-in plugin slot, and the CC encoding by a model test. Live itself and a loopback MIDI port weren't available to try them for real."""
+steps = [
+  "With the Feedback Bridge plugin on a track in Live and LINK on in the app, play from bar 9 in Live: the app's counter and anything the app plays from recorded MIDI or its timeline should start at bar 9 too, and follow jumps and loops.",
+  "Make a loopback MIDI port (Windows MIDI Settings → add a loopback endpoint, or loopMIDI) and switch on Remote for its input in Live's MIDI preferences. Restart the app so it sees the port.",
+  "On a control's card click ✎, then → Live (MIDI CC). In Live press Ctrl+M, click a parameter (a filter cutoff, say), click send on the card, press Ctrl+M again.",
+  "Drive the control with a modulator or an audio band: the Live parameter should move with it. Try 14 (and set the mapping to 14-bit in Live) for smoother moves.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

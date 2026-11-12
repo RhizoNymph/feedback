@@ -1,0 +1,32 @@
+id = 79
+title = "The audio engine follows Live's song position through the bridge; controls send their values to Live as MIDI CC"
+status = "accepted"
+date = "2026-11-11"
+phase = "13"
+context = """After ADR-78 the visuals followed Live's song position but the app's audio engine (its sequences, recorded MIDI, beat-synced sound) kept its own clock, kept in tempo and phase by Link at best. The user asked for Link use to stay at the same point in the song as Live, and for anything mapped to a control in the app to be mappable to a parameter in Live."""
+decision = """**Song position.**
+- Link can't do it on its own: a Link session shares tempo, beat phase within the quantum, and start/stop, never the song position.
+- So the engine takes Live's position from the bridge. `Command::LiveClock` hands the audio thread the same `LiveClock` the render thread reads. Each block it reads Live's latest block (atomics in shared memory, no locks or allocation) for the moment its own block will be heard, and takes the beat, seconds, tempo, meter and play state.
+- That comes after Link in the block, so with both on, Link keeps the session's tempo while the song position comes from Live.
+- The UI hands a new clock over only when the slot or latency changes, again after an engine restart, and `None` when Live goes or the project keeps its own clock. The old one returns as garbage to be freed on the UI thread.
+
+**Controls into Live.**
+- Live has no way for a plugin's output to drive another device's parameter. Its MIDI Map mode can tie any parameter to a CC from a port with Remote on, though, with learn, ranges and 14-bit modes. So a control can send its value as MIDI CC (`Param::send`, a `CcSend` of port, channel, CC and 14-bit) to a loopback port into Live.
+- The value is the control's value after modulation (what the shaders get), normalized from its min..max. So modulators, audio bands, scripts, MIDI and everything else that moves the control move the Live parameter.
+- An XY pad sends `cc` and `cc + 1`; 14-bit adds the fine halves on `+32`.
+- Sent once per frame, only on change, straight to the port (not through the 33 ms feedback rate limit).
+- The card's edit panel has the row. **→ Live (MIDI CC)** picks the likeliest port (a name with loop, live or feedback) and the next free CC from 20 on that port and channel; then come the port, channel, CC, 14-bit, **send** (resend now, for learning) and ×.
+
+**Checked:**
+- An engine test: a stand-in plugin slot at beat 64, 100 bpm, with Link also on. The engine's clock is at beat 64, 100 bpm and playing, follows a jump to beat 0, and frees the old clock on the UI thread.
+- A model test of the CC encoding (7- and 14-bit, XY) and free-CC choice.
+- Not checked: sending into Live (this machine has no loopback port, and Live can't be driven from here; UA-28)."""
+alternatives = """- **Plugin parameters that the app sets.** Live records them as automation, but can't route a plugin parameter to another device's parameter without Max for Live.
+- **A Live Remote Script (Python) talking UDP to the app**, which could list Live's tracks, devices and parameters and set them directly, with no MIDI port. Live runs remote scripts' timers at about 10 Hz, too coarse for modulation. It may still suit picking parameters by name (FU-63).
+- **MIDI out of the bridge plugin on its track.** Live's MIDI Map only listens to external ports, not track routing.
+- **The engine following Link's beat with an offset taken once.** It drifts from Live's position after every jump or loop; reading the bridge every block doesn't."""
+consequences = """- With a bridged track playing, both the visuals and the engine are on Live's timeline; the app's own play/stop and restart don't move it.
+- Sending into Live needs a loopback MIDI port, set up once.
+- 7-bit sends step in 128s; 14-bit is smooth but Live has to be told the mapping is 14-bit."""
+overruled = false
+overrule_notes = ""
