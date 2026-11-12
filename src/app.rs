@@ -363,7 +363,10 @@ impl FeedbackApp {
         cx.subscribe(&editor, |this: &mut Self, editor, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let text = editor.read(cx).value().to_string();
-                if let Some(node) = this.selected.and_then(|id| this.graph.node_mut(id)) {
+                if this.editing_light_script() {
+                    this.set_light_script(text);
+                    cx.notify();
+                } else if let Some(node) = this.selected.and_then(|id| this.graph.node_mut(id)) {
                     node.set_source(text);
                     this.push_scene();
                     cx.notify();
@@ -781,6 +784,8 @@ impl FeedbackApp {
             return;
         }
         self.selected = id;
+        // The editor is about to show something else.
+        self.world_ui.script_edit = None;
         if let Some(node) = id.and_then(|id| self.graph.node(id)) {
             let source = node.source.to_string();
             self.editor.update(cx, |e, cx| e.set_value(source, window, cx));

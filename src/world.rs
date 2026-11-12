@@ -597,11 +597,14 @@ pub struct Group {
     pub chase: f32,
     /// Where the chase is, 0..1 around the group (drive it with an LFO to run it).
     pub chase_phase: f32,
+    /// A light script (`light_script`): a function run for each member after the above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
 }
 
 impl Default for Group {
     fn default() -> Self {
-        Self { members: Vec::new(), pan: 0.0, tilt: 0.0, pan_spread: 0.0, tilt_spread: 0.0, dimmer: 1.0, tint: [1.0; 3], chase: 0.0, chase_phase: 0.0 }
+        Self { members: Vec::new(), pan: 0.0, tilt: 0.0, pan_spread: 0.0, tilt_spread: 0.0, dimmer: 1.0, tint: [1.0; 3], chase: 0.0, chase_phase: 0.0, script: None }
     }
 }
 

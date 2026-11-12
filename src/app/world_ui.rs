@@ -101,9 +101,26 @@ pub(super) struct WorldUi {
     pub blackout: bool,
     /// Typing a light output's address: (node, output, input).
     pub addr_edit: Option<(NodeId, u32, Entity<InputState>, Subscription)>,
+    /// The group whose light script the code editor is showing: (node, group).
+    pub script_edit: Option<(NodeId, ObjectId)>,
 }
 
 impl FeedbackApp {
+    /// Whether the code editor is showing a group's light script (of the selected world, with
+    /// that group selected).
+    pub(super) fn editing_light_script(&self) -> bool {
+        self.world_ui.script_edit.is_some_and(|(node, group)| self.selected == Some(node) && self.world_ui.selected.get(&node) == Some(&group))
+    }
+
+    /// The code editor changed while showing a light script.
+    pub(super) fn set_light_script(&mut self, text: String) {
+        let Some((node, group)) = self.world_ui.script_edit else { return };
+        if let Some(Kind::Group(g)) = self.world_mut(node).and_then(|w| w.object_mut(group)).map(|o| &mut o.kind) {
+            g.script = Some(text);
+        }
+        self.push_scene();
+    }
+
     /// The renderer's view of a node's world: the world, and its bindings by control name.
     pub(super) fn world_desc(&self, n: &crate::graph::Node) -> Option<world::WorldDesc> {
         let w = n.world.as_ref()?;
@@ -1194,6 +1211,61 @@ impl FeedbackApp {
                         )
                     })),
                 );
+                // The light script: a function per member (light_script.rs).
+                let editing = self.editing_light_script() && self.world_ui.script_edit == Some((id, oid));
+                let has = g.script.is_some();
+                let script_chip = |key: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
+                    chip(format!("w-ls-{key}-{oid}"), label.into(), on).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            match key {
+                                "off" => {
+                                    this.checkpoint();
+                                    this.world_ui.script_edit = None;
+                                    if let Some(Kind::Group(g)) = this.world_mut(id).and_then(|w| w.object_mut(oid)).map(|o| &mut o.kind) {
+                                        g.script = None;
+                                    }
+                                    this.push_scene();
+                                }
+                                _ => {
+                                    this.checkpoint();
+                                    let mut source = String::new();
+                                    if let Some(Kind::Group(g)) = this.world_mut(id).and_then(|w| w.object_mut(oid)).map(|o| &mut o.kind) {
+                                        source = g.script.get_or_insert_with(|| crate::light_script::NEW_LIGHT_SCRIPT.to_string()).clone();
+                                    }
+                                    if this.world_ui.script_edit == Some((id, oid)) {
+                                        this.world_ui.script_edit = None;
+                                    } else {
+                                        // Showing it first, so the change it causes lands here.
+                                        this.world_ui.script_edit = Some((id, oid));
+                                        this.editor.update(cx, |e, cx| e.set_value(source, window, cx));
+                                    }
+                                    this.push_scene();
+                                }
+                            }
+                            cx.notify();
+                        }),
+                    )
+                };
+                d = d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(div().w(px(70.)).text_xs().text_color(rgb(colors::MUTED)).child("light script"))
+                        .child(script_chip("off", "off", !has, cx))
+                        .child(script_chip("edit", if has { "edit" } else { "+ script" }, editing, cx)),
+                );
+                if editing {
+                    let status = match g.script.as_deref().map(crate::light_script::LightScripts::check) {
+                        Some(Err(e)) => (colors::ERROR, e),
+                        _ => (colors::MUTED, "runs every frame for each member: light(i, n) sets pan, tilt, dimmer, red, green, blue, zoom".to_string()),
+                    };
+                    d = d
+                        .child(div().h(px(260.)).border_1().border_color(rgb(colors::BORDER)).child(Editor::new(&self.editor).h_full().bordered(false)))
+                        .child(div().font_family("Consolas").text_xs().text_color(rgb(status.0)).child(status.1));
+                }
             }
             if let Kind::Path(p) = &o.kind {
                 let selected_key = self.world_ui.key.get(&id).copied();

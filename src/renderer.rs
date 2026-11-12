@@ -358,6 +358,8 @@ struct Renderer {
     lights: crate::lights::Sender,
     /// Draws World nodes and editor views of them.
     world: std::cell::RefCell<world::WorldRenderer>,
+    /// Groups' light scripts, run once per World node render.
+    light_scripts: std::cell::RefCell<crate::light_script::LightScripts>,
     /// Editor views of worlds, drawn here (node format) before they're downsampled like any
     /// view: by slot, with their size.
     world_views: HashMap<ViewSlot, (wgpu::TextureView, [u32; 2])>,
@@ -559,6 +561,7 @@ impl Renderer {
             frame_count: 0,
             profiler,
             world: std::cell::RefCell::new(world_renderer),
+            light_scripts: Default::default(),
             world_views: HashMap::new(),
             clock_now: (0.0, 0.0),
             led_plans: Default::default(),
@@ -914,7 +917,8 @@ impl Renderer {
             }
             let Some(node) = nodes.get(id) else { continue };
             if let Some(world) = &desc.world {
-                let w = world.resolve(&scene.param_values);
+                let mut w = world.resolve(&scene.param_values);
+                self.light_scripts.borrow_mut().apply(*id as u64, &mut w, time.clock.seconds, time.clock.beat, time.tempo.bpm as f64, true);
                 let write_index = 1 - node.current;
                 let me = *id;
                 let picture = |n: crate::world::NodeRef| {
@@ -1206,10 +1210,12 @@ impl Renderer {
                         let texture = self.node_texture(size);
                         self.world_views.insert(*slot, (texture, size));
                     }
-                    let w = desc.resolve(&scene.param_values);
+                    let clock = self.clock_now;
+                    let mut w = desc.resolve(&scene.param_values);
+                    // What the node's render had its light scripts set this frame.
+                    self.light_scripts.borrow_mut().apply(req.node as u64, &mut w, clock.0, clock.1, scene.transport.tempo.bpm as f64, false);
                     let nodes = &self.nodes;
                     let picture = |n: crate::world::NodeRef| nodes.get(&n).filter(|g| g.pipeline.is_some()).map(|g| &g.textures[g.current]);
-                    let clock = self.clock_now;
                     // The node's own smoke, as its render left it this frame.
                     let moment = world::Moment { seconds: clock.0, beat: clock.1, beats_per_bar: scene.transport.tempo.beats_per_bar, picture: &picture, smoke: req.node as u64, step_smoke: false, project_dir: scene.project_dir.as_deref() };
                     self.world.borrow_mut().encode(&self.device, &self.queue, &mut encoder, view_key(*slot), &w, &eye, &self.world_views[slot].0, size, NODE_FORMAT, &moment);
