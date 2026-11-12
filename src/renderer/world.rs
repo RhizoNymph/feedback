@@ -1261,7 +1261,7 @@ impl WorldRenderer {
                             if let Some((patch, head)) = f.patch.and_then(|p| p.head.map(|h| (p, h))) {
                                 if let Some(out) = world.outputs.iter().find(|o| o.id == patch.output && o.enabled) {
                                     let universe = out.universe.saturating_add(patch.strip as u16);
-                                    let bytes = head.dmx(o.transform.rotation[0], o.transform.rotation[1], f, out.limit);
+                                    let bytes = head.dmx(o.transform.rotation[0], o.transform.rotation[1], f, out.limit, &world.fixture_types);
                                     dmx.push(crate::lights::DmxFrame { output: out.clone(), universe, start: patch.start.clamp(1, 512) as u16, bytes });
                                 }
                             }

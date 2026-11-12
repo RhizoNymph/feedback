@@ -514,6 +514,10 @@ impl FeedbackApp {
             self.import_model(node, cx);
             return;
         }
+        if what == "GDTF/MVR…" {
+            self.import_rig(node, cx);
+            return;
+        }
         self.checkpoint();
         let orbit = self.world_ui.orbits.get(&node).copied().unwrap_or_default();
         let (target, eye) = (orbit.target, orbit.eye());
@@ -601,6 +605,34 @@ impl FeedbackApp {
                         this.push_scene();
                     }
                     Err(e) => this.status = Some(format!("couldn't import the model: {e:#}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A GDTF fixture (a head of that type, every mode to choose from) or an MVR rig (every
+    /// fixture placed, aimed and patched).
+    fn import_rig(&mut self, node: NodeId, cx: &mut Context<Self>) {
+        let pick = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Import a GDTF fixture or an MVR rig".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = pick.await else { return };
+            let Some(file) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.checkpoint();
+                let target = this.world_ui.orbits.get(&node).copied().unwrap_or_default().target;
+                let result = this.world_mut(node).map(|w| crate::gdtf::import(&file, w, Vec3::new(target.x, 0.0, target.z)));
+                match result {
+                    Some(Ok((summary, added))) => {
+                        if let Some(first) = added.first() {
+                            this.world_ui.selected.insert(node, *first);
+                        }
+                        this.status = Some(format!("imported {summary}; patch outputs are under OUTPUTS").into());
+                        this.push_scene();
+                    }
+                    Some(Err(e)) => this.status = Some(format!("couldn't import {}: {e:#}", file.display()).into()),
+                    None => {}
                 }
                 cx.notify();
             });
@@ -913,7 +945,7 @@ impl FeedbackApp {
         let selected = self.world_ui.selected.get(&id).copied().filter(|s| world.object(*s).is_some());
 
         let section = |title: &'static str| div().mt_2().px_2().text_xs().text_color(rgb(colors::MUTED)).child(title);
-        let adds = div().px_2().flex().flex_wrap().gap_1().children(["box", "plane", "sphere", "cylinder", "model…", "point light", "sun", "camera", "path", "beam", "wash", "laser", "LED strip", "LED screen", "group", "air", "fog machine", "hazer", "fan"].into_iter().map(|what| {
+        let adds = div().px_2().flex().flex_wrap().gap_1().children(["box", "plane", "sphere", "cylinder", "model…", "GDTF/MVR…", "point light", "sun", "camera", "path", "beam", "wash", "laser", "LED strip", "LED screen", "group", "air", "fog machine", "hazer", "fan"].into_iter().map(|what| {
             chip(format!("w-add-{what}"), format!("+ {what}"), false).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -1805,6 +1837,7 @@ impl FeedbackApp {
             .map(|w| w.outputs.iter().filter(|o| !is_head || matches!(o.protocol, Protocol::ArtNet | Protocol::Sacn)).map(|o| (o.id, o.name.clone(), o.protocol)).collect())
             .unwrap_or_default();
         let patch = f.patch;
+        let types: Vec<world::FixtureType> = self.world(id).map(|w| w.fixture_types.clone()).unwrap_or_default();
         let set_patch = move |this: &mut Self, p: Option<world::Patch>, cx: &mut Context<Self>| {
             this.checkpoint();
             if let Some(Kind::Fixture(fx)) = this.world_mut(id).and_then(|w| w.object_mut(oid)).map(|o| &mut o.kind) {
@@ -1885,6 +1918,18 @@ impl FeedbackApp {
                             cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 set_patch(this, Some(world::Patch { head: Some(world::Head { profile, ..head }), ..p }), cx);
+                            }),
+                        )
+                    })).children(types.into_iter().map(|t| {
+                        // A GDTF type: its channels, and its ranges.
+                        let profile = world::Profile::Custom(t.id);
+                        let label = format!("{} ({} ch)", t.name, t.channels.len());
+                        chip(format!("w-prof-{oid}-t{}", t.id), label.into(), profile == head.profile).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let h = world::Head { profile, pan_range: t.pan_range, tilt_range: t.tilt_range, zoom_range: t.zoom_range, ..head };
+                                set_patch(this, Some(world::Patch { head: Some(h), ..p }), cx);
                             }),
                         )
                     })))

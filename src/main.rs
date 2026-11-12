@@ -4,6 +4,7 @@ mod engine;
 mod device;
 #[cfg(test)]
 mod examples;
+mod gdtf;
 mod graph;
 mod julia;
 mod library;

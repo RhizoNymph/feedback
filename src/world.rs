@@ -55,6 +55,9 @@ pub struct World {
     /// Ways out to real lights (L1).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<LightOutput>,
+    /// Fixture types read from GDTF files (heads with `Profile::Custom` refer to them).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixture_types: Vec<FixtureType>,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -321,10 +324,34 @@ pub enum Profile {
     RgbPar,
     /// One channel: brightness.
     Dimmer,
+    /// A fixture type from a GDTF file (`World::fixture_types`, by id).
+    Custom(u32),
+}
+
+/// A fixture type from GDTF: one DMX mode's channels and what the head can do.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct FixtureType {
+    pub id: u32,
+    /// "Fixture · mode".
+    pub name: String,
+    pub mode: String,
+    /// In address order from the head's start address.
+    pub channels: Vec<DmxChannel>,
+    pub pan_range: f32,
+    pub tilt_range: f32,
+    pub zoom_range: [f32; 2],
+    pub beam_angle: f32,
+}
+
+/// A channel of a fixture type: what it does, and what it sends when nothing sets it.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct DmxChannel {
+    pub channel: Channel,
+    pub default: u8,
 }
 
 /// One DMX channel's meaning.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Channel {
     Pan,
     PanFine,
@@ -337,6 +364,14 @@ pub enum Channel {
     Blue,
     White,
     Zoom,
+    /// The low byte of a 16-bit dimmer.
+    DimmerFine,
+    /// Subtractive colour (CMY mixing): how much of red, green, blue is taken out.
+    Cyan,
+    Magenta,
+    Yellow,
+    /// Something a world head doesn't drive (a gobo wheel, a prism): held at its default.
+    Fixed,
 }
 
 impl Profile {
@@ -349,6 +384,7 @@ impl Profile {
             Profile::RgbwPar => "RGBW par (4 ch)",
             Profile::RgbPar => "RGB par (5 ch)",
             Profile::Dimmer => "dimmer (1 ch)",
+            Profile::Custom(_) => "GDTF",
         }
     }
 
@@ -360,21 +396,31 @@ impl Profile {
             Profile::RgbwPar => &[Red, Green, Blue, White],
             Profile::RgbPar => &[Dimmer, Red, Green, Blue, Strobe],
             Profile::Dimmer => &[Dimmer],
+            Profile::Custom(_) => &[],
+        }
+    }
+
+    /// The channels, with their defaults (a custom profile's from its fixture type).
+    pub fn dmx_channels(self, types: &[FixtureType]) -> Vec<DmxChannel> {
+        match self {
+            Profile::Custom(id) => types.iter().find(|t| t.id == id).map(|t| t.channels.clone()).unwrap_or_default(),
+            p => p.channels().iter().map(|c| DmxChannel { channel: *c, default: 0 }).collect(),
         }
     }
 }
 
 impl Head {
     /// The channel values for a head pointing at `yaw`, `pitch`, with `fixture`'s settings.
-    pub fn dmx(&self, yaw: f32, pitch: f32, fixture: &Fixture, limit: f32) -> Vec<u8> {
+    pub fn dmx(&self, yaw: f32, pitch: f32, fixture: &Fixture, limit: f32, types: &[FixtureType]) -> Vec<u8> {
+        let channels = self.profile.dmx_channels(types);
         let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         // Pan and tilt as 0..1 of their range, centred on home; yaw wrapped near home.
         let rel_yaw = (yaw - self.home_pan + 180.0).rem_euclid(360.0) - 180.0;
         let pan = (rel_yaw / self.pan_range.max(1.0) + 0.5).clamp(0.0, 1.0);
         let tilt = ((pitch - self.home_tilt) / self.tilt_range.max(1.0) + 0.5).clamp(0.0, 1.0);
         let (pan16, tilt16) = ((pan * 65535.0).round() as u16, (tilt * 65535.0).round() as u16);
-        let has_dimmer = self.profile.channels().contains(&Channel::Dimmer);
-        let has_white = self.profile.channels().contains(&Channel::White);
+        let has_dimmer = channels.iter().any(|c| c.channel == Channel::Dimmer);
+        let has_white = channels.iter().any(|c| c.channel == Channel::White);
         // Without a dimmer channel the colour carries the brightness.
         let level = (fixture.dimmer * limit).clamp(0.0, 1.0);
         let mut rgb = fixture.color.map(|c| c.clamp(0.0, 1.0) * if has_dimmer { 1.0 } else { level });
@@ -386,17 +432,23 @@ impl Head {
             FixtureKind::Beam { zoom, .. } => (zoom - self.zoom_range[0]) / (self.zoom_range[1] - self.zoom_range[0]).max(0.1),
             _ => 0.0,
         };
-        self.profile
-            .channels()
+        let level16 = (level * 65535.0).round() as u16;
+        channels
             .iter()
-            .map(|c| match c {
+            .map(|c| match c.channel {
                 Channel::Pan => (pan16 >> 8) as u8,
                 Channel::PanFine => pan16 as u8,
                 Channel::Tilt => (tilt16 >> 8) as u8,
                 Channel::TiltFine => tilt16 as u8,
-                Channel::Dimmer => byte(level),
-                // 0 open; faster flashing up to 255 at 20 a second.
+                Channel::Dimmer => (level16 >> 8) as u8,
+                Channel::DimmerFine => level16 as u8,
+                // Steady: its default (open); flashing, faster up to 255 at 20 a second.
+                Channel::Strobe if fixture.strobe <= 0.0 => c.default,
                 Channel::Strobe => byte(fixture.strobe / 20.0),
+                Channel::Cyan => byte(1.0 - rgb[0] - white),
+                Channel::Magenta => byte(1.0 - rgb[1] - white),
+                Channel::Yellow => byte(1.0 - rgb[2] - white),
+                Channel::Fixed => c.default,
                 Channel::Red => byte(rgb[0]),
                 Channel::Green => byte(rgb[1]),
                 Channel::Blue => byte(rgb[2]),
@@ -1262,7 +1314,7 @@ impl World {
 
     /// A small stage to start from: floor, back wall, risers, a few lights and two cameras.
     pub fn starter() -> World {
-        let mut w = World { objects: Vec::new(), next_id: 1, camera: None, background: [0.01, 0.01, 0.015], ambient: [0.03, 0.03, 0.04], bindings: Vec::new(), haze: 0.0, outputs: Vec::new() };
+        let mut w = World { objects: Vec::new(), next_id: 1, camera: None, background: [0.01, 0.01, 0.015], ambient: [0.03, 0.03, 0.04], bindings: Vec::new(), haze: 0.0, outputs: Vec::new(), fixture_types: Vec::new() };
         let mut floor = Transform::at([0.0, 0.0, 0.0]);
         floor.scale = [16.0, 1.0, 12.0];
         w.add("floor", floor, Kind::Mesh(Mesh { roughness: 0.9, ..Mesh::new(Shape::Plane, [0.08, 0.08, 0.09]) }));
@@ -1347,7 +1399,7 @@ impl World {
     }
 
     pub fn empty() -> World {
-        let mut w = World { objects: Vec::new(), next_id: 1, camera: None, background: [0.02, 0.02, 0.025], ambient: [0.15, 0.15, 0.17], bindings: Vec::new(), haze: 0.0, outputs: Vec::new() };
+        let mut w = World { objects: Vec::new(), next_id: 1, camera: None, background: [0.02, 0.02, 0.025], ambient: [0.15, 0.15, 0.17], bindings: Vec::new(), haze: 0.0, outputs: Vec::new(), fixture_types: Vec::new() };
         let cam = w.add("camera", Transform { position: [0.0, 1.6, 6.0], ..Default::default() }, Kind::Camera(Camera::default()));
         w.camera = Some(cam);
         w

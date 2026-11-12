@@ -1893,6 +1893,7 @@ dependencies = [
  "nusb",
  "pollster 1.0.1",
  "realfft",
+ "roxmltree 0.20.0",
  "rtrb",
  "serde",
  "serde_json",

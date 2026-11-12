@@ -521,7 +521,7 @@ mod tests {
         let head = Head::default();
         let f = Fixture { dimmer: 0.5, strobe: 0.0, ..Fixture::beam(22.0, [1.0, 0.5, 0.5]) };
         // Pointing straight down (home): pan and tilt mid-range.
-        let b = head.dmx(0.0, -90.0, &f, 1.0);
+        let b = head.dmx(0.0, -90.0, &f, 1.0, &[]);
         assert_eq!(b.len(), 11);
         assert_eq!((b[0], b[2]), (0x80, 0x80));
         // Dimmer 0.5; white takes the common part (0.5), leaving red 0.5.
@@ -530,13 +530,13 @@ mod tests {
         // Zoom 22 of 4..40 is half way.
         assert_eq!(b[10], 128);
         // A quarter turn of pan is 90 of 540 degrees: +1/6 of the range.
-        let p = head.dmx(90.0, -90.0, &f, 1.0);
+        let p = head.dmx(90.0, -90.0, &f, 1.0, &[]);
         let pan = (p[0] as u32) << 8 | p[1] as u32;
         assert!((pan as f32 / 65535.0 - (0.5 + 1.0 / 6.0)).abs() < 1e-3);
         // A par without a dimmer channel carries the dimmer in its colour; the output's cap applies.
         let par = Head { profile: Profile::RgbwPar, ..head };
         // Dimmer 0.5 x cap 0.8 = 0.4: red 0.4, white 0.2, so 0.2 red over white is 51.
-        assert_eq!(par.dmx(0.0, 0.0, &f, 0.8), vec![51, 0, 0, 51]);
+        assert_eq!(par.dmx(0.0, 0.0, &f, 0.8, &[]), vec![51, 0, 0, 51]);
     }
 
     #[test]
