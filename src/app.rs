@@ -18,6 +18,7 @@ mod scripts_ui;
 mod settings_ui;
 mod undo;
 mod video_ui;
+mod world_ui;
 mod timeline_ui;
 mod transport_ui;
 mod tracks_ui;
@@ -160,6 +161,12 @@ enum Drag {
     /// A control card being moved: to another place in the bar, into a group or into a
     /// node's control panel. Window coordinates.
     Card { param: ParamId, start: Point<Pixels>, mouse: Point<Pixels> },
+    /// Orbiting (or panning) a World node's editor view.
+    WorldOrbit { node: NodeId, last: Point<Pixels>, pan: bool },
+    /// Moving an object in a world across a plane (through `plane_point`, facing `normal`).
+    WorldMove { node: NodeId, object: crate::world::ObjectId, plane_point: glam::Vec3, normal: glam::Vec3, offset: glam::Vec3 },
+    /// Scrubbing a number in the world inspector.
+    WorldField { node: NodeId, object: Option<crate::world::ObjectId>, field: world_ui::WField, start_x: Pixels, start: f32 },
 }
 
 pub struct FeedbackApp {
@@ -220,6 +227,8 @@ pub struct FeedbackApp {
     unsaved_seen: (Instant, bool),
     /// Exit has been asked and answered: the window may close.
     exiting: bool,
+    /// The 3D editor's cameras and selections.
+    world_ui: world_ui::WorldUi,
     /// Takes in the renderer's frames; replaced (and so stopped) with the renderer.
     frames_task: Option<Task<()>>,
     /// The last value each control sent as MIDI CC: (control, axis) -> 7- or 14-bit value.
@@ -437,6 +446,7 @@ impl FeedbackApp {
             unsaved_seen: (Instant::now(), false),
             exiting: false,
             frames_task: None,
+            world_ui: Default::default(),
             cc_sent: HashMap::new(),
             graph_view: GraphView::All,
             stats: std::env::var_os("FEEDBACK_STATS").map(|_| Stats::new()),
@@ -681,21 +691,21 @@ impl FeedbackApp {
         if let Some(node) = self.background.filter(|_| self.pane_shown(layout::PaneKind::Graph)) {
             views.insert(
                 ViewSlot::Background,
-                ViewRequest { node, max_size: device_size(self.graph_bounds.get()), cover: false },
+                ViewRequest { node, max_size: device_size(self.graph_bounds.get()), cover: false, eye: None },
             );
         }
         if let Some(node) = self.pane.filter(|_| self.pane_shown(layout::PaneKind::View)) {
             views.insert(
                 ViewSlot::Pane,
-                ViewRequest { node, max_size: device_size(self.pane_bounds.get()), cover: false },
+                ViewRequest { node, max_size: device_size(self.pane_bounds.get()), cover: false, eye: self.world_pane_eye(node) },
             );
         }
         for (i, o) in self.outputs.iter().enumerate() {
-            views.insert(ViewSlot::Output(i as u8), ViewRequest { node: o.node, max_size: o.size.get(), cover: false });
+            views.insert(ViewSlot::Output(i as u8), ViewRequest { node: o.node, max_size: o.size.get(), cover: false, eye: None });
         }
         for (i, (node, _)) in self.ndi.iter().enumerate() {
             // NDI goes out at the project resolution.
-            views.insert(ViewSlot::Ndi(i as u8), ViewRequest { node: *node, max_size: self.graph.resolution, cover: false });
+            views.insert(ViewSlot::Ndi(i as u8), ViewRequest { node: *node, max_size: self.graph.resolution, cover: false, eye: None });
         }
         let scene = Scene {
             nodes: self
@@ -710,7 +720,7 @@ impl FeedbackApp {
                         params.push(ParamDecl { name: crate::tweak::UNIFORM.into(), ty: crate::graph::ParamType::Float });
                         rev ^= key;
                     }
-                    NodeDesc { id: n.id, source, rev, inputs: n.inputs, params: params.into() }
+                    NodeDesc { id: n.id, source, rev, inputs: n.inputs, params: params.into(), world: self.world_desc(n) }
                 })
                 .collect(),
             order: self.graph.render_order(),
@@ -1060,6 +1070,7 @@ impl FeedbackApp {
                 self.drag_band(id, start_hz, position);
                 self.push_scene();
             }
+            Some(Drag::WorldOrbit { .. } | Drag::WorldMove { .. } | Drag::WorldField { .. }) => self.world_drag(position),
         }
         cx.notify();
     }
@@ -1665,8 +1676,12 @@ impl FeedbackApp {
                         });
                         let this = entity.clone();
                         window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
-                            if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
+                            if phase == DispatchPhase::Bubble {
                                 this.update(cx, |this, cx| {
+                                    // The right button only drags the 3D editor's view.
+                                    if ev.button != MouseButton::Left && !matches!(this.drag, Some(Drag::WorldOrbit { .. })) {
+                                        return;
+                                    }
                                     if matches!(this.drag, Some(Drag::Tweak)) {
                                         this.end_tweak(window, cx);
                                     } else {
@@ -1779,6 +1794,21 @@ impl FeedbackApp {
                     .text_sm()
                     .text_color(rgb(colors::TEXT))
                     .child(div().flex_1().child(name))
+                    .children(self.is_world(id).then(|| {
+                        let camera = self.world_ui.camera_view.contains(&id);
+                        modulators_ui::chip(format!("pane-world-{id}"), if camera { "camera ▸ editor".into() } else { "editor ▸ camera".into() }, camera)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if !this.world_ui.camera_view.remove(&id) {
+                                        this.world_ui.camera_view.insert(id);
+                                    }
+                                    this.push_scene();
+                                    cx.notify();
+                                }),
+                            )
+                    }))
                     .child(self.maximize_button(PaneKind::View, cx))
                     .child(
                         Button::new("close-pane")
@@ -1804,16 +1834,24 @@ impl FeedbackApp {
                     .children(self.views.get(&ViewSlot::Pane).cloned().map(|image| {
                         img(image).absolute().size_full().object_fit(ObjectFit::Contain)
                     }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                            // Dragging in the pane drives the node's iMouse.
-                            this.drag = Some(Drag::Mouse { view: ViewSlot::Pane });
-                            this.set_mouse(ViewSlot::Pane, ev.position, true);
-                            this.push_scene();
-                            cx.notify();
-                        }),
-                    ),
+                    .children(self.world_pane_eye(id).map(|_| self.world_overlay(id)))
+                    .when(self.world_pane_eye(id).is_some(), |d| {
+                        d.on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.world_pane_press(id, ev, cx)))
+                            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.world_pane_press(id, ev, cx)))
+                            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| this.world_wheel(id, ev, cx)))
+                    })
+                    .when(self.world_pane_eye(id).is_none(), |d| {
+                        d.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                // Dragging in the pane drives the node's iMouse.
+                                this.drag = Some(Drag::Mouse { view: ViewSlot::Pane });
+                                this.set_mouse(ViewSlot::Pane, ev.position, true);
+                                this.push_scene();
+                                cx.notify();
+                            }),
+                        )
+                    }),
             ),
             )
     }
@@ -1978,7 +2016,9 @@ impl Render for FeedbackApp {
                     .children(self.pane.filter(|_| self.pane_shown(PaneKind::View)).map(|id| self.render_pane(id, cx)))
                     .children(self.claude.clone().filter(|_| max.is_none()).map(|view| self.render_claude(view, cx)))
                     .children(self.selected.filter(|_| self.pane_shown(PaneKind::Editor)).map(|id| {
-                        if self.graph.node(id).is_some() {
+                        if self.is_world(id) {
+                            self.render_world_editor(id, cx).into_any_element()
+                        } else if self.graph.node(id).is_some() {
                             self.render_editor(id, cx).into_any_element()
                         } else {
                             self.render_script_editor(id, cx).into_any_element()

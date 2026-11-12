@@ -25,6 +25,7 @@ mod shader_export;
 mod shaders;
 mod segment;
 mod video;
+mod world;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;

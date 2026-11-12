@@ -1,0 +1,67 @@
+id = 84
+title = "World core (W1): a World node draws instanced primitives with depth and 4x MSAA from its active camera; the pane edits it through an orbit camera"
+status = "accepted"
+date = "2026-11-11"
+phase = "14"
+context = """ADR-83 (proposed) planned a 3D world in phases; the user chose to start with the world core (W1): the data model, a mesh renderer, cameras, the World node, an editor and saving."""
+decision = """**Model** (`src/world.rs`).
+- A world has objects (mesh, camera, light), an active camera, a background, ambient light, and bindings of object properties to controls.
+- Transforms are position, rotation (degrees: yaw, then pitch, then roll) and scale.
+- **Meshes** are unit primitives (box, plane, sphere, cylinder) with colour, emissive and roughness.
+- **Lights** are point (with a range) or directional, up to 16.
+- **Cameras** have a vertical field of view and near/far.
+- **Bindings**: any of x/y/z, yaw/pitch/roll, scale, red/green/blue, brightness or fov.
+- **Maths** (glam): `Eye` for view/projection, projecting points and casting rays, and `Orbit` for the editor camera. Picking is a ray against each mesh's box in its own space, with lights and cameras as small spheres.
+
+**The World node.**
+- It's a node with `Node::world` set; its shader file is a stub. The world is saved inside `project.json` with its node, not in `worlds/<name>.json` as ADR-83 said. Keeping it in the graph gives undo, devices and Save As for free; a separate file can come with imported models.
+- The app hands the renderer a `WorldDesc`: the world, plus its bindings by control name. The renderer applies the frame's control values, so bound properties follow modulation exactly like uniforms.
+
+**Rendering** (`src/renderer/world.rs`).
+- One pipeline: per-vertex position and normal; per-instance model and normal matrices, colour with emissive, and roughness. Each shape is drawn once, instanced.
+- Rasterised with Depth32 and 4x MSAA, resolved into the node's RGBA16F picture.
+- Shading: ambient, Lambert diffuse and Blinn-Phong highlights from up to 16 lights with a smooth range falloff, plus emissive. Two-sided by the view direction, so a plane seen from below is lit like its top.
+- Node pictures are stored bottom row first (Shadertoy's `fragCoord`, flipped on display), so the world pass flips clip-space Y to match. Alpha is 1; ADR-83's depth in alpha is left for later, since previews and the 2D effects don't expect it yet.
+- Each render keeps its own uniform and instance buffers and MSAA/depth targets (a World node by id, an editor view by its slot), so two renders in one frame don't overwrite each other's uniforms. Unused ones are freed after 120 frames.
+
+**Editor views.**
+- `ViewRequest::eye`: a view of a World node can ask for its world from another eye. The renderer draws that into a texture of the view's size and downsamples it like any view. That's how the pane shows the editor camera while the node's picture keeps coming from its own camera.
+- The pane over a World node:
+  - the editor view, with an overlay painted by the UI from the same `Eye` maths: the floor grid, light crosses, camera frustums (the active one blue), and the selection's axes. It's clipped to the picture.
+  - dragging empty space orbits; Shift-drag or right-drag pans; the wheel zooms
+  - clicking picks
+  - dragging a picked object moves it across a horizontal plane through it (Shift: a vertical plane facing the view)
+- **editor ▸ camera** shows the node's own picture instead.
+
+**Right panel.** With a World node selected, the right panel is the world editor in place of the code editor:
+- **ADD** (primitives, point light, sun, camera); new objects appear at the editor's target
+- the active camera, ambient and background
+- the object list
+- the selected object's properties as numbers you drag sideways, its shape, duplicate and delete
+- for cameras, "← view" and "look through"
+- **◇** beside a property makes a knob over the property's range at its current value (scoped to the node) and binds it; **◆** unbinds, leaving the property where the control had it. Deleting an object deletes its controls.
+
+**Library.** A **3D** section (and search) with World: stage and World: empty.
+
+**Checked:**
+- Model tests: projection, picking, bindings, orbit panning.
+- GPU tests:
+  - The starter stage is drawn from its camera: the LED wall glows blue where its camera projects it, the background is dark above it, and the ball is lit.
+  - An editor view from above draws the same world from its own eye.
+  - A control bound to the ball's height moves the ball in the picture.
+- In the app (release, real mouse input):
+  - The starter stage reaches the background through a Glow node at 60 fps, with 1.15 ms of render work.
+  - PANE opens the editor view with grid, lights and cameras.
+  - Dragging the ball moved it, and the node's picture and the inspector followed; the title showed unsaved changes.
+  - Dragging empty space orbited.
+- W1's gate: 197 meshes and 8 lights at 1080p, 1.19 ms median render work (p95 2.41 ms on a busy machine), against 2 ms."""
+alternatives = """- **Ray-marching the primitives in a fragment shader** (no new pipeline). Rejected in ADR-83: every object costs every pixel.
+- **A separate world file.** It would keep project.json small, but complicates undo, devices and Save As; worth it once imported models make worlds big.
+- **A gizmo with handles per axis.** It's precise but a lot of UI. Plane dragging plus the inspector's numbers cover W1; handles can come with camera paths.
+- **Front-facing tests for two-sided lighting.** The Y flip reverses winding, and generated shapes don't all wind the same way; facing the normal toward the viewer is simpler and always right."""
+consequences = """- With the pane open on a World node in editor mode, the world is drawn twice per frame (its camera and the editor's).
+- The 16-light limit and simple shading are W1's: stage fixtures, shadows, haze and bloom are W3's.
+- Lights and cameras have no visible body in the node's picture, only in the editor overlay.
+- Rotating an object by dragging in the view isn't there yet; rotation is set in the inspector."""
+overruled = false
+overrule_notes = ""

@@ -715,6 +715,7 @@ mod tests {
                     id: n.id,
                     source: n.source.clone(),
                     rev: 1,
+                    world: None,
                     inputs: n.inputs,
                     params: graph
                         .params_for(n.id)

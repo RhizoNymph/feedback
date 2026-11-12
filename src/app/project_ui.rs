@@ -296,6 +296,7 @@ impl FeedbackApp {
         self.zoom = 1.0;
         self.graph_view = GraphView::All;
         self.tracks_view = false;
+        self.world_ui = Default::default();
 
         // The new project's transport (tempo, meter, Link) from bar 1.
         self.playing = true;

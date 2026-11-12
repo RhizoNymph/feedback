@@ -18,6 +18,7 @@ use crate::shaders::{self, Globals, ParamDecl};
 mod export;
 mod gpu_profile;
 mod probe;
+mod world;
 pub use export::{Command, ExportEvent, ExportJob, ExportOutput, ExportPerformance, ImageFormat, VideoCodec, find_ffmpeg};
 
 const NODE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -44,6 +45,8 @@ pub struct NodeDesc {
     pub rev: u64,
     pub inputs: [Option<NodeId>; MAX_INPUTS],
     pub params: Arc<[ParamDecl]>,
+    /// A World node's world, drawn in place of its shader (ADR-83).
+    pub world: Option<crate::world::WorldDesc>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -59,6 +62,9 @@ pub enum ViewSlot {
 #[derive(Clone, Copy)]
 pub struct ViewRequest {
     pub node: NodeId,
+    /// For a World node: draw its world from this eye instead of showing its picture (the
+    /// editor's view).
+    pub eye: Option<crate::world::Eye>,
     /// Box to display in, in device pixels; the output keeps the project aspect ratio.
     pub max_size: [u32; 2],
     /// Size to cover the box (cropped by the UI) rather than fit inside it.
@@ -154,6 +160,18 @@ pub struct RendererHandle {
     pub frames: flume::Receiver<Frame>,
     pub commands: flume::Sender<Command>,
     pub events: flume::Receiver<ExportEvent>,
+}
+
+/// The world renderer's slot for an editor view (World nodes use their node id; these sit far
+/// above any id).
+fn view_key(slot: ViewSlot) -> u64 {
+    1 << 40
+        | match slot {
+            ViewSlot::Background => 0,
+            ViewSlot::Pane => 1,
+            ViewSlot::Output(i) => 2 + i as u64,
+            ViewSlot::Ndi(i) => 300 + i as u64,
+        }
 }
 
 pub fn spawn(scene: Scene) -> RendererHandle {
@@ -325,6 +343,11 @@ struct Renderer {
     throttle_previews: bool,
     frame_count: u64,
     profiler: Option<gpu_profile::GpuProfiler>,
+    /// Draws World nodes and editor views of them.
+    world: std::cell::RefCell<world::WorldRenderer>,
+    /// Editor views of worlds, drawn here (node format) before they're downsampled like any
+    /// view: by slot, with their size.
+    world_views: HashMap<ViewSlot, (wgpu::TextureView, [u32; 2])>,
 }
 
 impl Renderer {
@@ -487,6 +510,7 @@ impl Renderer {
             view_formats: &[],
         });
         let audio_view = audio.create_view(&Default::default());
+        let world_renderer = world::WorldRenderer::new(&device, NODE_FORMAT);
 
         Ok(Self {
             device,
@@ -521,6 +545,8 @@ impl Renderer {
             throttle_previews: false,
             frame_count: 0,
             profiler,
+            world: std::cell::RefCell::new(world_renderer),
+            world_views: HashMap::new(),
         })
     }
 
@@ -822,6 +848,7 @@ impl Renderer {
         };
         let mut cook = upstream(scene, &roots);
         self.frame_count += 1;
+        self.world.get_mut().begin_frame();
         if self.throttle_previews && scene.preview_nodes.is_some() {
             // Everything feeding a view, output or NDI cooks every frame; nodes only seen as
             // graph previews take turns, half on even frames and half on odd ones.
@@ -867,6 +894,29 @@ impl Renderer {
                 self.update_video(*id, node, desc.inputs[0], &scene.params);
             }
             let Some(node) = nodes.get(id) else { continue };
+            if let Some(world) = &desc.world {
+                let w = world.resolve(&scene.param_values);
+                let write_index = 1 - node.current;
+                self.world.borrow_mut().encode(
+                    &self.device,
+                    &self.queue,
+                    encoder,
+                    *id as u64,
+                    &w,
+                    &w.eye(),
+                    &node.textures[write_index],
+                    node.size,
+                    NODE_FORMAT,
+                );
+                let node = nodes.get_mut(id).unwrap();
+                node.current = write_index;
+                node.skipped_dt = 0.0;
+                if scene.transport.playing {
+                    node.frame += 1;
+                }
+                rendered.insert(*id);
+                continue;
+            }
             let Some(pipeline) = &node.pipeline else { continue };
 
             let beat = time.clock.beat as f32;
@@ -1103,6 +1153,7 @@ impl Renderer {
             previews.push((*id, target.readback()));
         }
         self.views.retain(|slot, _| scene.views.contains_key(slot));
+        self.world_views.retain(|slot, _| scene.views.get(slot).is_some_and(|r| r.eye.is_some()));
         let mut views = Vec::new();
         for (slot, req) in &scene.views {
             let Some(node) = self.nodes.get(&req.node).filter(|_| rendered.contains(&req.node))
@@ -1112,10 +1163,23 @@ impl Renderer {
             // Never read back more pixels than the node actually has.
             let size = fit(res, req.max_size, req.cover);
             let size = if size[0] > res[0] { res } else { size };
+            let world = req.eye.zip(scene.nodes.iter().find(|n| n.id == req.node).and_then(|n| n.world.as_ref()));
+            let source = match world {
+                Some((eye, desc)) => {
+                    if self.world_views.get(slot).is_none_or(|e| e.1 != size) {
+                        let texture = self.node_texture(size);
+                        self.world_views.insert(*slot, (texture, size));
+                    }
+                    let w = desc.resolve(&scene.param_values);
+                    self.world.borrow_mut().encode(&self.device, &self.queue, &mut encoder, view_key(*slot), &w, &eye, &self.world_views[slot].0, size, NODE_FORMAT);
+                    &self.world_views[slot].0
+                }
+                None => &node.textures[node.current],
+            };
             let target = ensure_target(&self.device, self.views.entry(*slot), size);
             target.flip();
             let ts = self.profiler.as_ref().and_then(|p| p.pass(gpu_profile::VIEW_BLITS));
-            blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, &node.textures[node.current], target, ts);
+            blit(&self.device, &mut encoder, &self.blit_pipeline, &self.blit_layout, &self.sampler, source, target, ts);
             views.push((*slot, target.readback()));
         }
 
@@ -1526,11 +1590,11 @@ mod preset_checks {
         g.connect(src, fx, 0);
         g.connect(fx, fx, 1);
         let scene = Scene {
-            nodes: g.nodes.iter().map(|n| NodeDesc { id: n.id, source: n.source.clone(), rev: 1, inputs: n.inputs, params: Arc::from([]) }).collect(),
+            nodes: g.nodes.iter().map(|n| NodeDesc { id: n.id, source: n.source.clone(), rev: 1, inputs: n.inputs, params: Arc::from([]), world: None }).collect(),
             order: g.render_order(),
             resolution: g.resolution,
             preview_width: 8,
-            views: HashMap::from([(ViewSlot::Background, ViewRequest { node: fx, max_size: [256, 144], cover: false })]),
+            views: HashMap::from([(ViewSlot::Background, ViewRequest { node: fx, max_size: [256, 144], cover: false, eye: None })]),
             transport: TransportState { playing: true, ..Default::default() },
             ..Default::default()
         };
@@ -1610,6 +1674,168 @@ mod preset_checks {
 }
 
 #[cfg(test)]
+mod world_checks {
+    use super::*;
+    use crate::graph::Graph;
+    use crate::world::World;
+
+    fn scene_of(g: &Graph, views: HashMap<ViewSlot, ViewRequest>) -> Scene {
+        Scene {
+            nodes: g
+                .nodes
+                .iter()
+                .map(|n| NodeDesc {
+                    id: n.id,
+                    source: n.source.clone(),
+                    rev: 1,
+                    inputs: n.inputs,
+                    params: Arc::from([]),
+                    world: n.world.as_ref().map(|w| crate::world::WorldDesc { world: Arc::new(w.clone()), bound: Arc::from([]) }),
+                })
+                .collect(),
+            order: g.render_order(),
+            resolution: g.resolution,
+            preview_width: 8,
+            views,
+            transport: TransportState { playing: true, ..Default::default() },
+            ..Default::default()
+        }
+    }
+
+    /// The last picture of `slot` after `frames` frames, as RGBA rows (top first), and each
+    /// frame's render work.
+    fn picture(scene: Scene, slot: ViewSlot, frames: usize) -> (Vec<[u8; 4]>, usize, usize, Vec<f32>) {
+        let handle = spawn(scene);
+        let (mut last, mut work) = (None, Vec::new());
+        for _ in 0..frames {
+            let f = handle.frames.recv().unwrap();
+            work.push(f.work_ms);
+            if let Some(img) = f.views.get(&slot) {
+                last = Some(img.clone());
+            }
+        }
+        let img = last.expect("a picture");
+        let size = img.size(0);
+        let (w, h) = (size.width.0 as usize, size.height.0 as usize);
+        let px = img.as_bytes(0).unwrap().chunks(4).map(|c| [c[2], c[1], c[0], c[3]]).collect();
+        (px, w, h, work)
+    }
+
+    fn at(px: &[[u8; 4]], w: usize, h: usize, p: [f32; 2]) -> [u8; 4] {
+        px[(p[1] as usize).min(h - 1) * w + (p[0] as usize).min(w - 1)]
+    }
+
+    #[test]
+    fn a_world_node_draws_its_stage_from_the_active_camera() {
+        let mut g = Graph { resolution: [480, 270], ..Default::default() };
+        let world = World::starter();
+        let id = g.add_world_node("world", [0.0; 2], world.clone());
+        let views = HashMap::from([(ViewSlot::Background, ViewRequest { node: id, max_size: [480, 270], cover: false, eye: None })]);
+        let (px, w, h, _) = picture(scene_of(&g, views), ViewSlot::Background, 20);
+        let eye = world.eye();
+        // The LED wall glows blue where the camera sees it.
+        let led = world.objects.iter().find(|o| o.name == "led wall1").unwrap();
+        let p = at(&px, w, h, eye.project(glam::Vec3::from(led.transform.position) + glam::Vec3::new(1.5, 1.0, 0.0), w as f32, h as f32).unwrap());
+        assert!(p[2] > 150 && p[2] as u32 > p[0] as u32 + 60, "led wall: {p:?}");
+        // Above the wall, the dark background.
+        let sky = px[2 * w + w / 2];
+        assert!(sky[0] < 30 && sky[1] < 30 && sky[2] < 30, "background {sky:?}");
+        // The ball, lit, is brighter than the background.
+        let ball = world.objects.iter().find(|o| o.name == "ball1").unwrap();
+        let p = at(&px, w, h, eye.project(glam::Vec3::from(ball.transform.position), w as f32, h as f32).unwrap());
+        assert!(p.iter().take(3).map(|c| *c as u32).sum::<u32>() > 60, "ball {p:?}");
+    }
+
+    #[test]
+    fn an_editor_view_draws_the_world_from_its_own_eye() {
+        let mut g = Graph { resolution: [480, 270], ..Default::default() };
+        let world = World::starter();
+        let id = g.add_world_node("world", [0.0; 2], world.clone());
+        // From high above the audience, looking down at the stage.
+        let eye = crate::world::Orbit { target: glam::Vec3::new(0.0, 0.0, -1.0), yaw: 0.0, pitch: -80.0, distance: 14.0 }.eye();
+        let views = HashMap::from([
+            (ViewSlot::Pane, ViewRequest { node: id, max_size: [480, 270], cover: false, eye: Some(eye) }),
+            (ViewSlot::Background, ViewRequest { node: id, max_size: [480, 270], cover: false, eye: None }),
+        ]);
+        let (top, w, h, _) = picture(scene_of(&g, views), ViewSlot::Pane, 20);
+        // The ball, seen from above, is where this eye puts it, and lit.
+        let ball = world.objects.iter().find(|o| o.name == "ball1").unwrap();
+        let p = at(&top, w, h, eye.project(glam::Vec3::from(ball.transform.position) + glam::Vec3::Y * 0.4, w as f32, h as f32).unwrap());
+        assert!(p.iter().take(3).map(|c| *c as u32).sum::<u32>() > 60, "ball from above {p:?}");
+        // The middle of the picture is the dark stage top, not the blue LED wall the camera faces.
+        let mid = top[h / 2 * w + w / 2];
+        assert!(!(mid[2] > 150 && mid[2] as u32 > mid[0] as u32 + 60), "looking down, not at the wall: {mid:?}");
+    }
+
+    #[test]
+    fn a_control_bound_to_a_property_moves_the_object_in_the_picture() {
+        let mut g = Graph { resolution: [480, 270], ..Default::default() };
+        let world = World::starter();
+        let ball = world.objects.iter().find(|o| o.name == "ball1").unwrap().clone();
+        let id = g.add_world_node("world", [0.0; 2], world.clone());
+        // A control named `lift` holds the ball 2.5 m higher than it sits.
+        let lift = g.add_param(crate::graph::ControlKind::Knob, crate::graph::Scope::All);
+        let p = g.param_mut(lift).unwrap();
+        (p.name, p.min, p.max, p.value) = ("lift".into(), 0.0, 5.0, [ball.transform.position[1] + 2.5, 0.0]);
+        let views = HashMap::from([(ViewSlot::Background, ViewRequest { node: id, max_size: [480, 270], cover: false, eye: None })]);
+        let mut scene = scene_of(&g, views);
+        scene.params = g.params.clone().into();
+        scene.nodes[0].world = Some(crate::world::WorldDesc {
+            world: Arc::new(world.clone()),
+            bound: vec![(ball.id, crate::world::Prop::Y, "lift".to_string())].into(),
+        });
+        let (px, w, h, _) = picture(scene, ViewSlot::Background, 20);
+        let eye = world.eye();
+        let sum = |p: [u8; 4]| p.iter().take(3).map(|c| *c as u32).sum::<u32>();
+        let raised = glam::Vec3::from(ball.transform.position) + glam::Vec3::Y * 2.5;
+        let up = at(&px, w, h, eye.project(raised, w as f32, h as f32).unwrap());
+        let left = at(&px, w, h, eye.project(glam::Vec3::from(ball.transform.position), w as f32, h as f32).unwrap());
+        // It's drawn where the control put it (in front of the LED wall), and gone from where it sat.
+        assert!(sum(up) > 200 && !(up[2] > 150 && up[2] as u32 > up[0] as u32 + 60), "raised ball over the wall: {up:?}");
+        assert!(sum(left) < sum(up), "where it sat: {left:?}");
+    }
+
+    /// Writes a project with the starter world feeding Glow, to try in the app:
+    /// `WORLD_PROJECT=<dir> cargo test write_world_project -- --ignored`.
+    #[test]
+    #[ignore]
+    fn write_world_project() {
+        let dir = std::path::PathBuf::from(std::env::var("WORLD_PROJECT").expect("set WORLD_PROJECT"));
+        let mut g = Graph { resolution: [1280, 720], ..Default::default() };
+        let w = g.add_world_node("world", [40.0, 60.0], World::starter());
+        let glow = crate::library::builtin().into_iter().find(|p| p.name == "Glow").unwrap();
+        let fx = g.add_node("glow", [320.0, 60.0], &glow.source);
+        g.connect(w, fx, 0);
+        g.save(&dir).unwrap();
+    }
+
+    /// W1's gate: about 200 objects and 7 lights at 1080p; prints the frame's render work.
+    /// `cargo test --release bench_world -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_world_200_objects_1080p() {
+        let mut g = Graph { resolution: [1920, 1080], ..Default::default() };
+        let mut world = World::starter();
+        for i in 0..190 {
+            let shape = crate::world::Shape::ALL[i % 4];
+            let t = crate::world::Transform::at([(i % 19) as f32 - 9.0, 0.5 + (i / 19) as f32 * 0.6, -1.0 - (i % 7) as f32 * 0.3]);
+            world.add("thing", t, crate::world::Kind::Mesh(crate::world::Mesh::new(shape, [0.6, 0.5, 0.4])));
+        }
+        for i in 0..5 {
+            let l = crate::world::Light { kind: crate::world::LightKind::Point, color: [1.0, 0.8, 0.6], intensity: 4.0, range: 10.0 };
+            world.add("light", crate::world::Transform::at([i as f32 * 3.0 - 6.0, 4.0, 2.0]), crate::world::Kind::Light(l));
+        }
+        let meshes = world.objects.iter().filter(|o| matches!(o.kind, crate::world::Kind::Mesh(_))).count();
+        let id = g.add_world_node("world", [0.0; 2], world);
+        let views = HashMap::from([(ViewSlot::Background, ViewRequest { node: id, max_size: [1920, 1080], cover: false, eye: None })]);
+        let (_, _, _, mut work) = picture(scene_of(&g, views), ViewSlot::Background, 240);
+        let mut steady = work.split_off(60);
+        steady.sort_by(f32::total_cmp);
+        println!("{meshes} meshes at 1080p: render work median {:.2} ms, p95 {:.2} ms", steady[steady.len() / 2], steady[steady.len() * 95 / 100]);
+    }
+}
+
+#[cfg(test)]
 mod bench {
     use super::*;
     use crate::graph::Graph;
@@ -1637,14 +1863,14 @@ mod bench {
             nodes: g
                 .nodes
                 .iter()
-                .map(|n| NodeDesc { id: n.id, source: n.source.clone(), rev: 1, inputs: n.inputs, params: Arc::from([]) })
+                .map(|n| NodeDesc { id: n.id, source: n.source.clone(), rev: 1, inputs: n.inputs, params: Arc::from([]), world: None })
                 .collect(),
             order: g.render_order(),
             resolution: g.resolution,
             preview_width: std::env::var("BENCH_PREVIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(312),
             views: HashMap::from([(
                 ViewSlot::Background,
-                ViewRequest { node: last, max_size: [2400, 1300], cover: true },
+                ViewRequest { node: last, max_size: [2400, 1300], cover: true, eye: None },
             )]),
             transport: TransportState { playing: true, ..Default::default() },
             ..Default::default()
@@ -1695,7 +1921,7 @@ mod bench {
                 g.connect(id, id, port);
             }
             let scene = Scene {
-                nodes: g.nodes.iter().map(|n| NodeDesc { id: n.id, source: n.source.clone(), rev: 1, inputs: n.inputs, params: Arc::from([]) }).collect(),
+                nodes: g.nodes.iter().map(|n| NodeDesc { id: n.id, source: n.source.clone(), rev: 1, inputs: n.inputs, params: Arc::from([]), world: None }).collect(),
                 order: g.render_order(),
                 resolution: g.resolution,
                 preview_width: 8,

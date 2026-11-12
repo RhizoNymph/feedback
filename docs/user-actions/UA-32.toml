@@ -1,0 +1,16 @@
+id = 32
+title = "Build a small stage in a 3D world and drive something in it from a control"
+phase = "14"
+blocking = false
+why = """The world was checked with GPU tests and in the app with real mouse input: opening the pane, dragging an object and orbiting. The inspector's number dragging and the ◇ control button weren't clicked."""
+steps = [
+  "Library → 3D → World: stage. Click PANE on the new node: drag empty space to orbit, right-drag to pan, the wheel to zoom.",
+  "Click the ball and drag it around the stage; Shift-drag lifts it. The node's own picture (BG, or editor ▸ camera) follows.",
+  "In the right panel, drag the numbers of light1's red/green/blue and brightness; click camera2 under ACTIVE CAMERA to cut to it.",
+  "Click ◇ beside the ball's y: a knob appears in the control bar. Route an LFO or an audio band to it: the ball should bounce with it.",
+  "Save, reopen the project: the world should come back as it was.",
+]
+# Fill these in when done.
+done = false
+done_on = ""
+notes = ""

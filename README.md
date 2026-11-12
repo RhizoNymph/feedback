@@ -444,6 +444,37 @@ the app: with the app closed, or stalled, Live plays on as if the plugin weren't
   loads the plugin in a stand-in host and plays it a beat in real time (needs a release build of
   the plugin).
 
+## 3D worlds
+
+A **World** node holds a 3D world and draws it from its active camera. Its picture goes on
+like any node's: into effects, feedback, tracks, BG, OUT, NDI and export. Library → **3D** adds
+one: **World: stage** (a floor, back wall, stage, LED wall, pillars, a ball, three lights and
+two cameras) or **World: empty** (just a camera). Units are metres, with Y up.
+
+- **The pane** shows the world through the editor's own camera, with a floor grid, a cross for
+  each light and the viewing cone of each camera (the active one in blue):
+  - drag empty space to orbit; Shift-drag or right-drag to pan; the wheel zooms
+  - click an object to select it (its axes are drawn); drag it to move it across the floor, or
+    Shift-drag to move it up and down
+  - **editor ▸ camera** in the pane's header switches to the node's own picture
+- **The right panel** (with the World node selected):
+  - **ADD**: box, plane, sphere, cylinder, point light, sun, camera
+  - **ACTIVE CAMERA**: which camera the node's picture comes from
+  - **WORLD**: ambient light and background
+  - **OBJECTS**: click to select
+  - **SELECTED**: drag a number sideways to change it (position, rotation, scale, colour,
+    brightness, field of view, roughness, range). For cameras, **← view** puts the camera
+    where the editor's view is and **look through** does the opposite. There are also
+    **duplicate** and **×**.
+- **◇ beside a property makes it a control**: a knob over the property's range, set to its
+  value, which then drives it (◆). From there it's like any control: modulators, audio bands,
+  MIDI, scripts, takes and scenes, and Live all move objects, lights and cameras. Click ◆ to let go.
+- The world is saved inside `project.json` with its node, and undo covers it.
+- **Cost:** about 200 objects with 8 lights at 1080p take 1.2 ms of render work (median, RTX
+  3050 Ti), with 4x anti-aliasing.
+- **Coming next** (ADR-83): camera paths keyed on the beat, then stage light (beams, lasers, LED
+  strips and screens, haze), smoke, and output to real lights.
+
 ## Audio engine and instruments
 
 The app runs its own real-time audio engine. It plays the audio card's file, and runs

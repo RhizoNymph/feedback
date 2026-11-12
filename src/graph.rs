@@ -46,6 +46,10 @@ pub struct Node {
     /// preview.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub controls: bool,
+    /// A World node: its 3D world, drawn from the active camera in place of its shader
+    /// (ADR-83).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world: Option<crate::world::World>,
 }
 
 /// A filtered view of the graph. Each keeps its own node layout.
@@ -518,7 +522,15 @@ impl Graph {
             dirty: true,
             width: None,
             controls: false,
+            world: None,
         });
+        id
+    }
+
+    /// Adds a World node holding `world`.
+    pub fn add_world_node(&mut self, base_name: &str, pos: [f32; 2], world: crate::world::World) -> NodeId {
+        let id = self.add_node(base_name, pos, crate::world::NODE_SOURCE);
+        self.node_mut(id).unwrap().world = Some(world);
         id
     }
 

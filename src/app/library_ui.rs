@@ -28,6 +28,7 @@ pub(super) enum HitAction {
     Audio(crate::engine::NodeKind),
     Plugin(usize),
     Preset(usize),
+    World(bool),
 }
 
 /// How well an item matches the search `words` (lowercase), or `None`: every word must be in
@@ -72,7 +73,13 @@ const MOD_DESCRIPTIONS: [&str; 9] = [
 ];
 
 /// The sections above the shader categories, in panel order.
-const FIXED_SECTIONS: [&str; 5] = ["Modulators", "Scripts", "Devices", "Audio Nodes", "VST3 Plugins"];
+const FIXED_SECTIONS: [&str; 6] = ["Modulators", "Scripts", "Devices", "Audio Nodes", "VST3 Plugins", "3D"];
+
+/// The 3D section: (name, description, starter stage?).
+const WORLDS: [(&str, &str, bool); 2] = [
+    ("World: stage", "A 3D world with a stage, an LED wall, lights and two cameras. Edit it in the pane.", true),
+    ("World: empty", "A 3D world with just a camera.", false),
+];
 
 /// Which library sections are open. Everything starts closed; what you open is remembered per
 /// project folder in `%APPDATA%/feedback/library-sections.json`, written straight away (so it
@@ -201,6 +208,9 @@ impl FeedbackApp {
             let what = if p.instrument { "instrument" } else { "effect" };
             consider(vec!["VST3 Plugins".into(), p.name.clone()], format!("{what} {}", p.vendor), HitAction::Plugin(i));
         }
+        for (name, description, starter) in WORLDS {
+            consider(vec!["3D".into(), name.into()], description.into(), HitAction::World(starter));
+        }
         for (i, p) in self.library.iter().enumerate() {
             let mut path = vec![p.category.clone()];
             if !p.subcategory.is_empty() {
@@ -232,6 +242,7 @@ impl FeedbackApp {
                 }
             }
             HitAction::Preset(i) => self.add_preset(i, window, cx),
+            HitAction::World(starter) => self.add_world(starter, window, cx),
         }
     }
 
@@ -591,6 +602,21 @@ impl FeedbackApp {
                     .child(div().text_sm().text_color(rgb(colors::TEXT)).child(kind.label()))
                     .child(div().text_xs().text_color(rgb(colors::MUTED)).child(kind.description()))
                     .on_click(cx.listener(move |this, _, _, cx| this.add_audio_node(kind, cx)))
+            }))
+            .child(self.library_header("3D", colors::ACCENT, None, cx))
+            .children(WORLDS.iter().enumerate().filter(|_| open("3D")).map(|(i, (name, description, starter))| {
+                let starter = *starter;
+                div()
+                    .id(("world-preset", i))
+                    .mx_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(colors::NODE)))
+                    .child(div().text_sm().text_color(rgb(colors::TEXT)).child(*name))
+                    .child(div().text_xs().text_color(rgb(colors::MUTED)).child(*description))
+                    .on_click(cx.listener(move |this, _, window, cx| this.add_world(starter, window, cx)))
             }))
             .child(self.library_header("VST3 Plugins", audio_nodes_ui::AUDIO_COLOR, None, cx))
             .when(open("VST3 Plugins"), |d| {
