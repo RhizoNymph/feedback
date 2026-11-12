@@ -328,10 +328,124 @@ fn run(rx: flume::Receiver<Message>) {
     }
 }
 
+/// The latest DMX of every universe heard, by universe.
+pub type Universes = std::sync::Arc<std::sync::Mutex<HashMap<u16, [u8; 512]>>>;
+
+/// Listens for Art-Net (port 6454) and sACN (port 5568, joining the multicast groups of
+/// `watch`'s universes) and keeps the latest of each universe.
+pub struct Input {
+    pub universes: Universes,
+    /// Universes whose sACN multicast groups to join (the ones controls follow).
+    pub watch: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<u16>>>,
+    /// Why a port couldn't be opened, if one couldn't.
+    pub error: Option<String>,
+}
+
+impl Input {
+    pub fn start() -> Self {
+        Self::start_on(6454, 5568)
+    }
+
+    pub fn start_on(artnet: u16, sacn: u16) -> Self {
+        let universes: Universes = Default::default();
+        let watch: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<u16>>> = Default::default();
+        let mut errors = Vec::new();
+        for (port, is_sacn) in [(artnet, false), (sacn, true)] {
+            let socket = match UdpSocket::bind(("0.0.0.0", port)) {
+                Ok(s) => s,
+                Err(e) => {
+                    errors.push(format!("port {port}: {e}"));
+                    continue;
+                }
+            };
+            let _ = socket.set_read_timeout(Some(Duration::from_millis(250)));
+            let (universes, watch) = (universes.clone(), watch.clone());
+            let _ = std::thread::Builder::new().name(if is_sacn { "sacn-in" } else { "artnet-in" }.into()).spawn(move || {
+                let mut buf = [0u8; 1500];
+                let mut joined = std::collections::HashSet::new();
+                loop {
+                    if is_sacn {
+                        for u in watch.lock().unwrap().iter().copied() {
+                            if joined.insert(u) {
+                                let group = std::net::Ipv4Addr::new(239, 255, (u >> 8) as u8, u as u8);
+                                let _ = socket.join_multicast_v4(&group, &std::net::Ipv4Addr::UNSPECIFIED);
+                            }
+                        }
+                    }
+                    let Ok(n) = socket.recv(&mut buf) else { continue };
+                    let parsed = if is_sacn { parse_sacn(&buf[..n]) } else { parse_artdmx(&buf[..n]) };
+                    if let Some((universe, data)) = parsed {
+                        let mut all = universes.lock().unwrap();
+                        let slot = all.entry(universe).or_insert([0u8; 512]);
+                        let len = data.len().min(512);
+                        slot[..len].copy_from_slice(&data[..len]);
+                    }
+                }
+            });
+        }
+        Self { universes, watch, error: (!errors.is_empty()).then(|| errors.join("; ")) }
+    }
+
+    /// A channel's value now (1-based channel), 0..1, 16-bit with `fine`.
+    pub fn value(&self, universe: u16, channel: u16, fine: bool) -> Option<f32> {
+        let all = self.universes.lock().unwrap();
+        let u = all.get(&universe)?;
+        let i = (channel.clamp(1, 512) - 1) as usize;
+        Some(if fine && i + 1 < 512 { ((u[i] as u32) << 8 | u[i + 1] as u32) as f32 / 65535.0 } else { u[i] as f32 / 255.0 })
+    }
+}
+
+/// An ArtDmx packet's universe and data.
+pub fn parse_artdmx(b: &[u8]) -> Option<(u16, &[u8])> {
+    if b.len() < 18 || &b[..8] != b"Art-Net\0" || u16::from_le_bytes([b[8], b[9]]) != 0x5000 {
+        return None;
+    }
+    let universe = b[14] as u16 | ((b[15] as u16 & 0x7f) << 8);
+    let len = (u16::from_be_bytes([b[16], b[17]]) as usize).min(b.len() - 18);
+    Some((universe, &b[18..18 + len]))
+}
+
+/// An E1.31 data packet's universe and data (start code 0 only).
+pub fn parse_sacn(b: &[u8]) -> Option<(u16, &[u8])> {
+    if b.len() < 126 || &b[4..16] != b"ASC-E1.17\0\0\0" || b[125] != 0 {
+        return None;
+    }
+    let universe = u16::from_be_bytes([b[113], b[114]]);
+    let count = (u16::from_be_bytes([b[123], b[124]]) as usize).saturating_sub(1).min(b.len() - 126);
+    Some((universe, &b[126..126 + count]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::world::ColorOrder;
+
+    #[test]
+    fn what_goes_out_comes_back_in() {
+        let data = [7u8; 300];
+        let art = artdmx(9, 1, &data);
+        let (u, d) = parse_artdmx(&art).unwrap();
+        assert_eq!((u, d.len(), d[299]), (9, 300, 7));
+        let acn = sacn_packet(300, 1, &data);
+        let (u, d) = parse_sacn(&acn).unwrap();
+        assert_eq!((u, d.len(), d[0]), (300, 300, 7));
+        assert!(parse_artdmx(b"not art-net at all, sorry").is_none());
+        // A listener on spare ports hears an Art-Net packet sent to it.
+        let input = Input::start_on(16454, 15568);
+        assert!(input.error.is_none(), "{:?}", input.error);
+        let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut values = [0u8; 512];
+        values[0] = 255;
+        (values[9], values[10]) = (0x80, 0x00);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while input.value(3, 1, false).is_none() && Instant::now() < deadline {
+            tx.send_to(&artdmx(3, 1, &values), "127.0.0.1:16454").unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(input.value(3, 1, false), Some(1.0));
+        let fine = input.value(3, 10, true).unwrap();
+        assert!((fine - 0.5).abs() < 1e-3, "16-bit: {fine}");
+    }
 
     fn strip(protocol: Protocol, address: String, pixels: Vec<[f32; 3]>) -> StripFrame {
         let mut output = LightOutput::new(1, protocol);

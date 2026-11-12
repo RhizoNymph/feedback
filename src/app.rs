@@ -231,6 +231,8 @@ pub struct FeedbackApp {
     exiting: bool,
     /// The 3D editor's cameras and selections.
     world_ui: world_ui::WorldUi,
+    /// Art-Net and sACN input, started when a control first follows DMX.
+    dmx_input: Option<crate::lights::Input>,
     /// Takes in the renderer's frames; replaced (and so stopped) with the renderer.
     frames_task: Option<Task<()>>,
     /// The last value each control sent as MIDI CC: (control, axis) -> 7- or 14-bit value.
@@ -449,6 +451,7 @@ impl FeedbackApp {
             exiting: false,
             frames_task: None,
             world_ui: Default::default(),
+            dmx_input: None,
             cc_sent: HashMap::new(),
             graph_view: GraphView::All,
             stats: std::env::var_os("FEEDBACK_STATS").map(|_| Stats::new()),

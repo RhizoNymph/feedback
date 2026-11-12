@@ -228,6 +228,9 @@ pub struct Param {
     /// ties it to any parameter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send: Option<CcSend>,
+    /// Follows a DMX channel arriving over Art-Net or sACN (a lighting console playing it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dmx_in: Option<DmxIn>,
     /// Added to the value on every feedback pass (every frame: each frame, every feedback loop
     /// reads its last output once more), wrapping around within min..max. A hue with a step
     /// gives each layer of a feedback trail its own colour.
@@ -237,6 +240,17 @@ pub struct Param {
 
 fn is_zero(v: &f32) -> bool {
     *v == 0.0
+}
+
+/// A DMX channel a control follows: 0..255 (or 0..65535 with `fine`, this channel and the next)
+/// across the control's range.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct DmxIn {
+    pub universe: u16,
+    /// 1..512.
+    pub channel: u16,
+    #[serde(default)]
+    pub fine: bool,
 }
 
 /// Where a control's value goes as MIDI CC. An XY pad uses `cc` and `cc + 1`; 14-bit sends
@@ -586,6 +600,7 @@ impl Graph {
             text: String::new(),
             home: None,
             send: None,
+            dmx_in: None,
             step: 0.0,
         });
         self.migrate_audio_param(id);

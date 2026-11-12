@@ -54,6 +54,8 @@ pub(super) struct ParamEdit {
     cc: Entity<InputState>,
     /// Added per feedback pass.
     step: Entity<InputState>,
+    /// The DMX channel it follows, as `universe/channel`.
+    dmx: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -620,8 +622,25 @@ impl FeedbackApp {
                 cx.notify();
             }
         });
-        let subs = vec![rename, range(&min, true, cx), range(&max, false, cx), cc_sub, step_sub];
-        self.param_edit = Some(ParamEdit { id: param, name, min, max, cc, step, _subscriptions: subs });
+        let dmx = field(p.dmx_in.map_or(String::new(), |d| format!("{}/{}", d.universe, d.channel)), window, cx);
+        let dmx_sub = cx.subscribe(&dmx, move |this, input, ev: &InputEvent, cx| {
+            if !matches!(ev, InputEvent::Change) {
+                return;
+            }
+            let text = input.read(cx).value().trim().to_string();
+            let Some((u, c)) = text.split_once('/') else { return };
+            let (Ok(universe), Ok(channel)) = (u.trim().parse::<u16>(), c.trim().parse::<u16>()) else { return };
+            if !(1..=512).contains(&channel) {
+                return;
+            }
+            if let Some(d) = this.graph.param_mut(param).and_then(|p| p.dmx_in.as_mut()) {
+                d.universe = universe;
+                d.channel = channel;
+                cx.notify();
+            }
+        });
+        let subs = vec![rename, range(&min, true, cx), range(&max, false, cx), cc_sub, step_sub, dmx_sub];
+        self.param_edit = Some(ParamEdit { id: param, name, min, max, cc, step, dmx, _subscriptions: subs });
         cx.notify();
     }
 
@@ -939,7 +958,7 @@ impl FeedbackApp {
                             ),
                     )
                 })
-                .when(p.kind.is_uniform(), |d| d.child(self.render_cc_send(p, &edit.cc, cx)))
+                .when(p.kind.is_uniform(), |d| d.child(self.render_cc_send(p, &edit.cc, cx)).child(self.render_dmx_in(p, &edit.dmx, cx)))
                 .into_any_element(),
             None => self.render_widget(p, cx).into_any_element(),
         };
@@ -1110,6 +1129,63 @@ impl FeedbackApp {
                     this.checkpoint();
                     if let Some(p) = this.graph.param_mut(id) {
                         p.send = None;
+                    }
+                    cx.notify();
+                }),
+            ))
+            .into_any_element()
+    }
+
+    /// The edit panel's "← DMX in" row: the control follows a channel from a lighting console
+    /// (Art-Net or sACN), `universe/channel`, 8 or 16-bit.
+    fn render_dmx_in(&self, p: &Param, input: &Entity<InputState>, cx: &mut Context<Self>) -> AnyElement {
+        use super::modulators_ui::chip;
+        let id = p.id;
+        let Some(d) = p.dmx_in else {
+            return chip(format!("dmx-on-{id}"), "← DMX in (Art-Net/sACN)".into(), false)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.checkpoint();
+                        // Universe 0, the next channel no other control uses.
+                        let used: Vec<u16> = this.graph.params.iter().filter_map(|p| p.dmx_in.filter(|d| d.universe == 0).map(|d| d.channel)).collect();
+                        let channel = (1..=512).find(|c| !used.contains(c)).unwrap_or(1);
+                        if let Some(p) = this.graph.param_mut(id) {
+                            p.dmx_in = Some(crate::graph::DmxIn { universe: 0, channel, fine: false });
+                        }
+                        if let Some(e) = this.param_edit.as_ref().filter(|e| e.id == id) {
+                            e.dmx.update(cx, |i, cx| i.set_value(format!("0/{channel}"), window, cx));
+                        }
+                        this.status = Some(format!("follows DMX universe 0 channel {channel}: type universe/channel to change it").into());
+                        cx.notify();
+                    }),
+                )
+                .into_any_element();
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().text_xs().text_color(rgb(colors::MUTED)).child("← DMX"))
+            .child(div().w(px(70.)).child(Input::new(input).xsmall()))
+            .child(chip(format!("dmx-fine-{id}"), "16".into(), d.fine).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(d) = this.graph.param_mut(id).and_then(|p| p.dmx_in.as_mut()) {
+                        d.fine = !d.fine;
+                    }
+                    cx.notify();
+                }),
+            ))
+            .child(chip(format!("dmx-off-{id}"), "×".into(), false).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.checkpoint();
+                    if let Some(p) = this.graph.param_mut(id) {
+                        p.dmx_in = None;
                     }
                     cx.notify();
                 }),

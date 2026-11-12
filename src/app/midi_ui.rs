@@ -457,8 +457,33 @@ impl FeedbackApp {
         self.cc_sent.retain(|k, _| live.contains(k));
     }
 
+    /// Controls following DMX channels (Art-Net or sACN from a console) take their values.
+    fn dmx_in_frame(&mut self) {
+        let wanted: Vec<(crate::graph::ParamId, crate::graph::DmxIn)> =
+            self.graph.params.iter().filter_map(|p| p.dmx_in.map(|d| (p.id, d))).collect();
+        if wanted.is_empty() {
+            return;
+        }
+        let input = self.dmx_input.get_or_insert_with(|| {
+            let input = crate::lights::Input::start();
+            if let Some(e) = &input.error {
+                self.status = Some(format!("DMX in: {e} (another app may have the port)").into());
+            }
+            input
+        });
+        *input.watch.lock().unwrap() = wanted.iter().map(|(_, d)| d.universe).collect();
+        let values: Vec<(crate::graph::ParamId, f32)> =
+            wanted.iter().filter_map(|(id, d)| input.value(d.universe, d.channel, d.fine).map(|v| (*id, v))).collect();
+        for (id, v) in values {
+            if let Some(p) = self.graph.param_mut(id) {
+                p.value[0] = p.min + (p.max - p.min) * v;
+            }
+        }
+    }
+
     /// Sends LED/fader feedback and publishes the clock. Called every frame.
     pub(super) fn midi_frame(&mut self) {
+        self.dmx_in_frame();
         self.send_controls();
         let filled: Vec<bool> =
             (0..SNAPSHOT_SLOTS).map(|i| self.graph.snapshots.get(i).is_some_and(|s| s.is_some())).collect();
