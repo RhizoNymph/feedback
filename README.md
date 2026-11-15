@@ -19,7 +19,9 @@ cargo run --release -- [project-dir]   # defaults to the current directory
 - **Zoom:** the mouse wheel over the graph zooms around the pointer (30% to 250%);
   double-click empty space to go back to 100%.
 - **Resizing:** drag the left edge of the editor or the pane.
-- **Ctrl+N** adds a node fed by the selected one, **Ctrl+P** plays/stops the transport,
+- **Ctrl+N** adds a node fed by the selected one, **Ctrl+D** (or **⧉** on a node's header)
+  duplicates the selected node beside it (same code, inputs and controls; its own shader
+  file, wired into itself if the original is), **Ctrl+P** plays/stops the transport,
   **Ctrl+Shift+P** restarts it, **Ctrl+Delete** deletes the selected node (or selected
   modulators), and **Esc** closes the editor. **Ctrl+B**, **Ctrl+Alt+B**, **Ctrl+J** and
   **Ctrl+K Ctrl+M** fold the sidebars and maximize panes (see

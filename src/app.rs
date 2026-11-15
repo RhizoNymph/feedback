@@ -53,7 +53,7 @@ use modulators_ui::{MOD_COLOR, ModField, RouteOwner};
 gpui_kit::actions!(
     feedback,
     [
-        Save, TogglePause, Restart, AddNode, DeleteNode, CloseEditor, Undo, Redo, MakeKnob,
+        Save, TogglePause, Restart, AddNode, DuplicateNode, DeleteNode, CloseEditor, Undo, Redo, MakeKnob,
         ToggleMaximize, TogglePrimarySidebar, ToggleSecondarySidebar, ToggleBottomPanel,
         NewProject, OpenProject, SaveProjectAs, Exit,
     ]
@@ -68,6 +68,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-s", SaveProjectAs, None),
         KeyBinding::new("ctrl-q", Exit, None),
         KeyBinding::new("ctrl-n", AddNode, None),
+        KeyBinding::new("ctrl-d", DuplicateNode, None),
         KeyBinding::new("ctrl-p", TogglePause, None),
         KeyBinding::new("ctrl-z", Undo, None),
         KeyBinding::new("ctrl-shift-z", Redo, None),
@@ -816,6 +817,18 @@ impl FeedbackApp {
         self.push_scene();
     }
 
+    /// A copy of a shader or World node beside it, selected (see `Graph::duplicate_node`).
+    fn duplicate_node(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(n) = self.graph.node(id) else { return };
+        let at = n.pos_in(self.graph_view);
+        let spot = self.free_spot([at[0] + 40.0, at[1] + 40.0]);
+        self.checkpoint();
+        let Some(new) = self.graph.duplicate_node(id, self.graph_view, spot) else { return };
+        self.selection = BTreeSet::from([new]);
+        self.select(Some(new), window, cx);
+        self.push_scene();
+    }
+
     fn delete_node(&mut self, _: &DeleteNode, window: &mut Window, cx: &mut Context<Self>) {
         self.checkpoint();
         let mods: Vec<NodeId> =
@@ -1428,6 +1441,31 @@ impl FeedbackApp {
                             )
                             .child(
                                 div()
+                                    .id(SharedString::from(format!("dup-{id}")))
+                                    .px_1()
+                                    .rounded_sm()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .text_color(rgb(colors::MUTED))
+                                    .bg(rgb(colors::NODE))
+                                    .hover(|s| s.text_color(rgb(colors::TEXT)))
+                                    .child("⧉")
+                                    .tooltip(|window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            "Duplicate (Ctrl+D): a copy beside it with the same code, inputs and controls",
+                                        )
+                                        .build(window, cx)
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.duplicate_node(id, window, cx);
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                div()
                                     .id(SharedString::from(format!("ctrl-{id}")))
                                     .px_1()
                                     .rounded_sm()
@@ -1997,6 +2035,11 @@ impl Render for FeedbackApp {
             .on_action(cx.listener(Self::save_project_as))
             .on_action(cx.listener(Self::exit))
             .on_action(cx.listener(Self::add_node))
+            .on_action(cx.listener(|this, _: &DuplicateNode, window, cx| {
+                if let Some(id) = this.selected {
+                    this.duplicate_node(id, window, cx);
+                }
+            }))
             .on_action(cx.listener(Self::delete_node))
             .on_action(cx.listener(Self::toggle_pause))
             .on_action(cx.listener(Self::restart))

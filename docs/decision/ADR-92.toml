@@ -1,0 +1,14 @@
+id = 92
+title = "Duplicate a node (Ctrl+D, the header's copy button)"
+status = "accepted"
+date = "2026-11-15"
+phase = "14"
+context = """There was no way to copy a node; only objects inside a World had duplicate. The user asked for one."""
+decision = """`Graph::duplicate_node` copies a shader or World node: the same source, inputs, width and world, a new name from the original's base (pic1 gives pic2) with its own shader file (written on save), placed beside the original in the current view. Controls scoped to the original are scoped to the copy too, so the copy shares their values (controls are shared uniforms, not per node). An input wired from the original to itself is wired from the copy to itself, so a feedback node's copy is its own loop. Ctrl+D duplicates the selected node; the node header's copy button duplicates that node. One undo step."""
+alternatives = """- **Copying the controls as new, separate ones.** Controls are shared by name across their scope; separate copies would need renamed uniforms in the copied code.
+- **Copy and paste through the clipboard.** More general (across projects), more to build; duplicate covers the common case."""
+consequences = """- Moving a shared control moves both the original and the copy. To make the copy independent, rename the uniform in its code.
+- Nodes fed by the original stay fed by the original.
+- Control-mode panels and the BG, PANE, OUT and NDI views stay with the original."""
+overruled = false
+overrule_notes = ""

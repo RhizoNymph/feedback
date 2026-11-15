@@ -541,6 +541,29 @@ impl Graph {
         id
     }
 
+    /// A copy of node `id` at `pos` (in `view`): the same code, inputs and world, its own
+    /// shader file, and in the scope of every control the original is, so it shares their
+    /// values. Wired into itself where the original feeds itself.
+    pub fn duplicate_node(&mut self, id: NodeId, view: View, pos: [f32; 2]) -> Option<NodeId> {
+        let orig = self.node(id)?.clone();
+        let base = orig.name.trim_end_matches(|c: char| c.is_ascii_digit());
+        let base = if base.is_empty() { "glsl" } else { base };
+        let new = self.add_node(base, orig.pos, &orig.source);
+        let n = self.node_mut(new)?;
+        n.inputs = orig.inputs.map(|i| if i == Some(id) { Some(new) } else { i });
+        n.width = orig.width;
+        n.world = orig.world.clone();
+        n.set_pos_in(view, pos);
+        for p in &mut self.params {
+            if let Scope::Nodes(ids) = &mut p.scope {
+                if ids.contains(&id) {
+                    ids.push(new);
+                }
+            }
+        }
+        Some(new)
+    }
+
     /// Adds a World node holding `world`.
     pub fn add_world_node(&mut self, base_name: &str, pos: [f32; 2], world: crate::world::World) -> NodeId {
         let id = self.add_node(base_name, pos, crate::world::NODE_SOURCE);
@@ -1319,6 +1342,31 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicating_a_node_copies_code_inputs_and_shared_controls() {
+        let mut g = Graph::default();
+        let src = g.add_node("glsl", [0.0, 0.0], "void mainImage(out vec4 c, vec2 p) { c = texture(iChannel0, p); }");
+        let a = g.add_node("pic", [100.0, 0.0], "// pic
+uniform float k;");
+        g.connect(src, a, 0);
+        g.connect(a, a, 1);
+        let k = g.add_param(ControlKind::Knob, Scope::Nodes(vec![a]));
+        let other = g.add_param(ControlKind::Knob, Scope::Nodes(vec![src]));
+        let b = g.duplicate_node(a, View::All, [300.0, 50.0]).unwrap();
+        let (na, nb) = (g.node(a).unwrap().clone(), g.node(b).unwrap().clone());
+        assert_eq!(nb.name, "pic2");
+        assert_eq!(nb.shader, PathBuf::from(SHADER_DIR).join("pic2.glsl"));
+        assert_eq!(nb.source, na.source);
+        assert!(nb.dirty);
+        assert_eq!(nb.pos, [300.0, 50.0]);
+        // Same input, and its own feedback loop rather than the original's.
+        assert_eq!(nb.inputs[0], Some(src));
+        assert_eq!(nb.inputs[1], Some(b));
+        assert!(matches!(&g.param(k).unwrap().scope, Scope::Nodes(ids) if ids == &vec![a, b]));
+        assert!(matches!(&g.param(other).unwrap().scope, Scope::Nodes(ids) if ids == &vec![src]));
+        assert!(g.duplicate_node(999, View::All, [0.0, 0.0]).is_none());
+    }
 
     #[test]
     fn cc_sends_encode_values_and_find_free_ccs() {
