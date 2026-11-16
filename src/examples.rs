@@ -970,6 +970,7 @@ const VJ: &str = include_str!("../examples/remote-mix/scripts/vj.glsl");
 const BEAMS: &str = include_str!("../examples/spotlight/shaders/beams1.glsl");
 const ECHO: &str = include_str!("../examples/spotlight/shaders/echo1.glsl");
 const WASH: &str = include_str!("../examples/silver-ramp/shaders/wash1.glsl");
+const SILVER_RAMP: &str = include_str!("../examples/silver-ramp/shaders/ramp1.glsl");
 const SILVER_COMP: &str = include_str!("../examples/silver-ramp/shaders/comp1.glsl");
 
 /// A built-in library preset's source.
@@ -1258,8 +1259,9 @@ pub fn spotlight() -> Graph {
 const SILVER_PICTURE: &str = "media/apollo11.jpg";
 
 /// Silver ramp: a picture with its people blacked out and everything else washed with a white,
-/// silver and blue ramp (turn it with `angle`) that glitters where it's silver and glows where
-/// it's blue, in step with the colour. The picture is wired into two segmenting nodes: `people`
+/// silver and blue ramp that glitters where it's silver and glows where it's blue, in step with
+/// the colour. The ramp is its own node (turn it with `angle`) wired into the wash's iChannel1,
+/// so any picture can take its place. The picture is wired into two segmenting nodes: `people`
 /// looks for the text control `who` (blacked out) and `keep` for `spare` (faces and hands),
 /// which brings the original picture back, over the black too; set `keep` to 0 or empty
 /// `spare` to drop it.
@@ -1276,17 +1278,21 @@ pub fn silver_ramp() -> Graph {
     g.connect(pic, keep, 0);
     text_control(&mut g, "who", "person");
     text_control(&mut g, "spare", "face; hand");
+    let ramp = g.add_node("ramp", [40.0, -200.0], SILVER_RAMP);
     let wash = g.add_node("wash", [320.0, 60.0], WASH);
     g.connect(pic, wash, 0);
+    g.connect(ramp, wash, 1);
     let comp = g.add_node("comp", [600.0, 60.0], SILVER_COMP);
     g.connect(wash, comp, 0);
     g.connect(pic, comp, 1);
     g.connect(people, comp, 2);
     g.connect(keep, comp, 3);
-    param(&mut g, ControlKind::Knob, "angle", [0.0, 0.0], [-180.0, 180.0], Scope::Nodes(vec![wash]));
+    param(&mut g, ControlKind::Knob, "angle", [0.0, 0.0], [-180.0, 180.0], Scope::Nodes(vec![ramp]));
+    param(&mut g, ControlKind::Knob, "silver_at", [0.5, 0.0], [0.0, 1.0], Scope::Nodes(vec![ramp]));
     param(&mut g, ControlKind::Knob, "amount", [0.65, 0.0], [0.0, 1.0], Scope::Nodes(vec![wash]));
     param(&mut g, ControlKind::Knob, "glitter", [0.6, 0.0], [0.0, 2.0], Scope::Nodes(vec![wash]));
     param(&mut g, ControlKind::Knob, "glow", [0.6, 0.0], [0.0, 2.0], Scope::Nodes(vec![wash]));
+    param(&mut g, ControlKind::Knob, "threshold", [0.45, 0.0], [0.0, 1.0], Scope::Nodes(vec![wash]));
     param(&mut g, ControlKind::Knob, "black", [1.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![comp]));
     param(&mut g, ControlKind::Knob, "keep", [1.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![comp]));
     g
@@ -1490,6 +1496,8 @@ fn silver_ramp_blacks_out_people_and_keeps_faces_and_hands() {
     let ids = |n: &str| Some(node(n).id);
     assert_eq!(node("comp").inputs, [ids("wash"), ids("pic"), ids("people"), ids("keep")]);
     assert_eq!(node("wash").inputs[0], ids("pic"));
+    assert_eq!(node("wash").inputs[1], ids("ramp"));
+    assert!(node("ramp").inputs.iter().all(Option::is_none));
     assert!(examples_dir().join("silver-ramp/media/apollo11.jpg").exists());
 }
 

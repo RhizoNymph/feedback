@@ -813,7 +813,9 @@ stay in step. A node with a `// @video` line as well segments that source direct
   follow you and widen as you come closer, with an echo of your outline behind you.
   `silver-ramp` blacks out the people in a picture and washes the rest with a white, silver
   and blue ramp that glitters in the silver and glows in the blue, keeping faces and hands
-  as they are.
+  as they are. The ramp is its own node (`angle`, `silver_at`) wired into the wash's second
+  input: wire any picture there instead, and the wash glitters where it's silvery and glows
+  where it's blue.
 
 ## Claude pane
 
