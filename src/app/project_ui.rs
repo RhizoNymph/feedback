@@ -25,6 +25,7 @@ impl FeedbackApp {
     pub(super) fn mark_saved(&mut self) {
         self.saved_graph = serde_json::to_string(&self.graph).unwrap_or_default();
         self.unsaved_seen = (Instant::now(), false);
+        self.disk.remember(&self.graph, &self.project_dir);
     }
 
     /// Unsaved changes: the graph differs from what was saved, or a shader or script has

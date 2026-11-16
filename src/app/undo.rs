@@ -54,7 +54,7 @@ impl FeedbackApp {
     }
 
     /// Re-syncs selection, views and the editor with a restored graph.
-    fn after_history(&mut self, window: &mut Window, cx: &mut Context<Self>, what: &str) {
+    pub(super) fn after_history(&mut self, window: &mut Window, cx: &mut Context<Self>, what: &str) {
         let exists = |g: &Graph, id: NodeId| g.node(id).is_some();
         if self.selected.is_some_and(|id| !exists(&self.graph, id)) {
             self.selected = None;

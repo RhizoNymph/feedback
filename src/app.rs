@@ -4,6 +4,7 @@ mod audio_nodes_ui;
 mod audio_ui;
 mod claude_ui;
 mod controls;
+mod disk;
 mod export_ui;
 mod layout;
 mod library_ui;
@@ -225,6 +226,8 @@ pub struct FeedbackApp {
     live_engine_key: Option<Option<(usize, u64)>>,
     /// The graph as last saved or loaded (JSON), for unsaved changes.
     saved_graph: String,
+    /// Project files as last read or written, to pick up changes on disk (FU-52).
+    disk: disk::DiskState,
     window_title: String,
     /// When unsaved changes were last looked for, and whether there were any.
     unsaved_seen: (Instant, bool),
@@ -450,6 +453,7 @@ impl FeedbackApp {
             live_rename: None,
             live_engine_key: None,
             saved_graph: String::new(),
+            disk: Default::default(),
             window_title: String::new(),
             unsaved_seen: (Instant::now(), false),
             exiting: false,
@@ -2022,6 +2026,7 @@ impl Render for FeedbackApp {
         self.sync_bpm_field(window, cx);
         self.sync_text_inputs(window, cx);
         self.sync_title(window);
+        self.check_disk(window, cx);
         // A maximized pane that has been closed lets go, so reopening it doesn't re-maximize.
         let max = self.maximized_pane();
         if max.is_none() {

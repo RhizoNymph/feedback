@@ -1,0 +1,18 @@
+id = 93
+title = "Pick up project files changed on disk: shaders and scripts live, project.json in place"
+status = "accepted"
+date = "2026-11-15"
+phase = "14"
+context = """FU-52: the Claude pane works in the project folder, but feedback read files only when a project opened, so Claude's edits didn't show until the project was reopened, and reopening ends the Claude session. Saving from feedback could also overwrite them."""
+decision = """Twice a second (from render, throttled) feedback compares the project file, every node's shader and every script with the modified time and size it last read or wrote them at (remembered whenever the project is marked saved: on open and after each save).
+
+- **A shader or script changed:** with no unsaved edits in it, its source is replaced (recompiled live, the editor updated if it shows it, not marked unsaved), as one undo step. With unsaved edits, a prompt: Reload or Keep Mine.
+- **project.json changed:** loaded and swapped in like an undo step (selection, views and editor re-synced, audio nodes synced, then marked saved), so the renderer, outputs, Live bridge and the Claude session keep running. With unsaved changes in feedback, a prompt first. A changed project file is handled alone, since loading it reads every shader too.
+- A file that doesn't load (half-written) is skipped until it changes again, with a status line; a file that has gone isn't a change. No checks while a prompt is open."""
+alternatives = """- **A file-system watcher (ReadDirectoryChangesW / the notify crate).** Faster to notice, but needs debouncing for editors that write in several steps and a thread to marshal events; a stat of a few dozen files twice a second costs nothing measurable and needs no dependency.
+- **Reopening the project.** Ends the Claude session and every output window."""
+consequences = """- Knob moves count as unsaved changes, so Claude changing project.json while you've been playing asks before reloading. Keep Mine means the next save overwrites Claude's change.
+- Changes land up to half a second late.
+- New files Claude adds only appear once project.json refers to them."""
+overruled = false
+overrule_notes = ""

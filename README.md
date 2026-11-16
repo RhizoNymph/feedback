@@ -248,7 +248,8 @@ void plot() { point(x, y); }  // optional: the node's picture, -1..1
   - `examples/gray-scott`: reaction-diffusion read like a music box. The gardener script
     walks feed and kill through four seasons and drips in seeds; the shader reports how much
     pattern sits under four points on the playhead, probes carry that back into the script,
-    and it plays where the playhead crosses into pattern.
+    and it plays where the playhead crosses into pattern. A lookup node recolours the ink
+    through a colour ramp node wired into its iChannel1 (`amount`, `shift`, `spread`).
   - `examples/phase`: Piano Phase. Two players, one twelve-note figure; the second drifts a
     note ahead, locks in step for `hold` bars, and drifts on. Two rings of the figure turn
     against each other and click into place at each lock.
@@ -830,8 +831,12 @@ you can ask it to write or change shaders and scripts while the instrument runs.
 - Drag the pane's left edge to resize it; Claude re-lays out to fit. **restart** starts a fresh
   session; **×** (or the toolbar button again) closes the pane and ends the session and
   everything it started. Quitting feedback ends it too.
-- feedback doesn't watch the folder yet, so reopen the project to pick up files Claude has
-  changed (FU-52). No mouse selection yet (FU-50); see ADR-72 for how it works.
+- Files Claude (or any editor) changes in the project folder are picked up within half a
+  second: a changed shader or script reloads and recompiles live (and in the editor), and a
+  changed `project.json` reloads the graph in place, so new nodes, wires and controls appear
+  while the session keeps running. Where you have unsaved changes of your own, feedback asks
+  first (**Reload** or **Keep Mine**). Each reload is one Ctrl+Z (ADR-93). No mouse selection
+  yet (FU-50); see ADR-72 for how it works.
 
 ## Live output and shader export
 
