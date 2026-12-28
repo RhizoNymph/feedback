@@ -481,6 +481,8 @@ const FOXES: &str = include_str!("../examples/ecology/shaders/foxes1.glsl");
 const GARDENER: &str = include_str!("../examples/gray-scott/scripts/gardener.glsl");
 const RD: &str = include_str!("../examples/gray-scott/shaders/rd1.glsl");
 const INK: &str = include_str!("../examples/gray-scott/shaders/ink1.glsl");
+const GS_RAMP: &str = include_str!("../examples/gray-scott/shaders/ramp1.glsl");
+const LOOKUP: &str = include_str!("../examples/gray-scott/shaders/lookup1.glsl");
 const PHASE: &str = include_str!("../examples/phase/scripts/phase.glsl");
 const RINGS: &str = include_str!("../examples/phase/shaders/rings1.glsl");
 
@@ -729,7 +731,8 @@ pub fn ecology() -> Graph {
 /// the seasons and drips in seeds); the same shader reports how much pattern sits under four
 /// points on the gardener's playhead column, four probes carry that back into the script, and
 /// the script plays wherever the column crosses into pattern. The picture is the score, and it
-/// grows while it plays.
+/// grows while it plays. A lookup node recolours the ink through a colour ramp (its own node in
+/// the lookup's iChannel1, so any picture can be the ramp).
 pub fn gray_scott() -> Graph {
     let mut g = Graph { resolution: [960, 540], ..Default::default() };
     g.tempo.bpm = 90.0;
@@ -784,7 +787,17 @@ pub fn gray_scott() -> Graph {
     audio_knob(&mut g, "cutoff", 0.4, a[0], 4);
     audio_knob(&mut g, "space", 0.4, a[2], 3);
 
-    sort_bar(&mut g, &["season", "sweep", "rain", "threshold", "hue", "cutoff", "space", "feed", "kill", "drop", "drip", "scan", "flash"]);
+    // The ink recoloured through a colour ramp: its own node in the lookup's iChannel1, so any
+    // picture can be the ramp.
+    let ramp = g.add_node("ramp", [320.0, -200.0], GS_RAMP);
+    let lookup = g.add_node("lookup", [600.0, 60.0], LOOKUP);
+    g.connect(ink, lookup, 0);
+    g.connect(ramp, lookup, 1);
+    param(&mut g, ControlKind::Knob, "amount", [1.0, 0.0], [0.0, 1.0], Scope::Nodes(vec![lookup]));
+    param(&mut g, ControlKind::Knob, "shift", [0.0, 0.0], [-1.0, 1.0], Scope::Nodes(vec![lookup]));
+    param(&mut g, ControlKind::Knob, "spread", [1.0, 0.0], [0.25, 4.0], Scope::Nodes(vec![lookup]));
+
+    sort_bar(&mut g, &["season", "sweep", "rain", "threshold", "hue", "cutoff", "space", "amount", "shift", "spread", "feed", "kill", "drop", "drip", "scan", "flash"]);
     g
 }
 
